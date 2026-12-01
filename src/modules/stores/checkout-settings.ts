@@ -25,6 +25,14 @@ export const RETURN_MODES = ['button', 'auto'] as const;
 export type ReturnMode = (typeof RETURN_MODES)[number];
 
 /**
+ * Payment brand shown in the heading of the Kustom checkout ("Betala med
+ * [badge]"). `klarna` is the default and is never stored; `swish` swaps the
+ * logo, `none` shows the heading without a logo.
+ */
+export const CHECKOUT_BADGES = ['klarna', 'swish', 'none'] as const;
+export type CheckoutBadge = (typeof CHECKOUT_BADGES)[number];
+
+/**
  * The external-site keys (headless booking P3). A body that omits any of them
  * keeps the stored value of each omitted key (see `withStoredExternalReturn`),
  * so a client that does not know them cannot wipe them.
@@ -73,6 +81,12 @@ export interface CheckoutSettings {
    *  customer record itself is still created. Independent of the external
    *  site; present only as `true`, absent = off. */
   no_customer_accounts?: boolean;
+  /** Kustom checkout heading logo: present only as `swish` or `none`;
+   *  absent = Klarna (today's heading). */
+  checkout_badge?: Exclude<CheckoutBadge, 'klarna'>;
+  /** One line under that heading per locale ("Betala med kort eller
+   *  delbetala med Resurs Bank."); absent = no line. */
+  checkout_note?: Record<string, string> | null;
 }
 
 type ExternalReturnKey = (typeof EXTERNAL_RETURN_KEYS)[number];
@@ -83,7 +97,10 @@ type ExternalReturnKey = (typeof EXTERNAL_RETURN_KEYS)[number];
  * exactly what it was before P3. `external_focus` appears only when true, so
  * a store with a site but without the focused storefront keeps its P3 JSON.
  */
-export type CompactCheckoutSettings = Omit<CheckoutSettings, ExternalReturnKey> &
+export type CompactCheckoutSettings = Omit<
+  CheckoutSettings,
+  ExternalReturnKey
+> &
   Partial<Pick<CheckoutSettings, ExternalReturnKey>>;
 
 /**
@@ -96,27 +113,32 @@ export function compactCheckoutSettings(
   const out: CompactCheckoutSettings = { ...s };
   if (!s.external_focus) delete out.external_focus;
   if (!s.no_customer_accounts) delete out.no_customer_accounts;
+  if (!s.checkout_badge) delete out.checkout_badge;
+  if (!s.checkout_note) delete out.checkout_note;
   if (!s.return_label) delete out.return_label;
   if (s.external_site_url) return out;
   for (const k of EXTERNAL_RETURN_KEYS) delete out[k];
   return out;
 }
 
-export const DEFAULT_CHECKOUT_SETTINGS: Readonly<CheckoutSettings> = Object.freeze({
-  after_add_to_cart: 'stay',
-  phone_required: false,
-  pay_button_label: null,
-  coupon_param: ['coupon'],
-  coupon_autoapply: false,
-  external_site_url: null,
-  return_url: null,
-  return_mode: 'button',
-  back_label: null,
-});
+export const DEFAULT_CHECKOUT_SETTINGS: Readonly<CheckoutSettings> =
+  Object.freeze({
+    after_add_to_cart: 'stay',
+    phone_required: false,
+    pay_button_label: null,
+    coupon_param: ['coupon'],
+    coupon_autoapply: false,
+    external_site_url: null,
+    return_url: null,
+    return_mode: 'button',
+    back_label: null,
+  });
 
 // Limits for the validator. Locale keys are BCP-47-ish short tags (`sv`,
 // `pt-BR`); query keys are plain URL-safe identifiers.
 const MAX_LABEL_LENGTH = 60;
+// The checkout heading note is one sentence, longer than a button label.
+const MAX_NOTE_LENGTH = 140;
 const MAX_LOCALE_LABELS = 20;
 const MAX_COUPON_PARAMS = 5;
 const MAX_COUPON_PARAM_LENGTH = 32;
@@ -182,6 +204,22 @@ export function normalizeCheckoutSettingsInput(
           invalid('no_customer_accounts must be a boolean');
         if (value) out.no_customer_accounts = true;
         break;
+      case 'checkout_badge':
+        if (value === undefined || value === null || value === 'klarna') break;
+        if (value !== 'swish' && value !== 'none')
+          invalid('checkout_badge must be klarna, swish or none');
+        out.checkout_badge = value;
+        break;
+      case 'checkout_note': {
+        if (value === undefined || value === null) break;
+        const notes = normalizeLocaleLabels(
+          'checkout_note',
+          value,
+          MAX_NOTE_LENGTH,
+        );
+        if (notes) out.checkout_note = notes;
+        break;
+      }
       case 'return_label': {
         if (value === undefined || value === null) break;
         const labels = normalizeLocaleLabels('return_label', value);
@@ -193,11 +231,18 @@ export function normalizeCheckoutSettingsInput(
         if (value === undefined || value === null) break;
         if (key === 'back_label')
           out.back_label = normalizeLocaleLabels('back_label', value);
-        else out.pay_button_label = normalizeLocaleLabels('pay_button_label', value);
+        else
+          out.pay_button_label = normalizeLocaleLabels(
+            'pay_button_label',
+            value,
+          );
         break;
       case 'external_site_url':
         if (value === undefined || value === null || value === '') break;
-        out.external_site_url = parseExternalReturnUrl(value, 'external_site_url');
+        out.external_site_url = parseExternalReturnUrl(
+          value,
+          'external_site_url',
+        );
         break;
       case 'return_url':
         if (value === undefined || value === null || value === '') break;
@@ -232,7 +277,9 @@ export function normalizeCheckoutSettingsInput(
         }
         // An emptied list falls back to the default key rather than disabling
         // the feature silently (coupon_autoapply is the switch for that).
-        out.coupon_param = keys.length ? keys : [...DEFAULT_CHECKOUT_SETTINGS.coupon_param];
+        out.coupon_param = keys.length
+          ? keys
+          : [...DEFAULT_CHECKOUT_SETTINGS.coupon_param];
         break;
       }
       default:
@@ -266,10 +313,12 @@ export function normalizeCheckoutSettingsInput(
 
 /** Validates a `{ locale: label }` map; an emptied entry means "default". */
 function normalizeLocaleLabels(
-  key: 'pay_button_label' | 'back_label' | 'return_label',
+  key: 'pay_button_label' | 'back_label' | 'return_label' | 'checkout_note',
   value: unknown,
+  maxLength: number = MAX_LABEL_LENGTH,
 ): Record<string, string> | null {
-  if (!isPlainObject(value)) invalid(`${key} must be an object keyed by locale`);
+  if (!isPlainObject(value))
+    invalid(`${key} must be an object keyed by locale`);
   const labels: Record<string, string> = {};
   const entries = Object.entries(value);
   if (entries.length > MAX_LOCALE_LABELS)
@@ -281,8 +330,8 @@ function normalizeLocaleLabels(
     const trimmed = label.trim();
     // An emptied field means "use the default for this locale".
     if (!trimmed) continue;
-    if (trimmed.length > MAX_LABEL_LENGTH)
-      invalid(`${key}.${locale} must be at most ${MAX_LABEL_LENGTH} characters`);
+    if (trimmed.length > maxLength)
+      invalid(`${key}.${locale} must be at most ${maxLength} characters`);
     labels[locale] = trimmed;
   }
   return Object.keys(labels).length ? labels : null;
@@ -298,7 +347,10 @@ function normalizeLocaleLabels(
  * `external_focus` follows the same rule: omitted = kept, cleared with the
  * site.
  */
-export function withStoredExternalReturn(raw: unknown, stored: unknown): unknown {
+export function withStoredExternalReturn(
+  raw: unknown,
+  stored: unknown,
+): unknown {
   if (!isPlainObject(raw)) return raw;
   if (
     'external_site_url' in raw &&
@@ -340,12 +392,22 @@ export function withStoredExternalReturn(raw: unknown, stored: unknown): unknown
  * The switch is independent of the external site, so clearing the site does
  * not touch it. Returns the same reference when nothing is carried.
  */
-export function withStoredCheckoutSettings(raw: unknown, stored: unknown): unknown {
+export function withStoredCheckoutSettings(
+  raw: unknown,
+  stored: unknown,
+): unknown {
   const carried = withStoredExternalReturn(raw, stored);
-  if (!isPlainObject(carried) || 'no_customer_accounts' in carried)
-    return carried;
-  if (!readStoredCheckoutSettings(stored).no_customer_accounts) return carried;
-  return { ...carried, no_customer_accounts: true };
+  if (!isPlainObject(carried)) return carried;
+  const prev = readStoredCheckoutSettings(stored);
+  let out: Record<string, unknown> = carried;
+  if (!('no_customer_accounts' in carried) && prev.no_customer_accounts)
+    out = { ...out, no_customer_accounts: true };
+  // Same carry-over for the checkout heading logo and note.
+  if (!('checkout_badge' in carried) && prev.checkout_badge)
+    out = { ...out, checkout_badge: prev.checkout_badge };
+  if (!('checkout_note' in carried) && prev.checkout_note)
+    out = { ...out, checkout_note: prev.checkout_note };
+  return out === carried ? carried : out;
 }
 
 /**
@@ -407,6 +469,8 @@ export function isDefaultCheckoutSettings(s: CheckoutSettings): boolean {
     s.back_label === null &&
     !s.external_focus &&
     !s.no_customer_accounts &&
+    !s.checkout_badge &&
+    !s.checkout_note &&
     s.coupon_param.length === d.coupon_param.length &&
     s.coupon_param.every((k, i) => k === d.coupon_param[i])
   );
@@ -429,7 +493,10 @@ export function readStoredCheckoutSettings(raw: unknown): CheckoutSettings {
   out.pay_button_label = readStoredLabels(raw.pay_button_label);
   // External site (P3): re-checked on every read, so a hand-edited row can
   // never turn the storefront into an open redirect.
-  const site = tryParseExternalReturnUrl(raw.external_site_url, 'external_site_url');
+  const site = tryParseExternalReturnUrl(
+    raw.external_site_url,
+    'external_site_url',
+  );
   if (site) {
     out.external_site_url = site;
     const ret = tryParseExternalReturnUrl(raw.return_url, 'return_url');
@@ -442,6 +509,10 @@ export function readStoredCheckoutSettings(raw: unknown): CheckoutSettings {
     if (returnLabel) out.return_label = returnLabel;
   }
   if (raw.no_customer_accounts === true) out.no_customer_accounts = true;
+  if (raw.checkout_badge === 'swish' || raw.checkout_badge === 'none')
+    out.checkout_badge = raw.checkout_badge;
+  const note = readStoredLabels(raw.checkout_note);
+  if (note) out.checkout_note = note;
   if (Array.isArray(raw.coupon_param)) {
     const keys = raw.coupon_param.filter(
       (k): k is string => typeof k === 'string' && COUPON_PARAM_RE.test(k),
@@ -455,7 +526,8 @@ function readStoredLabels(raw: unknown): Record<string, string> | null {
   if (!isPlainObject(raw)) return null;
   const labels: Record<string, string> = {};
   for (const [locale, label] of Object.entries(raw)) {
-    if (typeof label === 'string' && label.trim()) labels[locale] = label.trim();
+    if (typeof label === 'string' && label.trim())
+      labels[locale] = label.trim();
   }
   return Object.keys(labels).length ? labels : null;
 }
