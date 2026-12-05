@@ -299,6 +299,7 @@ describe('validateCoupon: FREE_SHIPPING coupon (M182)', () => {
       free_shipping: true,
       targeted: false,
       product_ids: [],
+      translations: [],
     });
   });
 
@@ -555,5 +556,124 @@ describe('coupon lookup is case-insensitive for stored upper-case codes', () => 
     expect(
       await errorCode(service.validateCoupon(cart({ coupon_code: 'nope' }))),
     ).toBe('PROMOTION_COUPON_INVALID');
+  });
+});
+
+// M182b: the owner's name and description per locale travel with the three
+// answers that already require the code, so the storefront can show them.
+describe('coupon translations in the code-gated answers (M182b)', () => {
+  // Stored out of order, with the columns the answer must not carry.
+  const rows = [
+    {
+      id: 't2',
+      promotion_id: 'fs1',
+      locale: 'sv',
+      title: 'Fri frakt',
+      description: null,
+    },
+    {
+      id: 't1',
+      promotion_id: 'fs1',
+      locale: 'en',
+      title: 'Free delivery',
+      description: 'On every order this week',
+    },
+  ];
+  const expected = [
+    {
+      locale: 'en',
+      title: 'Free delivery',
+      description: 'On every order this week',
+    },
+    { locale: 'sv', title: 'Fri frakt', description: null },
+  ];
+  const previewDto = {
+    coupon_code: 'FRIFRAKT',
+    store_id: 's1',
+    product_id: 'p1',
+  };
+
+  it('validateCoupon returns every row, by locale, null description kept', async () => {
+    const { service } = build([freeShipping({ translations: rows })]);
+    const r = await service.validateCoupon(cart());
+    expect(r.translations).toEqual(expected);
+    expect(r.translations[1].description).toBeNull();
+  });
+
+  it('the cart endpoint returns the same rows', async () => {
+    const { service } = build([freeShipping({ translations: rows })]);
+    const r = await service.validateCouponForCart(cart() as never);
+    expect(r.translations).toEqual(expected);
+  });
+
+  it('the cart endpoint keeps them on a foreign-currency market', async () => {
+    const { service } = build([
+      freeShipping({ type: 'COUPON', value: 10, translations: rows }),
+    ]);
+    const market = { currency: 'EUR', storeCurrency: 'SEK', rate: 0.1 };
+    (
+      service as unknown as { marketsContext: { resolve: unknown } }
+    ).marketsContext.resolve = () => Promise.resolve(market);
+    const pricing = (
+      service as unknown as {
+        marketPricing: { toBaseMoney: unknown; convertMoney: unknown };
+      }
+    ).marketPricing;
+    pricing.toBaseMoney = (_m: unknown, amount: number) => amount * 10;
+    pricing.convertMoney = (_m: unknown, amount: number) => amount / 10;
+    const r = await service.validateCouponForCart({
+      ...cart({ line_totals: undefined }),
+      market: 'eu',
+    } as never);
+    expect(r.discount_amount).toBe(30);
+    expect(r.translations).toEqual(expected);
+  });
+
+  it('the coupon preview returns the same rows', async () => {
+    const { service } = build([freeShipping({ translations: rows })]);
+    const r = await service.previewCoupon(previewDto);
+    expect(r.translations).toEqual(expected);
+  });
+
+  it('a coupon without rows answers an empty array', async () => {
+    for (const over of [{ translations: [] }, {}]) {
+      const { service } = build([freeShipping(over)]);
+      expect((await service.validateCoupon(cart())).translations).toEqual([]);
+      expect(
+        (await service.validateCouponForCart(cart() as never)).translations,
+      ).toEqual([]);
+      expect((await service.previewCoupon(previewDto)).translations).toEqual(
+        [],
+      );
+    }
+  });
+
+  it('loads the rows in the coupon lookup itself, one query', async () => {
+    const { service, prisma } = build([freeShipping({ translations: rows })]);
+    await service.validateCoupon(cart());
+    expect(prisma.promotion.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.promotion.findUnique).toHaveBeenCalledWith({
+      where: { coupon_code: 'FRIFRAKT' },
+      include: {
+        translations: {
+          select: { locale: true, title: true, description: true },
+        },
+      },
+    });
+  });
+
+  it('a lower-case code finds the rows through the normalised lookup', async () => {
+    const { service, prisma } = build([freeShipping({ translations: rows })]);
+    const r = await service.validateCoupon(cart({ coupon_code: 'frifrakt' }));
+    expect(r.translations).toEqual(expected);
+    expect(prisma.promotion.findUnique).toHaveBeenCalledTimes(2);
+    expect(prisma.promotion.findUnique).toHaveBeenLastCalledWith({
+      where: { coupon_code: 'FRIFRAKT' },
+      include: {
+        translations: {
+          select: { locale: true, title: true, description: true },
+        },
+      },
+    });
   });
 });

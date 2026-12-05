@@ -2298,17 +2298,21 @@ export class OrdersService implements OnModuleInit {
     let couponRedeemed = true;
 
     if (input.couponCode) {
-      couponValidation = await this.promotionsService.validateCoupon({
-        coupon_code: input.couponCode,
-        store_id: orderStore.id,
-        subtotal: toBase(subtotal),
-        item_count: totalItemCount,
-        product_ids: productIds,
-        line_totals: lines.map((item, i) => ({
-          product_id: (item.product_id || item.custom_product_id) ?? '',
-          amount: toBase(input.taxLines[i]?.amount ?? 0),
-        })),
-      });
+      // The coupon's display texts belong to the cart endpoints only: they
+      // are left out here so the quote's coupon block stays as it was.
+      const { translations: _translations, ...validated } =
+        await this.promotionsService.validateCoupon({
+          coupon_code: input.couponCode,
+          store_id: orderStore.id,
+          subtotal: toBase(subtotal),
+          item_count: totalItemCount,
+          product_ids: productIds,
+          line_totals: lines.map((item, i) => ({
+            product_id: (item.product_id || item.custom_product_id) ?? '',
+            amount: toBase(input.taxLines[i]?.amount ?? 0),
+          })),
+        });
+      couponValidation = validated;
 
       discountAmount = roundMoney(convert(couponValidation.discount_amount));
 

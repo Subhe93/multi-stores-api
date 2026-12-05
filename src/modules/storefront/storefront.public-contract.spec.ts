@@ -1294,6 +1294,45 @@ describe('public contract: promotion badges (M182)', () => {
     }
   });
 
+  // M182b added `translations` to the code-gated coupon answers only; the
+  // public badge keeps exactly the keys it had.
+  it('the badge payload shape is unchanged (list and detail)', async () => {
+    const { service } = buildWithPromotions();
+    const list = (await service.getProducts('prima', {})) as Record<
+      string,
+      unknown
+    >[];
+    const one = (await service.getProduct(
+      'prima',
+      'riskettan-2026-12-01',
+    )) as Record<string, unknown>;
+    const keys = (payload: Record<string, unknown>) =>
+      (payload.promotions as Record<string, unknown>[]).map((p) =>
+        Object.keys(p).sort(),
+      );
+    expect(keys(list[0])).toEqual([
+      ['id', 'translations', 'type', 'value'],
+      ['id', 'translations', 'type', 'value'],
+    ]);
+    expect(keys(one)).toEqual(
+      Array(2).fill([
+        'conditions',
+        'expires_at',
+        'id',
+        'starts_at',
+        'translations',
+        'type',
+        'value',
+      ]),
+    );
+    expect((list[0].promotions as unknown[])[0]).toEqual({
+      id: 'badge-percent',
+      type: 'PERCENTAGE',
+      value: 10,
+      translations: [],
+    });
+  });
+
   it('a row with a code never leaves the service even if the query returned it', async () => {
     // Defence in depth: the mapped badge has no coupon_code key at all.
     const { service, prisma } = buildCatalog();

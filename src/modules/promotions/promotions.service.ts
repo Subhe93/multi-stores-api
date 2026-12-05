@@ -30,6 +30,34 @@ import {
   couponBelowProviderCostError,
 } from './coupon-provider-floor';
 
+/**
+ * One owner-written name and description of a coupon, per locale. Plain
+ * text. Returned only by the endpoints that already require the code.
+ */
+export interface CouponTranslation {
+  locale: string;
+  title: string;
+  description: string | null;
+}
+
+/** The relation as the coupon lookup loads it: the three public columns. */
+const couponTranslationsInclude = {
+  translations: { select: { locale: true, title: true, description: true } },
+} as const satisfies Prisma.PromotionInclude;
+
+/** Every translation row of a coupon, in a stable order (by locale). */
+function couponTranslations(
+  rows: readonly CouponTranslation[] | undefined,
+): CouponTranslation[] {
+  return (rows ?? [])
+    .map((t) => ({
+      locale: t.locale,
+      title: t.title,
+      description: t.description ?? null,
+    }))
+    .sort((a, b) => (a.locale < b.locale ? -1 : a.locale > b.locale ? 1 : 0));
+}
+
 /** POST /promotions/coupon-preview response. Amounts in market currency. */
 export interface CouponPreview {
   /** The code as stored (canonical spelling). */
@@ -53,6 +81,8 @@ export interface CouponPreview {
    * `discount_amount` is null (no price to show). Always false elsewhere.
    */
   below_cost: boolean;
+  /** Every translation row of the promotion; empty when it has none. */
+  translations: CouponTranslation[];
 }
 
 /** One cart line as the provider-cost floor reads it (amounts in base). */
@@ -549,12 +579,14 @@ export class PromotionsService {
     // by hand into a campaign link finds its upper-case row.
     let promo = await this.prisma.promotion.findUnique({
       where: { coupon_code: dto.coupon_code },
+      include: couponTranslationsInclude,
     });
     if (!promo) {
       const normalized = normalizeCouponCode(dto.coupon_code);
       if (normalized && normalized !== dto.coupon_code) {
         promo = await this.prisma.promotion.findUnique({
           where: { coupon_code: normalized },
+          include: couponTranslationsInclude,
         });
       }
     }
@@ -689,6 +721,9 @@ export class PromotionsService {
       // targeted lines only when lines change (before it re-validates).
       targeted: targetIds.length > 0,
       product_ids: targetIds,
+      // The owner's name and description per locale; the storefront picks
+      // the one to show. Every row, empty when the coupon has none.
+      translations: couponTranslations(promo.translations),
     };
   }
 
@@ -888,6 +923,7 @@ export class PromotionsService {
       min_met: minMet,
       discount_amount: belowCost ? null : discountAmount,
       below_cost: belowCost,
+      translations: couponTranslations(promo.translations),
     };
   }
 

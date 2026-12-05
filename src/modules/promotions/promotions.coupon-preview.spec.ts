@@ -103,6 +103,7 @@ describe('PromotionsService.previewCoupon', () => {
       min_met: true,
       discount_amount: 59.8,
       below_cost: false,
+      translations: [],
     });
   });
 
