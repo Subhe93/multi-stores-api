@@ -282,7 +282,7 @@ const TABLES = {
   },
   Store: {
     delegate: 'store',
-    select: { id: true, theme_config: true },
+    select: { id: true, theme_config: true, description: true },
     owns: (row, store) => row.id === store.id,
     hasLocale: false,
   },
@@ -396,7 +396,11 @@ TARGETS.push(
       {
         field: 'theme_config',
         kind: 'json',
-        pairs: [pair('levereras inom 3–5 arbetsdagar i Sverige', 'levereras inom 3–7 arbetsdagar i Sverige')],
+        pairs: [
+          pair('levereras inom 3–5 arbetsdagar i Sverige', 'levereras inom 3–7 arbetsdagar i Sverige'),
+          // translations.sv.metaDescription
+          SV_LEVERANS,
+        ],
       },
     ],
   },
@@ -461,6 +465,43 @@ TARGETS.push(
   {
     n: 27, table: 'PageTranslation', id: 'c3a2c3c5-8e32-4143-80a5-b185cadfd249', locale: 'en',
     fields: text('meta_description', [pair('delivered in 3–5 days', 'delivered in 3–7 business days')]),
+  },
+  // Found by the all-locale leftover check of the round 2 dry run.
+  {
+    n: 28, table: 'PageSectionTranslation', id: '2c5d84b1-21a5-43b1-85d0-16f7fb48ac70', locale: 'en',
+    expect: { pageType: 'HOME', sectionKey: 'steps' },
+    fields: json([pair('Handmade and delivered in 3–5 days.', 'Handmade and delivered in 3–7 business days.')]),
+  },
+  {
+    n: 29, table: 'PageSectionTranslation', id: 'd1023e8b-4b56-4c36-af68-dfb6c19d3294', locale: 'ar',
+    expect: { pageType: 'HOME', sectionKey: 'steps' },
+    fields: json([pair('صناعة يدوية وتوصيل خلال 3–5 أيام.', 'صناعة يدوية وتوصيل خلال 3–7 أيام عمل.')]),
+  },
+  {
+    n: 30, table: 'PageSectionTranslation', id: '58531402-a9ab-464c-bc82-ed08c5808fa3', locale: 'ar',
+    expect: { pageType: 'HOME', sectionKey: 'trust-badges' },
+    fields: json([pair('3–5 أيام عمل', '3–7 أيام عمل')]),
+  },
+  {
+    n: 31, table: 'PageSectionTranslation', id: '5706d09d-47c6-4014-86d4-e6322b19faa3', locale: 'en',
+    expect: { pageType: 'HOME', sectionKey: 'trust-badges' },
+    fields: json([pair('Delivery within 3–5 working days in Sweden', 'Delivery within 3–7 business days in Sweden')]),
+  },
+  {
+    n: 32, table: 'PageSectionTranslation', id: '9ab8dbb9-c4e2-42a1-952b-b9464acd6adf', locale: 'en',
+    expect: { pageType: 'HOME', sectionKey: 'sticky-cta-bar' },
+    fields: json([pair('Delivered in 3–5 days', 'Delivered in 3–7 business days')]),
+  },
+  {
+    n: 33, table: 'PageSectionTranslation', id: 'eca0c545-3438-433d-b297-4352396f6873', locale: 'ar',
+    expect: { pageType: 'HOME', sectionKey: 'sticky-cta-bar' },
+    fields: json([pair('توصيل خلال 3–5 أيام', 'توصيل خلال 3–7 أيام عمل')]),
+  },
+  {
+    n: 34,
+    table: 'Store',
+    storeRow: true,
+    fields: text('description', [pair('within 3 to 5 business days', 'within 3 to 7 business days')]),
   },
 );
 
