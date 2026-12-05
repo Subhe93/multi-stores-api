@@ -75,7 +75,9 @@ const TARGETS = [
   {
     n: 1,
     table: 'ProductTranslation',
-    id: '07b534ce-58de-4e13-84f4-9b1628e82a2f',
+    // Product translation rows are deleted and re-created by a dashboard
+    // save, so their ids are not stable: resolved by slug + locale.
+    slug: 'personlig-3d-staende-namnskylt',
     fields: [
       {
         field: 'description',
@@ -188,6 +190,50 @@ const TARGETS = [
  * Per table: Prisma delegate, the columns read, and how store ownership is
  * resolved through the relations (schema.prisma).
  */
+const SV_HOME_BADGE = pair('Leverans inom 3–5 arbetsdagar i Sverige', 'Leverans inom 3–7 arbetsdagar i Sverige');
+
+// Found by the leftover check of the first dry run (2026-12-05).
+TARGETS.push(
+  {
+    n: 10,
+    table: 'ProductTranslation',
+    slug: 'personlig-3d-namnpresent',
+    fields: [
+      {
+        field: 'description',
+        kind: 'text',
+        // The "(upp till 14 dagar för specialbeställningar)" part that follows stays.
+        pairs: [pair('Leverans: 2–3 dagar inom Sverige', 'Leverans: 3–7 arbetsdagar inom Sverige')],
+      },
+    ],
+  },
+  {
+    n: 11,
+    table: 'PageSectionTranslation',
+    id: 'a7039a05-521e-44c2-8af1-bf37522d332b',
+    expect: { pageType: 'HOME', sectionKey: 'sticky-cta-bar' },
+    fields: [
+      { field: 'content', kind: 'json', pairs: [pair('Levereras inom 3–5 dagar', 'Levereras inom 3–7 arbetsdagar')] },
+    ],
+  },
+  {
+    n: 12,
+    table: 'PageSectionTranslation',
+    id: '167d7fa8-8318-40a2-a4f8-ca04e48542a6',
+    expect: { pageType: 'HOME', sectionKey: 'trust-badges' },
+    fields: [{ field: 'content', kind: 'json', pairs: [SV_HOME_BADGE] }],
+  },
+  {
+    n: 13,
+    table: 'PageSectionTranslation',
+    id: 'f0555ded-08bd-4034-ada6-f76d12102477',
+    expect: { pageType: 'HOME', sectionKey: 'hero-slider' },
+    fields: [
+      { field: 'content', kind: 'json', pairs: [pair('levererade inom 3–5 dagar', 'levererade inom 3–7 arbetsdagar')] },
+    ],
+  },
+);
+
 const TABLES = {
   ProductTranslation: {
     delegate: 'productTranslation',
@@ -523,8 +569,25 @@ async function revalidate(slug, env) {
 /** Reads one target row, checks ownership / locale and computes its changes. */
 async function evaluateTarget(prisma, store, target) {
   const table = TABLES[target.table];
-  const row = await prisma[table.delegate].findUnique({ where: { id: target.id }, select: table.select });
-  if (!row) return { target, state: 'ROW MISSING', reason: 'no row with this id' };
+  let row;
+  if (target.slug) {
+    // Scoped to the store's own products and the locale; the row id is
+    // filled in so the printout, the backup and the guarded update use it.
+    const found = await prisma[table.delegate].findMany({
+      where: { slug: target.slug, locale: LOCALE, product: { creator_id: store.creator_id } },
+      select: table.select,
+      take: 2,
+    });
+    if (found.length > 1) {
+      return { target, state: 'ROW MISSING', reason: `several ${LOCALE} rows with slug ${target.slug}; not touched` };
+    }
+    row = found[0];
+    if (row) target.id = row.id;
+    else target.id = `slug ${target.slug}`;
+  } else {
+    row = await prisma[table.delegate].findUnique({ where: { id: target.id }, select: table.select });
+  }
+  if (!row) return { target, state: 'ROW MISSING', reason: 'no row with this id / slug' };
   if (!table.owns(row, store)) {
     return { target, state: 'WRONG STORE', reason: `the row does not belong to store ${store.slug}; not touched` };
   }
