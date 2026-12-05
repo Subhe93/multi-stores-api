@@ -64,6 +64,7 @@ import {
 import { resolveStoreTermsPath } from './store-terms';
 import { StoreAppsService } from '../../store-apps/store-apps.service';
 import { loadPublicHost } from '../../stores/storefront-hosts';
+import { storeHandlingDays } from '../../stores/merchant-policies';
 // Kustom order statuses (Order Management API) that mean the money is
 // authorized on the creator's account and the order may be treated as paid.
 const PAID_STATUSES = new Set(['AUTHORIZED', 'PART_CAPTURED', 'CAPTURED']);
@@ -178,6 +179,12 @@ export interface StoreContext {
   };
   /** Markets app: the market the order / session belongs to; null when off. */
   market: MarketContext | null;
+  /**
+   * M178: handling days of the store's merchant policies. Absent when not
+   * configured. Added to a delivery method's transit days in the shipping
+   * option text, so the customer sees one total delivery time.
+   */
+  handlingDays?: { min: number; max: number };
 }
 
 /** What an order or checkout session knows about the market it was placed in. */
@@ -309,6 +316,7 @@ export class KustomService implements OnModuleInit {
         is_active: true,
         currency: true,
         language_config: { select: { primary_locale: true } },
+        merchant_policies: true,
         creator: {
           select: {
             id: true,
@@ -322,6 +330,7 @@ export class KustomService implements OnModuleInit {
     const platformConfig = await this.prisma.platformConfig.findFirst({
       select: { default_currency: true },
     });
+    const handlingDays = storeHandlingDays(store.merchant_policies);
     return {
       id: store.id,
       slug: store.slug,
@@ -336,6 +345,7 @@ export class KustomService implements OnModuleInit {
       currency: resolveStoreCurrency(store, platformConfig?.default_currency),
       creator: store.creator,
       market: null,
+      ...(handlingDays ? { handlingDays } : {}),
     };
   }
 

@@ -30,6 +30,7 @@ function build(opts: {
   marketsEnabled: boolean;
   domains?: unknown[];
   storeApps?: boolean;
+  merchantPolicies?: unknown;
 }) {
   const store = {
     id: 's1',
@@ -40,6 +41,7 @@ function build(opts: {
     is_active: false,
     currency: 'SEK',
     language_config: { primary_locale: 'sv' },
+    merchant_policies: opts.merchantPolicies ?? null,
     creator: { id: 'c1' },
   };
   const prisma = {
@@ -150,5 +152,49 @@ describe('KustomService public host fallback', () => {
     expect((await service.loadStoreContext('s1'))?.customDomain).toBe(
       'resumely.net',
     );
+  });
+});
+
+// M178: the store context carries the handling days of the merchant policies
+// (for the customer-visible total delivery time), only when configured.
+describe('KustomService store context handling days (M178)', () => {
+  const base = { customDomain: null, marketsEnabled: false };
+
+  it('reads the handling days of a valid stored value', async () => {
+    const { service, prisma } = build({
+      ...base,
+      merchantPolicies: {
+        handling: { min_days: 1, max_days: 3 },
+        returns: [{ countries: ['SE'], category: 'finite', days: 14 }],
+      },
+    });
+    expect((await service.loadStoreContext('s1'))?.handlingDays).toEqual({
+      min: 1,
+      max: 3,
+    });
+    expect((await service.loadStoreContextBySlug('x'))?.handlingDays).toEqual({
+      min: 1,
+      max: 3,
+    });
+    const calls = prisma.store.findUnique.mock.calls as unknown as [
+      { select: Record<string, unknown> },
+    ][];
+    expect(calls[0][0].select.merchant_policies).toBe(true);
+  });
+
+  it.each([
+    ['nothing stored', null],
+    [
+      'returns only',
+      {
+        returns: [{ countries: ['SE'], category: 'finite', days: 14 }],
+      },
+    ],
+    ['a malformed value', { handling: { min_days: 5, max_days: 1 } }],
+  ])('has no handlingDays key with %s', async (_label, merchantPolicies) => {
+    const { service } = build({ ...base, merchantPolicies });
+    const ctx = await service.loadStoreContext('s1');
+    expect(ctx).not.toBeNull();
+    expect(ctx).not.toHaveProperty('handlingDays');
   });
 });

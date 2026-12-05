@@ -73,6 +73,7 @@ import {
   type ShippingQuoteOption,
 } from './kustom.mapper';
 import { isKustomEnabledForStore } from './kustom.eligibility';
+import { totalDeliveryDays } from '../../shipping/delivery-days';
 import {
   readTrackingContext,
   type TrackingContext,
@@ -576,7 +577,13 @@ export class KustomCheckoutService {
           name: m.name,
           type: m.type === 'PICKUP' ? 'pickup' : 'delivery',
           cost: freeShipping ? 0 : m.cost,
-          estimated_days: m.estimated_days,
+          // M178: the customer sees one total (handling + transit days).
+          // Pickup shows no day figure (its description wins), so its days
+          // stay as they are. Without handling the same object passes through.
+          estimated_days:
+            m.type === 'PICKUP'
+              ? m.estimated_days
+              : totalDeliveryDays(m.estimated_days, ctx.handlingDays),
           description:
             m.type === 'PICKUP'
               ? this.pickupDescription(session, ctx)

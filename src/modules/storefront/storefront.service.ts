@@ -68,6 +68,7 @@ import { effectiveCodEnabled } from '../stores/cod-policy';
 import {
   parseMerchantPolicies,
   publicMerchantPolicies,
+  storeHandlingDays,
   type PublicReturnPolicy,
 } from '../stores/merchant-policies';
 import { effectiveProductStock } from '../products/effective-stock';
@@ -1335,10 +1336,13 @@ export class StorefrontService {
       cache_enabled: _cacheEnabled,
       oss_registered: _ossRegistered,
       shipping_tax_class_id: _shippingTaxClassId,
-      // M170 C: published only through the product shipping-rates read.
-      merchant_policies: _merchantPolicies,
+      // M170 C: the raw policies are published only through the product
+      // shipping-rates read. M178: the handling days alone also travel here
+      // as `handling_days` (see below).
+      merchant_policies: rawMerchantPolicies,
       ...storeRow
     } = store;
+    const handlingDays = storeHandlingDays(rawMerchantPolicies);
     const checkout = publicCheckoutSettings(rawCheckoutSettings);
     // Card checkout availability. Marketplace stores need the creator able
     // to receive payout transfers (Express onboarding complete); independent
@@ -1395,6 +1399,10 @@ export class StorefrontService {
       apps,
       // Checkout behaviour overrides — only present when non-default.
       ...(checkout ? { checkout } : {}),
+      // M178: handling days of the merchant policies, only when configured.
+      // The storefront adds them to a shipping method's transit days so the
+      // customer sees one total delivery time.
+      ...(handlingDays ? { handling_days: handlingDays } : {}),
       // Tracking + cookie consent (3.9): public vendor ids only. The
       // storefront renders the cookie banner when at least one id is set.
       tracking: {

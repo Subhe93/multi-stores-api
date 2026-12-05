@@ -175,8 +175,11 @@ function storeRow(status: StoreStatus) {
   };
 }
 
-function buildStore(status: StoreStatus) {
-  const store = storeRow(status);
+function buildStore(
+  status: StoreStatus,
+  overrides: Record<string, unknown> = {},
+) {
+  const store = { ...storeRow(status), ...overrides };
   const prisma = {
     store: {
       findUnique: jest.fn(() => Promise.resolve(store)),
@@ -260,6 +263,42 @@ describe('public contract: GET /storefront/:slug', () => {
       cookie_page_slug: null,
     });
     expectNoPrivateStoreData(payload);
+  });
+
+  // M178: only the handling days of the merchant policies are public, so
+  // the storefront can show one total delivery time (handling + transit).
+  it('LIVE store with handling: handling_days is public, the raw policies are not', async () => {
+    const { service } = buildStore(StoreStatus.LIVE);
+    const payload = await service.getStore('prima');
+    expect(payload).toMatchObject({ handling_days: { min: 1, max: 2 } });
+    expect(payload).not.toHaveProperty('merchant_policies');
+    // Nothing else of the policies leaks (the return policy days).
+    expect(JSON.stringify(payload)).not.toContain('"returns"');
+    expect(JSON.stringify(payload)).not.toContain('"finite"');
+  });
+
+  it.each([
+    ['null', null],
+    [
+      'returns only',
+      {
+        returns: [{ countries: ['SE'], category: 'finite', days: 14 }],
+      },
+    ],
+    ['a malformed value', { handling: { min_days: 5, max_days: 1 } }],
+  ])(
+    'LIVE store with merchant_policies %s: no handling_days key',
+    async (_label, merchant_policies) => {
+      const { service } = buildStore(StoreStatus.LIVE, { merchant_policies });
+      const payload = await service.getStore('prima');
+      expect(payload).not.toHaveProperty('handling_days');
+      expect(payload).not.toHaveProperty('merchant_policies');
+    },
+  );
+
+  it('closed shell never carries handling_days', async () => {
+    const { service } = buildStore(StoreStatus.DRAFT);
+    expect(await service.getStore('prima')).not.toHaveProperty('handling_days');
   });
 
   it('owner preview (non-LIVE) never carries the private columns either', async () => {

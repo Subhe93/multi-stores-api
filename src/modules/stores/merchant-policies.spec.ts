@@ -1,6 +1,7 @@
 import {
   parseMerchantPolicies,
   publicMerchantPolicies,
+  storeHandlingDays,
   validateMerchantPolicies,
 } from './merchant-policies';
 
@@ -290,6 +291,41 @@ describe('parseMerchantPolicies (fail-closed reader)', () => {
     ]) {
       expect(parseMerchantPolicies(raw)).toBeNull();
     }
+  });
+});
+
+describe('storeHandlingDays (M178)', () => {
+  it('reads the handling days of a valid stored value', () => {
+    expect(
+      storeHandlingDays({
+        handling: { min_days: 1, max_days: 3 },
+        returns: [finite],
+      }),
+    ).toEqual({ min: 1, max: 3 });
+    expect(
+      storeHandlingDays({ handling: { min_days: 0, max_days: 0 } }),
+    ).toEqual({ min: 0, max: 0 });
+  });
+
+  it('is null when nothing is stored or handling is not configured', () => {
+    expect(storeHandlingDays(null)).toBeNull();
+    expect(storeHandlingDays(undefined)).toBeNull();
+    expect(storeHandlingDays({})).toBeNull();
+    expect(storeHandlingDays({ returns: [finite] })).toBeNull();
+  });
+
+  it('is null for a malformed value (fail-closed)', () => {
+    expect(
+      storeHandlingDays({ handling: { min_days: 5, max_days: 1 } }),
+    ).toBeNull();
+    expect(storeHandlingDays('x')).toBeNull();
+    // A broken return policy closes the whole value, handling included.
+    expect(
+      storeHandlingDays({
+        handling: { min_days: 1, max_days: 3 },
+        returns: [{ countries: ['NO'], category: 'later' }],
+      }),
+    ).toBeNull();
   });
 });
 

@@ -2,10 +2,14 @@ import { BadRequestException } from '@nestjs/common';
 
 // M170 C: store-level merchant policies (`Store.merchant_policies`, jsonb):
 // handling time and return policies. They feed the product page's structured
-// data only (`shippingDetails.deliveryTime.handlingTime` and
-// `hasMerchantReturnPolicy`) through the product shipping-rates read. Nothing
-// is ever derived or defaulted: a store that configured nothing publishes
-// nothing. Pure module (no Prisma, no Nest providers).
+// data (`shippingDetails.deliveryTime.handlingTime` and
+// `hasMerchantReturnPolicy`) through the product shipping-rates read.
+// M178: the handling days also feed the delivery time a customer sees, which
+// is one total (handling + transit days of the shipping method): the public
+// store payload carries them as `handling_days` and the Kustom shipping
+// option text adds them (storeHandlingDays below). Nothing is ever derived or
+// defaulted: a store that configured nothing publishes nothing. Pure module
+// (no Prisma, no Nest providers).
 
 export type ReturnCategory = 'finite' | 'unlimited' | 'none';
 export type ReturnMethod = 'mail' | 'store' | 'kiosk';
@@ -266,6 +270,19 @@ export function parseMerchantPolicies(raw: unknown): MerchantPolicies | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Handling days of a stored `Store.merchant_policies` value, or null
+ * (fail-closed via parseMerchantPolicies). M178: the public store payload and
+ * the Kustom session read them to show the customer one total delivery time.
+ */
+export function storeHandlingDays(
+  raw: unknown,
+): { min: number; max: number } | null {
+  const handling = parseMerchantPolicies(raw)?.handling;
+  if (!handling) return null;
+  return { min: handling.min_days, max: handling.max_days };
 }
 
 /** A return policy as the product shipping-rates read publishes it. */

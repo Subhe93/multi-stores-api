@@ -50,8 +50,10 @@ export const PRIVATE_STORE_KEYS = [
   'cache_enabled',
   'oss_registered',
   'shipping_tax_class_id',
-  // M170 C: raw merchant policies; the public projection travels only in
-  // the product shipping-rates read.
+  // M170 C: raw merchant policies; the public projection travels in the
+  // product shipping-rates read. M178: the handling days alone are also
+  // public as `handling_days` on GET /storefront/:slug; the raw column
+  // stays private.
   'merchant_policies',
 ] as const;
 

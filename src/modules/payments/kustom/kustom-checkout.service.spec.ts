@@ -247,6 +247,7 @@ function build(
   return {
     service,
     prisma,
+    kustom,
     orders,
     markets,
     createCheckout,
@@ -530,6 +531,83 @@ describe('KustomCheckoutService shipping option texts', () => {
     expect(
       payload.shipping_options.find((o) => o.id === 'plain')?.description,
     ).toBe('1–2 business days');
+  });
+
+  // M178: with handling days on the store, the customer sees one total
+  // (handling + transit). A name that states a time and pickup are untouched.
+  describe('with handling days (M178)', () => {
+    function quoteWithPickup() {
+      const quote = quoteWithMethods();
+      const pickup = {
+        id: 'pickup',
+        name: 'Pickup',
+        type: 'PICKUP',
+        cost: 0,
+        estimated_days: { min: 1, max: 1 },
+      };
+      return {
+        ...quote,
+        shipping: {
+          ...quote.shipping,
+          methods: [...quote.shipping.methods, pickup],
+        },
+      };
+    }
+
+    async function optionsFor(handlingDays?: { min: number; max: number }) {
+      const { service, orders, kustom, createCheckout } = build(null);
+      if (handlingDays) {
+        kustom.loadStoreContextBySlug.mockImplementation(() =>
+          Promise.resolve({ ...storeCtx, handlingDays }),
+        );
+        kustom.loadStoreContext.mockImplementation(() =>
+          Promise.resolve({ ...storeCtx, handlingDays }),
+        );
+      }
+      orders.quoteLines.mockImplementationOnce(
+        () => Promise.resolve(quoteWithPickup()) as never,
+      );
+      await service.createSession(null, dto);
+      const payload = createCheckout.mock.calls[0][0] as {
+        shipping_options: { id: string; description?: string }[];
+      };
+      return {
+        payload,
+        byId: Object.fromEntries(
+          payload.shipping_options.map((o) => [o.id, o]),
+        ),
+      };
+    }
+
+    it('adds the handling days to the transit days of a delivery method', async () => {
+      const { byId } = await optionsFor({ min: 1, max: 3 });
+      expect(byId.plain.description).toBe('2–5 arbetsdagar');
+    });
+
+    it('never appends a range to a name that states one, and leaves pickup alone', async () => {
+      const without = await optionsFor();
+      const withHandling = await optionsFor({ min: 1, max: 3 });
+      expect(withHandling.byId.named.description).toBeUndefined();
+      expect(typeof without.byId.pickup.description).toBe('string');
+      expect(withHandling.byId.pickup).toEqual(without.byId.pickup);
+      expect(withHandling.byId.named).toEqual(without.byId.named);
+    });
+
+    it('changes nothing but the day text of delivery methods', async () => {
+      const without = await optionsFor();
+      const withHandling = await optionsFor({ min: 1, max: 3 });
+      expect(without.byId.plain.description).toBe('1–2 arbetsdagar');
+      // Session id and tokens are random per session: left out.
+      const strip = (p: typeof without.payload) => ({
+        ...p,
+        merchant_reference1: null,
+        merchant_urls: null,
+        shipping_options: p.shipping_options.map((o) =>
+          o.id === 'plain' ? { ...o, description: null } : o,
+        ),
+      });
+      expect(strip(withHandling.payload)).toEqual(strip(without.payload));
+    });
   });
 });
 
@@ -1665,7 +1743,10 @@ describe('KustomCheckoutService.handleValidation (M175 care_of)', () => {
       (c) => (c as [{ data: Record<string, unknown> }])[0].data,
     );
     expect(updates).toContainEqual(
-      expect.objectContaining({ kustom_order_id: 'k-1', buyer_name: 'Erik Berg' }),
+      expect.objectContaining({
+        kustom_order_id: 'k-1',
+        buyer_name: 'Erik Berg',
+      }),
     );
     expect(createdAddress(prisma).full_name).toBe('Karin Berg');
   });
