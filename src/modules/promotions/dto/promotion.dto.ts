@@ -43,8 +43,10 @@ export class CreatePromotionDto {
   @IsOptional()
   conditions?: any; // { min_quantity, min_amount, product_ids, category_ids }
 
+  /** Stored without whitespace, upper case. Required for FREE_SHIPPING. */
   @IsOptional()
   @IsString()
+  @MaxLength(100)
   coupon_code?: string;
 
   @IsOptional()
@@ -76,6 +78,12 @@ export class UpdatePromotionDto {
 
   @IsOptional()
   conditions?: any;
+
+  /** Sets or changes the code; blank or absent leaves it as it is. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  coupon_code?: string;
 
   @IsOptional()
   @IsInt()

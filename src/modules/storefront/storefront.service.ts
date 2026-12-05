@@ -761,6 +761,29 @@ interface CustomProductPricingSource {
   product: { base_price: Prisma.Decimal; variants?: ProductVariant[] | null };
 }
 
+/**
+ * The promotions a storefront payload may show as a badge (M182). A
+ * promotion that carries a coupon code is private (only the code or its
+ * campaign link applies it) and is never listed, whatever its type. A
+ * FREE_SHIPPING promotion is never a badge either: without a code nothing
+ * applies it at checkout, so the badge would promise what the order does
+ * not give. The filter is part of the query so a code never leaves the DB.
+ */
+export function publicBadgePromotionWhere(
+  creatorId: string,
+  now: Date,
+): Prisma.PromotionWhereInput {
+  return {
+    creator_id: creatorId,
+    level: 'CREATOR_TO_CUSTOMER',
+    status: 'ACTIVE',
+    starts_at: { lte: now },
+    coupon_code: null,
+    type: { notIn: ['COUPON', 'FREE_SHIPPING'] },
+    OR: [{ expires_at: null }, { expires_at: { gte: now } }],
+  };
+}
+
 @Injectable()
 export class StorefrontService {
   private readonly logger = new Logger(StorefrontService.name);
@@ -1833,17 +1856,9 @@ export class StorefrontService {
       }),
     );
 
-    // Fetch all active creator promotions (non-coupon) for badge display
-    const now = new Date();
+    // Fetch all active creator promotions (public badges only) for display
     const allPromos = await this.prisma.promotion.findMany({
-      where: {
-        creator_id: store.creator.id,
-        level: 'CREATOR_TO_CUSTOMER',
-        status: 'ACTIVE',
-        starts_at: { lte: now },
-        type: { notIn: ['COUPON'] },
-        OR: [{ expires_at: null }, { expires_at: { gte: now } }],
-      },
+      where: publicBadgePromotionWhere(store.creator.id, new Date()),
       include: { translations: true },
     });
 
@@ -2472,17 +2487,8 @@ export class StorefrontService {
     creatorId: string,
     productId: string,
   ) {
-    const now = new Date();
     const promotions = await this.prisma.promotion.findMany({
-      where: {
-        creator_id: creatorId,
-        level: 'CREATOR_TO_CUSTOMER',
-        status: 'ACTIVE',
-        starts_at: { lte: now },
-        OR: [{ expires_at: null }, { expires_at: { gte: now } }],
-        // Exclude coupon-only promotions (require manual code entry)
-        type: { notIn: ['COUPON'] },
-      },
+      where: publicBadgePromotionWhere(creatorId, new Date()),
       include: { translations: true },
     });
 

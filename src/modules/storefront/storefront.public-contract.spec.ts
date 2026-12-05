@@ -4,6 +4,7 @@ import { StoreStatus, StoreType, UserRole } from '@prisma/client';
 import {
   PRIVATE_STORE_KEYS,
   StorefrontService,
+  publicBadgePromotionWhere,
   type StoreClosedPayload,
 } from './storefront.service';
 import type { PrismaService } from '../../prisma/prisma.service';
@@ -1185,5 +1186,122 @@ describe('public contract: GET /storefront/:slug/products/:productSlug/page-cont
     const f = buildPageContent();
     f.prisma.store.findUnique.mockResolvedValueOnce(null as never);
     await expect(f.read()).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+// M182: a promotion that carries a coupon code is private (the code or its
+// campaign link applies it), and a FREE_SHIPPING promotion is never a badge
+// (without a code nothing applies it at checkout). Neither reaches a public
+// payload, and no payload carries a coupon code.
+describe('public contract: promotion badges (M182)', () => {
+  const now = Date.now();
+  const promoRow = (over: Record<string, unknown>) => ({
+    id: 'x',
+    creator_id: 'c1',
+    provider_id: null,
+    level: 'CREATOR_TO_CUSTOMER',
+    status: 'ACTIVE',
+    type: 'PERCENTAGE',
+    value: 10,
+    conditions: {},
+    coupon_code: null,
+    usage_limit: null,
+    usage_count: 0,
+    starts_at: new Date(now - 60_000),
+    expires_at: null,
+    translations: [],
+    ...over,
+  });
+  const ROWS = [
+    promoRow({ id: 'badge-percent' }),
+    promoRow({ id: 'badge-fixed', type: 'FIXED_AMOUNT', value: 20 }),
+    promoRow({ id: 'coupon', type: 'COUPON', coupon_code: 'SECRETCODE1' }),
+    promoRow({ id: 'coupon-no-code', type: 'COUPON' }),
+    promoRow({
+      id: 'free-shipping-code',
+      type: 'FREE_SHIPPING',
+      value: 0,
+      coupon_code: 'SECRETCODE2',
+    }),
+    promoRow({ id: 'free-shipping-no-code', type: 'FREE_SHIPPING', value: 0 }),
+    promoRow({ id: 'percent-with-code', coupon_code: 'SECRETCODE3' }),
+    promoRow({ id: 'paused', status: 'PAUSED' }),
+    promoRow({ id: 'expired', expires_at: new Date(now - 1000) }),
+    promoRow({ id: 'other-creator', creator_id: 'c2' }),
+  ];
+
+  /** The rows a database would return for the badge filter. */
+  function rowsMatching(where: Record<string, unknown>) {
+    const w = where as {
+      creator_id: string;
+      level: string;
+      status: string;
+      starts_at: { lte: Date };
+      coupon_code: null;
+      type: { notIn: string[] };
+      OR: [{ expires_at: null }, { expires_at: { gte: Date } }];
+    };
+    return ROWS.filter(
+      (r) =>
+        r.creator_id === w.creator_id &&
+        r.level === w.level &&
+        r.status === w.status &&
+        r.starts_at <= w.starts_at.lte &&
+        ('coupon_code' in w ? r.coupon_code === w.coupon_code : true) &&
+        !w.type.notIn.includes(r.type) &&
+        (r.expires_at === null ||
+          (r.expires_at as Date) >= w.OR[1].expires_at.gte),
+    );
+  }
+
+  it('the filter hides every promotion with a code and every FREE_SHIPPING one', () => {
+    const where = publicBadgePromotionWhere('c1', new Date());
+    expect(where).toMatchObject({
+      coupon_code: null,
+      type: { notIn: ['COUPON', 'FREE_SHIPPING'] },
+    });
+    expect(
+      rowsMatching(where as Record<string, unknown>).map((r) => r.id),
+    ).toEqual(['badge-percent', 'badge-fixed']);
+  });
+
+  function buildWithPromotions() {
+    const built = buildCatalog();
+    built.prisma.promotion.findMany.mockImplementation(((args: {
+      where: Record<string, unknown>;
+    }) => Promise.resolve(rowsMatching(args.where))) as never);
+    return built;
+  }
+
+  it('list and detail carry the public badges only, and no code', async () => {
+    const { service } = buildWithPromotions();
+    const list = (await service.getProducts('prima', {})) as Record<
+      string,
+      unknown
+    >[];
+    const one = (await service.getProduct(
+      'prima',
+      'riskettan-2026-12-01',
+    )) as Record<string, unknown>;
+    for (const payload of [list[0], one]) {
+      expect((payload.promotions as { id: string }[]).map((p) => p.id)).toEqual(
+        ['badge-percent', 'badge-fixed'],
+      );
+      const json = JSON.stringify(payload);
+      expect(json).not.toContain('coupon_code');
+      expect(json).not.toContain('SECRETCODE');
+      expect(json).not.toContain('FREE_SHIPPING');
+    }
+  });
+
+  it('a row with a code never leaves the service even if the query returned it', async () => {
+    // Defence in depth: the mapped badge has no coupon_code key at all.
+    const { service, prisma } = buildCatalog();
+    prisma.promotion.findMany.mockResolvedValue([
+      promoRow({ id: 'leak', coupon_code: 'SECRETCODE9' }),
+    ] as never);
+    const list = await service.getProducts('prima', {});
+    const one = await service.getProduct('prima', 'riskettan-2026-12-01');
+    expect(JSON.stringify([list, one])).not.toContain('SECRETCODE9');
   });
 });

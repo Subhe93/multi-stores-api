@@ -2070,6 +2070,12 @@ export class OrdersService implements OnModuleInit {
     discountAmount: number;
     total: number;
     couponValidation: CouponValidation | null;
+    /**
+     * False when the coupon is valid but changes nothing on this order (a
+     * free-shipping code where the shipping was already free): shown as
+     * applied, never claimed or recorded as a usage.
+     */
+    couponRedeemed: boolean;
     tax: TaxComputeResult;
     /** b2b app M2.5: null while the app or reverse charge is off. */
     exemption: TotalsExemption | null;
@@ -2260,6 +2266,7 @@ export class OrdersService implements OnModuleInit {
           discountAmount: 0,
           total: tax.total,
           couponValidation: null,
+          couponRedeemed: false,
           tax,
           exemption,
         };
@@ -2288,6 +2295,7 @@ export class OrdersService implements OnModuleInit {
     // Apply coupon discount
     let discountAmount = 0;
     let couponValidation: CouponValidation | null = null;
+    let couponRedeemed = true;
 
     if (input.couponCode) {
       couponValidation = await this.promotionsService.validateCoupon({
@@ -2305,6 +2313,10 @@ export class OrdersService implements OnModuleInit {
       discountAmount = roundMoney(convert(couponValidation.discount_amount));
 
       if (couponValidation.free_shipping) {
+        // A code that only frees the shipping gives this order nothing when
+        // the shipping is already free (threshold, pickup, nothing to ship):
+        // it stays shown as applied but is not counted as a redemption.
+        if (shippingCost <= 0 && discountAmount <= 0) couponRedeemed = false;
         shippingCost = 0;
       }
 
@@ -2375,6 +2387,7 @@ export class OrdersService implements OnModuleInit {
       discountAmount,
       total,
       couponValidation,
+      couponRedeemed: couponValidation ? couponRedeemed : false,
       tax,
       exemption,
     };
@@ -3388,7 +3401,12 @@ export class OrdersService implements OnModuleInit {
     // Snapshot of the chosen method (name in the store's primary locale).
     const shippingMethod = totals.shippingMethod;
     const discountAmount = totals.discountAmount;
-    const couponValidation = totals.couponValidation;
+    // Null when the coupon gave this order nothing (a free-shipping code on
+    // an order whose shipping was already free): no slot is claimed and no
+    // usage is recorded, so the usage limit is spent on real benefits only.
+    const couponValidation = totals.couponRedeemed
+      ? totals.couponValidation
+      : null;
     // Set once a redemption slot has been reserved, so every failure path
     // below can hand it back instead of burning it on an order that never
     // came into existence.

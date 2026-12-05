@@ -2,6 +2,7 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -167,6 +168,31 @@ function assertDiscountValue(
 }
 
 /**
+ * A coupon code as it is stored: no whitespace, upper case (what the
+ * dashboard has always sent). Blank or absent = no code (null). Lookups stay
+ * exact, so codes stored before this rule keep working as typed.
+ */
+export function normalizeCouponCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const code = raw.replace(/\s+/g, '').toUpperCase();
+  return code === '' ? null : code;
+}
+
+/** A second promotion with the same code: `coupon_code` is globally unique. */
+function isCouponCodeConflict(err: unknown): boolean {
+  return (
+    err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
+  );
+}
+
+function couponCodeTakenError(): ConflictException {
+  return new ConflictException({
+    code: 'PROMOTION_COUPON_CODE_TAKEN',
+    message: 'This coupon code is already in use',
+  });
+}
+
+/**
  * The amount a coupon applies to: the whole subtotal, or for a coupon that
  * targets products, only the cart lines of those products (when the caller
  * sends per-line totals; checkout always does). null = unknown (a preview
@@ -205,10 +231,26 @@ export class PromotionsService {
 
   async create(userId: string, userRole: UserRole, dto: CreatePromotionDto) {
     assertDiscountValue(dto.type, dto.value, dto.conditions);
-    const { translations, ...data } = dto;
+    const { translations, coupon_code: rawCode, ...data } = dto;
+    const couponCode = normalizeCouponCode(rawCode);
+    // M182: a customer-facing free-shipping promotion only does something
+    // through its code (typed or from a campaign link); without one it would
+    // be neither applied at checkout nor shown. Create only: rows stored
+    // without a code before this rule stay editable.
+    if (
+      dto.type === 'FREE_SHIPPING' &&
+      dto.level === 'CREATOR_TO_CUSTOMER' &&
+      !couponCode
+    ) {
+      throw new BadRequestException({
+        code: 'PROMOTION_FREE_SHIPPING_CODE_REQUIRED',
+        message: 'A free shipping promotion needs a coupon code',
+      });
+    }
 
     const promotionData: Prisma.PromotionUncheckedCreateInput = {
       ...data,
+      ...(couponCode ? { coupon_code: couponCode } : {}),
       starts_at: new Date(data.starts_at),
       expires_at: data.expires_at ? new Date(data.expires_at) : null,
       ...(translations && { translations: { create: translations } }),
@@ -235,12 +277,21 @@ export class PromotionsService {
           message: 'Creator not found',
         });
       promotionData.creator_id = creator.id;
+      if (dto.type === 'FREE_SHIPPING' && dto.level === 'CREATOR_TO_CUSTOMER') {
+        await this.assertFreeShippingAllowed(creator.id);
+      }
     }
 
-    const created = await this.prisma.promotion.create({
-      data: promotionData,
-      include: { translations: true },
-    });
+    const created = await this.prisma.promotion
+      .create({
+        data: promotionData,
+        include: { translations: true },
+      })
+      .catch((err: unknown) => {
+        throw couponCode && isCouponCodeConflict(err)
+          ? couponCodeTakenError()
+          : err;
+      });
     await this.revalidateForCreator(created.creator_id);
     return created;
   }
@@ -375,7 +426,31 @@ export class PromotionsService {
       dto.conditions !== undefined ? dto.conditions : promo.conditions,
     );
 
-    const { translations, ...data } = dto;
+    const { translations, coupon_code: rawCode, ...data } = dto;
+    // M182: the code can be set or changed (a free-shipping promotion stored
+    // without one gets its code here). Blank or absent = left as it is, so a
+    // form that always sends the field never removes a code.
+    const couponCode = normalizeCouponCode(rawCode);
+    const codeChange =
+      couponCode && couponCode !== promo.coupon_code
+        ? { coupon_code: couponCode }
+        : {};
+    if (
+      codeChange.coupon_code &&
+      promo.type === 'FREE_SHIPPING' &&
+      promo.creator_id
+    ) {
+      await this.assertFreeShippingAllowed(promo.creator_id);
+    }
+    if (codeChange.coupon_code) {
+      // Checked before anything is written (the translations below are
+      // replaced in a separate statement).
+      const taken = await this.prisma.promotion.findUnique({
+        where: { coupon_code: codeChange.coupon_code },
+        select: { id: true },
+      });
+      if (taken && taken.id !== id) throw couponCodeTakenError();
+    }
 
     if (translations) {
       await this.prisma.promotionTranslation.deleteMany({
@@ -383,15 +458,22 @@ export class PromotionsService {
       });
     }
 
-    const updated = await this.prisma.promotion.update({
-      where: { id },
-      data: {
-        ...data,
-        ...(data.expires_at && { expires_at: new Date(data.expires_at) }),
-        ...(translations && { translations: { create: translations } }),
-      },
-      include: { translations: true },
-    });
+    const updated = await this.prisma.promotion
+      .update({
+        where: { id },
+        data: {
+          ...data,
+          ...codeChange,
+          ...(data.expires_at && { expires_at: new Date(data.expires_at) }),
+          ...(translations && { translations: { create: translations } }),
+        },
+        include: { translations: true },
+      })
+      .catch((err: unknown) => {
+        throw codeChange.coupon_code && isCouponCodeConflict(err)
+          ? couponCodeTakenError()
+          : err;
+      });
     await this.revalidateForCreator(promo.creator_id);
     return updated;
   }
@@ -434,6 +516,26 @@ export class PromotionsService {
   }
 
   /**
+   * M182: a creator's free-shipping code exists on INDEPENDENT stores only.
+   * On a MARKETPLACE store the shipping charge belongs to the platform (it
+   * is outside the commission split and the provider-cost floor), so the
+   * creator would waive revenue that is not theirs. loadUsableCoupon refuses
+   * such a code at apply time as well (assertCouponAppliesToStore).
+   */
+  private async assertFreeShippingAllowed(creatorId: string): Promise<void> {
+    const store = await this.prisma.store.findUnique({
+      where: { creator_id: creatorId },
+      select: { store_type: true },
+    });
+    if (store && store.store_type !== StoreType.INDEPENDENT) {
+      throw new BadRequestException({
+        code: 'PROMOTION_FREE_SHIPPING_INDEPENDENT_ONLY',
+        message: 'Free shipping codes are available on independent stores only',
+      });
+    }
+  }
+
+  /**
    * The rules that decide whether a code is usable at all on this store:
    * lookup, provider rejection, store ownership, status, dates and usage
    * limit. Shared by validateCoupon and previewCoupon so they cannot drift.
@@ -442,9 +544,20 @@ export class PromotionsService {
   private async loadUsableCoupon(
     dto: Pick<ValidateCouponDto, 'coupon_code' | 'store_id' | 'product_ids'>,
   ) {
-    const promo = await this.prisma.promotion.findUnique({
+    // Exact match first (codes stored before the upper-case rule keep working
+    // as typed), then the stored form: a code typed in lower case or written
+    // by hand into a campaign link finds its upper-case row.
+    let promo = await this.prisma.promotion.findUnique({
       where: { coupon_code: dto.coupon_code },
     });
+    if (!promo) {
+      const normalized = normalizeCouponCode(dto.coupon_code);
+      if (normalized && normalized !== dto.coupon_code) {
+        promo = await this.prisma.promotion.findUnique({
+          where: { coupon_code: normalized },
+        });
+      }
+    }
 
     if (!promo) {
       throw new BadRequestException({
@@ -984,7 +1097,11 @@ export class PromotionsService {
    * are platform campaigns and apply on MARKETPLACE stores only.
    */
   private async assertCouponAppliesToStore(
-    promo: { creator_id: string | null; provider_id: string | null },
+    promo: {
+      creator_id: string | null;
+      provider_id: string | null;
+      type?: string;
+    },
     dto: Pick<ValidateCouponDto, 'store_id' | 'product_ids'>,
   ): Promise<void> {
     // Another owner's code answers exactly like an unknown one: it can never
@@ -1001,9 +1118,18 @@ export class PromotionsService {
     if (promo.creator_id) {
       const store = await this.prisma.store.findUnique({
         where: { id: dto.store_id },
-        select: { creator_id: true },
+        select: { creator_id: true, store_type: true },
       });
       if (!store || store.creator_id !== promo.creator_id) notApplicable();
+      // M182: on a MARKETPLACE store the shipping charge is the platform's
+      // (outside the commission split), so a creator's free-shipping code
+      // would give away revenue that is not theirs. INDEPENDENT stores only.
+      if (
+        promo.type === 'FREE_SHIPPING' &&
+        store?.store_type !== StoreType.INDEPENDENT
+      ) {
+        notApplicable();
+      }
       return;
     }
 

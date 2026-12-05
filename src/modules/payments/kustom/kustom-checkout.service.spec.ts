@@ -1751,3 +1751,121 @@ describe('KustomCheckoutService.handleValidation (M175 care_of)', () => {
     expect(createdAddress(prisma).full_name).toBe('Karin Berg');
   });
 });
+
+// M182: a FREE_SHIPPING coupon (typed or from a campaign link). The quote
+// already carries shipping_cost 0; every option the iframe offers must cost
+// 0 too, so switching method never changes the total Kustom charges.
+describe('KustomCheckoutService with a free-shipping coupon (M182)', () => {
+  function freeShippingQuote() {
+    const methods = [
+      {
+        id: 'std',
+        name: 'Standard',
+        type: 'STANDARD',
+        cost: 49,
+        estimated_days: { min: 3, max: 7 },
+      },
+      {
+        id: 'express',
+        name: 'Express',
+        type: 'EXPRESS',
+        cost: 99,
+        estimated_days: { min: 1, max: 2 },
+      },
+      {
+        id: 'pickup',
+        name: 'Pickup',
+        type: 'PICKUP',
+        cost: 0,
+        estimated_days: { min: 1, max: 1 },
+      },
+    ];
+    return {
+      ...quoteFor('SEK'),
+      // What OrdersService.quoteLines answers: method costs as quoted, the
+      // order's shipping zeroed by the coupon.
+      shipping_cost: 0,
+      total: 299,
+      shipping: {
+        available: true,
+        cost: 49,
+        estimated_days: { min: 3, max: 7 },
+        method: methods[0],
+        methods,
+      },
+      coupon: {
+        valid: true,
+        promotion_id: 'fs1',
+        type: 'FREE_SHIPPING',
+        value: 0,
+        discount_kind: null,
+        discount_amount: 0,
+        free_shipping: true,
+        targeted: false,
+        product_ids: [],
+      },
+    };
+  }
+
+  type Payload = {
+    order_amount: number;
+    order_lines: { type: string; total_amount: number }[];
+    shipping_options: {
+      id: string;
+      price: number;
+      tax_amount: number;
+      shipping_method: string;
+      preselected: boolean;
+    }[];
+  };
+
+  it('prices every shipping option at 0 and sends no shipping fee line', async () => {
+    const { service, orders, createCheckout } = build(null);
+    orders.quoteLines.mockImplementationOnce(
+      () => Promise.resolve(freeShippingQuote()) as never,
+    );
+    await service.createSession(null, { ...dto, coupon_code: 'FRIFRAKT' });
+    expect(orders.quoteLines.mock.calls[0][2]).toMatchObject({
+      couponCode: 'FRIFRAKT',
+    });
+    const payload = createCheckout.mock.calls[0][0] as unknown as Payload;
+    expect(
+      payload.shipping_options.map((o) => [o.id, o.price, o.tax_amount]),
+    ).toEqual([
+      ['std', 0, 0],
+      ['express', 0, 0],
+      ['pickup', 0, 0],
+    ]);
+    // Pickup stays a pickup option; the quoted method stays preselected.
+    expect(
+      payload.shipping_options.find((o) => o.id === 'pickup')?.shipping_method,
+    ).toBe('PickUpStore');
+    expect(payload.shipping_options.find((o) => o.preselected)?.id).toBe('std');
+    expect(payload.order_lines.some((l) => l.type === 'shipping_fee')).toBe(
+      false,
+    );
+    expect(payload.order_amount).toBe(29900);
+    expect(payload.order_lines.reduce((s, l) => s + l.total_amount, 0)).toBe(
+      payload.order_amount,
+    );
+  });
+
+  it('without the coupon the same methods keep their prices', async () => {
+    const { service, orders, createCheckout } = build(null);
+    orders.quoteLines.mockImplementationOnce(
+      () =>
+        Promise.resolve({
+          ...freeShippingQuote(),
+          coupon: null,
+          shipping_cost: 49,
+          total: 348,
+        }) as never,
+    );
+    await service.createSession(null, dto);
+    const payload = createCheckout.mock.calls[0][0] as unknown as Payload;
+    expect(payload.shipping_options.map((o) => o.price)).toEqual([
+      4900, 9900, 0,
+    ]);
+    expect(payload.order_amount).toBe(34800);
+  });
+});

@@ -391,12 +391,25 @@ describe('validate-coupon: marketplace provider-cost floor', () => {
     ).resolves.toMatchObject({ valid: true, discount_amount: 9 });
   });
 
+  // The floor never judges free shipping. The code is a platform campaign:
+  // a creator's own free-shipping code is refused on a MARKETPLACE store
+  // (M182, the shipping charge is the platform's).
   it('lets free shipping through (no revenue lost)', async () => {
+    await expect(
+      serviceFor(
+        promo({ type: 'FREE_SHIPPING', value: 0, creator_id: null }),
+      ).validateCouponForCart(cart(30)),
+    ).resolves.toMatchObject({ valid: true, free_shipping: true });
+  });
+
+  it('refuses a creator free-shipping code on a MARKETPLACE store', async () => {
     await expect(
       serviceFor(
         promo({ type: 'FREE_SHIPPING', value: 0 }),
       ).validateCouponForCart(cart(30)),
-    ).resolves.toMatchObject({ valid: true, free_shipping: true });
+    ).rejects.toMatchObject({
+      response: { code: 'PROMOTION_COUPON_INVALID' },
+    });
   });
 });
 
