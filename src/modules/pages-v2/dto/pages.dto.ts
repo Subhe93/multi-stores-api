@@ -7,6 +7,7 @@ import {
   IsObject,
   IsOptional,
   IsString,
+  IsUUID,
   MaxLength,
   Min,
   MinLength,
@@ -207,4 +208,24 @@ export class PublishPageDto {
   @IsString()
   @MaxLength(120)
   label?: string;
+}
+
+// ── Product content (M180) ──────────────────────────────
+
+/** Find-or-create the content page of one own product. */
+export class EnsureProductContentDto {
+  @IsUUID()
+  product_id: string;
+
+  // Marketplace (custom) products are refused for now
+  // (PRODUCT_CONTENT_CUSTOM_NOT_SUPPORTED); accepted here so the caller gets
+  // that code instead of a validation error.
+  @IsOptional()
+  @IsUUID()
+  custom_product_id?: string;
+}
+
+export class ProductContentStatusQueryDto {
+  @IsUUID()
+  product_id: string;
 }

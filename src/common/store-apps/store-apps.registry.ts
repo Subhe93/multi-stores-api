@@ -17,6 +17,7 @@ export const STORE_APP_KEYS = [
   'zoho_mail',
   'product_layout',
   'reviews',
+  'product_content',
 ] as const;
 
 export type StoreAppKey = (typeof STORE_APP_KEYS)[number];
@@ -170,6 +171,20 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
     key: 'reviews',
     name_key: 'reviews.name',
     description_key: 'reviews.description',
+    requires_independent: false,
+    depends_on: [],
+    expose_settings_to_storefront: false,
+  },
+  // M180: per-product page content built in the page builder (one
+  // PRODUCT_CONTENT page per product, rendered at the slot of the product
+  // template). Any store type, no settings. Off and unavailable by default:
+  // the admin makes it available per store, then the owner enables it.
+  // Switching it off hides published content on the storefront (unlike
+  // product_layout); the content itself is kept.
+  product_content: {
+    key: 'product_content',
+    name_key: 'product_content.name',
+    description_key: 'product_content.description',
     requires_independent: false,
     depends_on: [],
     expose_settings_to_storefront: false,

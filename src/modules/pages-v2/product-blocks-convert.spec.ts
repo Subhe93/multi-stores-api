@@ -623,6 +623,18 @@ describe('ProductBlocksConvertService.convert', () => {
     },
   );
 
+  it("refuses a product's content page (M180) and leaves its sections alone", async () => {
+    const content = fakeDb({ pageType: 'PRODUCT_CONTENT' });
+    content.seed({ id: 'text', section_key: 'rich-text', sort_order: 0 });
+    expect(await errorOf(content.service.convert('u1', 'p1', {}))).toEqual({
+      status: 400,
+      code: 'PRODUCT_BLOCKS_NOT_PRODUCT_TEMPLATE',
+    });
+    expect(content.sections.map((x) => [x.id, x.section_key, x.is_hidden])).toEqual([
+      ['text', 'rich-text', false],
+    ]);
+  });
+
   it('only works on the product template of the own store', async () => {
     const other = fakeDb({ pageType: 'HOME' });
     seedTemplate(other);

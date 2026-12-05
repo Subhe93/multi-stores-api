@@ -876,3 +876,314 @@ describe('public contract: checkout block additive keys', () => {
       expect((await checkoutOf(settings)).checkout).toStrictEqual(site);
   });
 });
+
+// ── Product page content (M180) ────────────────────────────────
+// GET /storefront/:slug/products/:productSlug/page-content. The answer is
+// cached on the store tag for the public, so everything a public viewer
+// must not see has to be `null`, never content.
+
+interface ContentProduct {
+  id: string;
+  status: 'PUBLISHED' | 'DRAFT' | 'ARCHIVED';
+  slug: string;
+  base_price?: number;
+}
+
+function contentSnapshot() {
+  const tr = (locale: string) => ({ locale, content: { heading: `Heading ${locale}` } });
+  const row = (id: string, section_key: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    parent_id: null,
+    section_key,
+    settings: {},
+    sort_order: 0,
+    translations: [tr('sv'), tr('en'), tr('de')],
+    ...extra,
+  });
+  return {
+    page: { type: 'PRODUCT_CONTENT', static_kind: null, slug: null, seo: {}, translations: [] },
+    sections: [
+      row('a', 'rich-text', { settings: { heading_level: 'h1' } }),
+      row('b', 'embed-code'),
+      row('c', 'faq-list', { parent_id: 'a' }),
+      row('d', 'image-with-text', { sort_order: 3 }),
+    ],
+  };
+}
+
+function buildPageContent(
+  opts: {
+    status?: StoreStatus;
+    storeType?: StoreType;
+    app?: boolean | null;
+    products?: ContentProduct[];
+    customProducts?: ContentProduct[];
+    /** product id → published snapshot (absent = nothing published). */
+    published?: Record<string, unknown>;
+    market?: Record<string, unknown> | null;
+    hiddenInMarket?: string[];
+  } = {},
+) {
+  const store = {
+    id: 's1',
+    slug: 'shop',
+    creator_id: 'c1',
+    store_type: opts.storeType ?? StoreType.INDEPENDENT,
+    status: opts.status ?? StoreStatus.LIVE,
+    language_config: { primary_locale: 'sv' },
+  };
+  const products = opts.products ?? [{ id: 'p1', status: 'PUBLISHED', slug: 'blue-mug' }];
+  const customProducts = opts.customProducts ?? [];
+  const published = opts.published ?? { p1: contentSnapshot() };
+
+  type SlugWhere = {
+    creator_id: string;
+    status: string | { in: string[] };
+    translations: { some: { slug: { equals?: string; in?: string[]; mode?: string } } };
+  };
+  const bySlug = (rows: ContentProduct[]) =>
+    jest.fn(({ where }: { where: SlugWhere }) => {
+      const statuses = typeof where.status === 'string' ? [where.status] : where.status.in;
+      const f = where.translations.some.slug;
+      const hit = rows.find((r) => {
+        if (where.creator_id !== 'c1' || !statuses.includes(r.status)) return false;
+        if (f.mode === 'insensitive')
+          return r.slug.toLowerCase() === (f.equals ?? '').toLowerCase();
+        return f.in ? f.in.includes(r.slug) : r.slug === f.equals;
+      });
+      return Promise.resolve(hit ? { id: hit.id } : null);
+    });
+
+  const prisma = {
+    store: { findUnique: jest.fn(() => Promise.resolve(store)) },
+    product: {
+      findFirst: bySlug(products),
+      findUnique: jest.fn(({ where }: { where: { id: string } }) => {
+        const p = products.find((x) => x.id === where.id);
+        return Promise.resolve(p ? { id: p.id, base_price: p.base_price ?? 100 } : null);
+      }),
+    },
+    customProduct: { findFirst: bySlug(customProducts) },
+    page: {
+      findFirst: jest.fn(
+        ({ where }: { where: { product_id: string; store_id: string; type: string } }) => {
+          const snapshot = published[where.product_id];
+          return Promise.resolve(
+            snapshot && where.store_id === 's1' && where.type === 'PRODUCT_CONTENT'
+              ? {
+                  id: `page-${where.product_id}`,
+                  published_version: {
+                    snapshot,
+                    published_at: new Date('2026-12-01T10:00:00Z'),
+                  },
+                }
+              : null,
+          );
+        },
+      ),
+    },
+  };
+  const storeApps = {
+    enabledOrUnknown: jest.fn((_storeId: string, key: string) =>
+      Promise.resolve(key === 'product_content' ? (opts.app === undefined ? true : opts.app) : false),
+    ),
+  };
+  const markets = { resolve: jest.fn(() => Promise.resolve(opts.market ?? null)) };
+  const marketPricing = {
+    loadPrices: jest.fn(() => Promise.resolve(new Map())),
+    priceProduct: jest.fn((_ctx: unknown, p: { id: string; base_price: number }) => ({
+      hidden: (opts.hiddenInMarket ?? []).includes(p.id),
+      base_price: p.base_price,
+      compare_at_price: null,
+      variants: [],
+    })),
+  };
+  // Owner preview: any viewer of these tests is the store owner.
+  const gate = {
+    allows: jest.fn((s: { status?: StoreStatus }, viewer: unknown) =>
+      Promise.resolve(s.status === StoreStatus.LIVE || !!viewer),
+    ),
+    isOwnerOrAdmin: jest.fn((_storeId: string, viewer: unknown) => Promise.resolve(!!viewer)),
+  };
+  const service = new StorefrontService(
+    prisma as unknown as PrismaService,
+    storeApps as unknown as StoreAppsService,
+    markets as unknown as MarketsContextService,
+    marketPricing as unknown as MarketPricingService,
+    {} as TaxService,
+    undefined,
+    undefined,
+    gate as never,
+  );
+  const read = (
+    productSlug = 'blue-mug',
+    args: { locale?: string; market?: string; viewer?: boolean } = {},
+  ) =>
+    service.getProductPageContent(
+      'shop',
+      productSlug,
+      args.locale,
+      args.market,
+      false,
+      args.viewer ? ({ id: 'u1', role: UserRole.CREATOR } as never) : null,
+    );
+  return { service, prisma, storeApps, read };
+}
+
+describe('public contract: GET /storefront/:slug/products/:productSlug/page-content', () => {
+  it('returns the published sections, filtered for the public', async () => {
+    const { read, prisma } = buildPageContent();
+    const out = await read('blue-mug', { locale: 'en' });
+    expect(out).toEqual({
+      id: 'page-p1',
+      published_at: new Date('2026-12-01T10:00:00Z'),
+      sections: [
+        {
+          id: 'a',
+          parent_id: null,
+          section_key: 'rich-text',
+          // h1 never leaves the API.
+          settings: { heading_level: 'h2' },
+          sort_order: 0,
+          // Requested locale + the store's primary locale only (no `de`).
+          translations: [
+            { locale: 'sv', content: { heading: 'Heading sv' } },
+            { locale: 'en', content: { heading: 'Heading en' } },
+          ],
+        },
+        // `embed-code` (excluded key) and the child row are stripped.
+        {
+          id: 'd',
+          parent_id: null,
+          section_key: 'image-with-text',
+          settings: {},
+          sort_order: 1,
+          translations: [
+            { locale: 'sv', content: { heading: 'Heading sv' } },
+            { locale: 'en', content: { heading: 'Heading en' } },
+          ],
+        },
+      ],
+    });
+    // The lookup is scoped by product, store and type, published only.
+    expect(prisma.page.findFirst.mock.calls[0][0].where).toEqual({
+      product_id: 'p1',
+      store_id: 's1',
+      type: 'PRODUCT_CONTENT',
+      published_version_id: { not: null },
+    });
+  });
+
+  it('without a locale only the primary locale travels', async () => {
+    const out = await buildPageContent().read('blue-mug');
+    expect(out?.sections[0].translations.map((t) => t.locale)).toEqual(['sv']);
+  });
+
+  it.each([false, null])('app %p: null, and the product is not even looked up', async (app) => {
+    const { read, prisma } = buildPageContent({ app });
+    expect(await read()).toBeNull();
+    expect(prisma.product.findFirst).not.toHaveBeenCalled();
+    expect(prisma.page.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('closed store: null for the public, content for the owner preview', async () => {
+    const closed = buildPageContent({ status: StoreStatus.DRAFT });
+    expect(await closed.read()).toBeNull();
+    expect(closed.storeApps.enabledOrUnknown).not.toHaveBeenCalled();
+    expect(closed.prisma.page.findFirst).not.toHaveBeenCalled();
+    expect((await closed.read('blue-mug', { viewer: true }))?.id).toBe('page-p1');
+  });
+
+  it('DRAFT product: null without a viewer (a cached public answer never holds draft-product content)', async () => {
+    const f = buildPageContent({
+      products: [{ id: 'p1', status: 'DRAFT', slug: 'blue-mug' }],
+    });
+    expect(await f.read()).toBeNull();
+    // The public lookup only ever asks for PUBLISHED products.
+    for (const [arg] of f.prisma.product.findFirst.mock.calls)
+      expect(arg.where.status).toBe('PUBLISHED');
+    expect(f.prisma.page.findFirst).not.toHaveBeenCalled();
+    // The owner previewing the draft product gets its published content.
+    expect((await f.read('blue-mug', { viewer: true }))?.id).toBe('page-p1');
+  });
+
+  it('ARCHIVED product: null for everyone', async () => {
+    const f = buildPageContent({
+      products: [{ id: 'p1', status: 'ARCHIVED', slug: 'blue-mug' }],
+    });
+    expect(await f.read()).toBeNull();
+    expect(await f.read('blue-mug', { viewer: true })).toBeNull();
+  });
+
+  it('unknown product slug: null', async () => {
+    expect(await buildPageContent().read('no-such-product')).toBeNull();
+  });
+
+  it('market-hidden product: null; visible in the market: content', async () => {
+    const market = { id: 'm1', key: 'no', defaultLocale: 'nb', locales: [], currency: 'NOK', rate: 1 };
+    const hidden = buildPageContent({ market, hiddenInMarket: ['p1'] });
+    expect(await hidden.read('blue-mug', { market: 'no' })).toBeNull();
+    expect(hidden.prisma.page.findFirst).not.toHaveBeenCalled();
+    const shown = buildPageContent({ market });
+    expect((await shown.read('blue-mug', { market: 'no' }))?.id).toBe('page-p1');
+  });
+
+  it('custom (marketplace) product: null', async () => {
+    const f = buildPageContent({
+      storeType: StoreType.MARKETPLACE,
+      products: [],
+      customProducts: [{ id: 'cp1', status: 'PUBLISHED', slug: 'blue-mug' }],
+      published: { cp1: contentSnapshot() },
+    });
+    expect(await f.read()).toBeNull();
+    expect(f.prisma.page.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('nothing published: null', async () => {
+    expect(await buildPageContent({ published: {} }).read()).toBeNull();
+  });
+
+  it('a snapshot with no section left after the filter: null', async () => {
+    const f = buildPageContent({
+      published: {
+        p1: { sections: [{ id: 'x', parent_id: null, section_key: 'hero-banner', settings: {}, translations: [] }] },
+      },
+    });
+    expect(await f.read()).toBeNull();
+  });
+
+  it('a legacy-case slug resolves to the same product as getProduct (exact first, then case-insensitive)', async () => {
+    const snap = (heading: string) => ({
+      sections: [
+        {
+          id: 's',
+          parent_id: null,
+          section_key: 'rich-text',
+          settings: {},
+          translations: [{ locale: 'sv', content: { heading } }],
+        },
+      ],
+    });
+    const f = buildPageContent({
+      products: [
+        { id: 'legacy', status: 'PUBLISHED', slug: 'Blue-Mug' },
+        { id: 'exact', status: 'PUBLISHED', slug: 'blue-mug' },
+      ],
+      published: { legacy: snap('legacy'), exact: snap('exact') },
+    });
+    // The exact match wins over the legacy-case row.
+    expect((await f.read('blue-mug'))?.id).toBe('page-exact');
+    // Alone, the legacy-case row is found by the case-insensitive fallback.
+    const only = buildPageContent({
+      products: [{ id: 'legacy', status: 'PUBLISHED', slug: 'Blue-Mug' }],
+      published: { legacy: snap('legacy') },
+    });
+    expect((await only.read('blue-mug'))?.id).toBe('page-legacy');
+  });
+
+  it('unknown store keeps its 404', async () => {
+    const f = buildPageContent();
+    f.prisma.store.findUnique.mockResolvedValueOnce(null as never);
+    await expect(f.read()).rejects.toMatchObject({ status: 404 });
+  });
+});

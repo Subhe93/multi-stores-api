@@ -27,6 +27,7 @@ import { StoreAppsService } from '../store-apps/store-apps.service';
 import {
   CreatePageDto,
   CreateSectionDto,
+  EnsureProductContentDto,
   PublishPageDto,
   ReorderSectionsDto,
   ReorderSectionTreeDto,
@@ -53,6 +54,18 @@ import {
   subtreeIds,
   validateTreeReorder,
 } from './section-tree';
+import {
+  isProductContentPage,
+  isProductContentSlotKey,
+  PRODUCT_CONTENT_APP_KEY,
+  PRODUCT_CONTENT_KEPT_VERSIONS,
+  ProductContentRuleError,
+  productContentListError,
+  productContentSectionError,
+  sanitizeContentHeadings,
+  sanitizeContentSection,
+  slotSectionError,
+} from './product-content.rules';
 
 /**
  * Default settings of the `product-listing` magic section. Used to seed both
@@ -136,6 +149,63 @@ export async function publishPageTx(
   return version;
 }
 
+/**
+ * Version retention of a PRODUCT_CONTENT page (M180): keeps the newest
+ * `keep` versions (publishes and restore points alike) and deletes the
+ * rest. Every id in `liveVersionIds` is kept whatever its age: the page's
+ * `published_version_id` foreign key is ON DELETE SET NULL, so deleting the
+ * live version row would silently unpublish the page. Returns the number of
+ * rows deleted. Other page types keep their full history.
+ */
+export async function pruneProductContentVersionsTx(
+  tx: Prisma.TransactionClient,
+  pageId: string,
+  liveVersionIds: readonly (string | null | undefined)[],
+  keep: number = PRODUCT_CONTENT_KEPT_VERSIONS,
+): Promise<number> {
+  const live = liveVersionIds.filter(
+    (id): id is string => typeof id === 'string' && id !== '',
+  );
+  // Without a known live version nothing is deleted.
+  if (live.length === 0) return 0;
+  const newest = await tx.pageVersion.findMany({
+    where: { page_id: pageId },
+    orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+    take: Math.max(1, keep),
+    select: { id: true },
+  });
+  const keepIds = Array.from(new Set([...live, ...newest.map((v) => v.id)]));
+  const res = await tx.pageVersion.deleteMany({
+    where: { page_id: pageId, id: { notIn: keepIds } },
+  });
+  return res.count;
+}
+
+/** The owner product of a content page, as the builder shows it. */
+export interface ProductContentOwner {
+  kind: 'product' | 'custom_product';
+  id: string;
+  /** Storefront slug: primary-locale translation first, else any. */
+  slug: string | null;
+  titles: { locale: string; title: string }[];
+}
+
+/** Summary of a product's content page (status read, unpublish). */
+export interface ProductContentPageSummary {
+  id: string;
+  /** PUBLISHED while a published version is live, else DRAFT. */
+  status: 'PUBLISHED' | 'DRAFT';
+  published_at: Date | null;
+  /** Sections of the working draft, hidden ones included. */
+  section_count: number;
+}
+
+export interface ProductContentStatus {
+  app_enabled: boolean;
+  template_published: boolean;
+  page: ProductContentPageSummary | null;
+}
+
 @Injectable()
 export class PagesV2Service {
   constructor(
@@ -157,6 +227,13 @@ export class PagesV2Service {
    * another store's pages.
    */
   private async resolveCreatorStoreId(userId: string): Promise<string> {
+    return (await this.resolveCreatorStore(userId)).storeId;
+  }
+
+  /** The caller's creator id and store id (404 when either is missing). */
+  private async resolveCreatorStore(
+    userId: string,
+  ): Promise<{ creatorId: string; storeId: string }> {
     const creator = await this.prisma.creator.findUnique({
       where: { user_id: userId },
       select: { id: true },
@@ -175,7 +252,7 @@ export class PagesV2Service {
         code: 'PAGE_STORE_NOT_FOUND',
         message: 'Store not found',
       });
-    return store.id;
+    return { creatorId: creator.id, storeId: store.id };
   }
 
   /**
@@ -251,10 +328,13 @@ export class PagesV2Service {
     return byLocale?.[locale] || byLocale?.en || 'Untitled';
   }
 
-  private async assertPageBelongsToStore(pageId: string, storeId: string) {
+  private async assertPageBelongsToStore(
+    pageId: string,
+    storeId: string,
+  ): Promise<{ type: PageType }> {
     const page = await this.prisma.page.findUnique({
       where: { id: pageId },
-      select: { id: true, store_id: true },
+      select: { id: true, store_id: true, type: true },
     });
     if (!page)
       throw new NotFoundException({
@@ -266,15 +346,20 @@ export class PagesV2Service {
         code: 'PAGE_FORBIDDEN',
         message: 'Not your page',
       });
+    return { type: page.type };
   }
 
   private async assertSectionBelongsToStore(
     sectionId: string,
     storeId: string,
-  ): Promise<{ pageId: string }> {
+  ): Promise<{ pageId: string; pageType: PageType }> {
     const section = await this.prisma.pageSection.findUnique({
       where: { id: sectionId },
-      select: { id: true, page_id: true, page: { select: { store_id: true } } },
+      select: {
+        id: true,
+        page_id: true,
+        page: { select: { store_id: true, type: true } },
+      },
     });
     if (!section)
       throw new NotFoundException({
@@ -286,15 +371,17 @@ export class PagesV2Service {
         code: 'PAGE_SECTION_FORBIDDEN',
         message: 'Not your section',
       });
-    return { pageId: section.page_id };
+    return { pageId: section.page_id, pageType: section.page.type };
   }
 
   // ── Pages CRUD ──────────────────────────────────────────
 
   async listByStore(userId: string) {
     const storeId = await this.resolveCreatorStoreId(userId);
+    // A product's content page is not a store page: it is reached from the
+    // product form only (pages list, menus, page switcher never show it).
     return this.prisma.page.findMany({
-      where: { store_id: storeId },
+      where: { store_id: storeId, type: { not: PageType.PRODUCT_CONTENT } },
       include: { translations: true },
       orderBy: [{ type: 'asc' }, { sort_order: 'asc' }],
     });
@@ -316,7 +403,73 @@ export class PagesV2Service {
     // Depth-first tree order (each section carries parent_id); identical to
     // sort_order order for a page without containers.
     if (page) page.sections = orderSectionsAsTree(page.sections);
+    // A content page also names its product (builder title, back link and
+    // live preview); other page types answer exactly as before.
+    if (page && isProductContentPage(page.type)) {
+      return { ...page, product: await this.productContentOwner(page) };
+    }
     return page;
+  }
+
+  /** The product that owns a content page (null when the row has none). */
+  private async productContentOwner(page: {
+    store_id: string;
+    product_id: string | null;
+    custom_product_id: string | null;
+  }): Promise<ProductContentOwner | null> {
+    const primary = await this.storePrimaryLocale(page.store_id);
+    const shape = (
+      kind: ProductContentOwner['kind'],
+      id: string,
+      rows: { locale: string; title: string | null; slug: string | null }[],
+    ): ProductContentOwner => ({
+      kind,
+      id,
+      slug:
+        rows.find((r) => r.locale === primary && r.slug)?.slug ??
+        rows.find((r) => r.slug)?.slug ??
+        null,
+      titles: rows
+        .filter((r) => !!r.title)
+        .map((r) => ({ locale: r.locale, title: r.title as string })),
+    });
+    if (page.product_id) {
+      const rows = await this.prisma.productTranslation.findMany({
+        where: { product_id: page.product_id },
+        select: { locale: true, title: true, slug: true },
+      });
+      return shape('product', page.product_id, rows);
+    }
+    if (page.custom_product_id) {
+      const rows = await this.prisma.customProductTranslation.findMany({
+        where: { custom_product_id: page.custom_product_id },
+        select: { locale: true, title: true, slug: true },
+      });
+      return shape('custom_product', page.custom_product_id, rows);
+    }
+    return null;
+  }
+
+  /**
+   * Whether the store's `product_content` app is in effect. Fails closed
+   * like layoutBlocksEnabled: an unreadable app state counts as off.
+   */
+  private async productContentEnabled(storeId: string): Promise<boolean> {
+    if (!this.storeApps) return false;
+    const on = await this.storeApps.enabledOrUnknown(
+      storeId,
+      PRODUCT_CONTENT_APP_KEY,
+    );
+    return on === true;
+  }
+
+  /** 400 with the product-content rule's code (product-content.rules.ts). */
+  private contentRuleError(err: ProductContentRuleError): BadRequestException {
+    return new BadRequestException({
+      code: err.code,
+      message: err.message,
+      ...(err.section_id ? { section_id: err.section_id } : {}),
+    });
   }
 
   /**
@@ -343,6 +496,15 @@ export class PagesV2Service {
   }
 
   async create(userId: string, dto: CreatePageDto) {
+    // A content page belongs to one product and is created only through
+    // ensureProductContent (ownership and app checks live there).
+    if (dto.type === PageType.PRODUCT_CONTENT) {
+      throw new BadRequestException({
+        code: 'PRODUCT_CONTENT_USE_ENSURE',
+        message:
+          'Product content pages are created from the product, not as a page',
+      });
+    }
     const storeId = await this.resolveCreatorStoreId(userId);
 
     // Slug rules per page type:
@@ -437,6 +599,21 @@ export class PagesV2Service {
       where: { id: pageId },
       select: { slug: true, type: true, published_version_id: true },
     });
+    // A content page has no slug, SEO or titles of its own, and only
+    // publish / unpublish change its state.
+    if (
+      isProductContentPage(current?.type) &&
+      (dto.status !== undefined ||
+        dto.slug !== undefined ||
+        dto.seo !== undefined ||
+        dto.translations !== undefined)
+    ) {
+      throw new BadRequestException({
+        code: 'PRODUCT_CONTENT_FIELD_NOT_EDITABLE',
+        message:
+          'Status, slug, SEO and titles cannot be edited on product content',
+      });
+    }
     let slugBase: string | null = null;
     if (dto.slug !== undefined && current) {
       if (
@@ -827,10 +1004,39 @@ export class PagesV2Service {
 
   async addSection(userId: string, pageId: string, dto: CreateSectionDto) {
     const storeId = await this.resolveCreatorStoreId(userId);
-    await this.assertPageBelongsToStore(pageId, storeId);
+    const owned = await this.assertPageBelongsToStore(pageId, storeId);
 
     const parentId = dto.parent_id ?? null;
     const container = isContainerSectionKey(dto.section_key);
+    // Product content (M180): allow-list, root only and the cap on a content
+    // page; the slot section only once, at the root of the product template.
+    const contentPage = isProductContentPage(owned.type);
+    const slot = !contentPage && isProductContentSlotKey(dto.section_key);
+    if (contentPage) {
+      const err = productContentSectionError({
+        section_key: dto.section_key,
+        parent_id: parentId,
+        currentCount: await this.prisma.pageSection.count({
+          where: { page_id: pageId },
+        }),
+      });
+      if (err) throw this.contentRuleError(err);
+    } else if (slot) {
+      const err = slotSectionError({
+        pageType: owned.type,
+        parent_id: parentId,
+        slotCount: await this.prisma.pageSection.count({
+          where: { page_id: pageId, section_key: dto.section_key },
+        }),
+      });
+      if (err) throw this.contentRuleError(err);
+    }
+    const input = contentPage
+      ? sanitizeContentSection({
+          settings: dto.settings,
+          translations: dto.translations,
+        })
+      : { settings: dto.settings, translations: dto.translations };
     const gate = layoutBlocksCreateError(
       { section_key: dto.section_key, parent_id: parentId },
       await this.layoutBlocksEnabled(storeId),
@@ -881,34 +1087,73 @@ export class PagesV2Service {
     // the usual 0..n-1 numbering; after a delete left a gap (0, 2, 3) the
     // count (3) would tie with the last sibling and leave the order to the
     // tie-break.
-    let sortOrder = dto.sort_order;
-    if (sortOrder === undefined) {
-      const agg = await this.prisma.pageSection.aggregate({
-        where: { page_id: pageId, parent_id: parentId },
-        _max: { sort_order: true },
+    const insert = async (db: Prisma.TransactionClient) => {
+      let sortOrder = dto.sort_order;
+      if (sortOrder === undefined) {
+        const agg = await db.pageSection.aggregate({
+          where: { page_id: pageId, parent_id: parentId },
+          _max: { sort_order: true },
+        });
+        const max = agg._max.sort_order;
+        sortOrder = max === null || max === undefined ? 0 : max + 1;
+      }
+      return db.pageSection.create({
+        data: {
+          page_id: pageId,
+          parent_id: parentId,
+          section_key: dto.section_key,
+          settings: (input.settings as Prisma.InputJsonValue) ?? {},
+          sort_order: sortOrder,
+          translations: input.translations
+            ? {
+                create: input.translations.map((t) => ({
+                  locale: t.locale,
+                  content: t.content as Prisma.InputJsonValue,
+                })),
+              }
+            : undefined,
+        },
+        include: { translations: true },
       });
-      const max = agg._max.sort_order;
-      sortOrder = max === null || max === undefined ? 0 : max + 1;
-    }
+    };
 
-    return this.prisma.pageSection.create({
-      data: {
-        page_id: pageId,
-        parent_id: parentId,
-        section_key: dto.section_key,
-        settings: (dto.settings as Prisma.InputJsonValue) ?? {},
-        sort_order: sortOrder,
-        translations: dto.translations
-          ? {
-              create: dto.translations.map((t) => ({
-                locale: t.locale,
-                content: t.content as Prisma.InputJsonValue,
-              })),
-            }
-          : undefined,
-      },
-      include: { translations: true },
+    if (!contentPage && !slot) return insert(this.prisma);
+    // Counted writes (the section cap of a content page, the single slot of
+    // the template): the count above ran without a lock, so two parallel
+    // requests could both pass it. Count again and insert under a per-page
+    // lock held until the transaction ends.
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockPageSectionsTx(tx, pageId);
+      const err = contentPage
+        ? productContentSectionError({
+            section_key: dto.section_key,
+            parent_id: parentId,
+            currentCount: await tx.pageSection.count({
+              where: { page_id: pageId },
+            }),
+          })
+        : slotSectionError({
+            pageType: owned.type,
+            parent_id: parentId,
+            slotCount: await tx.pageSection.count({
+              where: { page_id: pageId, section_key: dto.section_key },
+            }),
+          });
+      if (err) throw this.contentRuleError(err);
+      return insert(tx);
     });
+  }
+
+  /**
+   * Serialises the counted section writes of one page (M180: the section cap
+   * of a content page, the single slot of the product template) with a
+   * transaction-scoped advisory lock, released at commit or rollback.
+   */
+  private async lockPageSectionsTx(
+    tx: Prisma.TransactionClient,
+    pageId: string,
+  ): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`page-sections:${pageId}`}))`;
   }
 
   async updateSection(
@@ -917,7 +1162,18 @@ export class PagesV2Service {
     dto: UpdateSectionDto,
   ) {
     const storeId = await this.resolveCreatorStoreId(userId);
-    await this.assertSectionBelongsToStore(sectionId, storeId);
+    const { pageType } = await this.assertSectionBelongsToStore(
+      sectionId,
+      storeId,
+    );
+    // Product content never stores an h1 heading choice (heading_level,
+    // block level): the product title is the page's only h1.
+    if (isProductContentPage(pageType)) {
+      dto = sanitizeContentSection({
+        ...dto,
+        translations: dto.translations,
+      }) as UpdateSectionDto;
+    }
 
     const data: Prisma.PageSectionUpdateInput = {};
     if (dto.settings !== undefined)
@@ -1023,6 +1279,31 @@ export class PagesV2Service {
         select: { id: true, section_key: true, parent_id: true },
       }),
     ]);
+    // Product content (M180): every row of a content page stays at the
+    // root; the template's slot section is never moved into a container.
+    const keyOf = new Map(existing.map((e) => [e.id, e.section_key]));
+    if (isProductContentPage(page?.type)) {
+      const nested = dto.items.find((it) => (it.parent_id ?? null) !== null);
+      if (nested) {
+        throw this.contentRuleError({
+          code: 'PRODUCT_CONTENT_SECTION_NOT_ALLOWED',
+          message:
+            'Product content sections cannot be placed inside a container',
+          section_id: nested.id,
+        });
+      }
+    } else {
+      for (const it of dto.items) {
+        if (!isProductContentSlotKey(keyOf.get(it.id))) continue;
+        const slotErr = slotSectionError({
+          pageType: page?.type,
+          parent_id: it.parent_id ?? null,
+          slotCount: 0,
+        });
+        if (slotErr)
+          throw this.contentRuleError({ ...slotErr, section_id: it.id });
+      }
+    }
     const err = validateTreeReorder(existing, dto.items, page?.type);
     if (err) throw this.treeError(err);
     const gate = layoutBlocksReorderError(
@@ -1055,18 +1336,34 @@ export class PagesV2Service {
    */
   async duplicateSection(userId: string, sectionId: string) {
     const storeId = await this.resolveCreatorStoreId(userId);
-    const { pageId } = await this.assertSectionBelongsToStore(
+    const { pageId, pageType } = await this.assertSectionBelongsToStore(
       sectionId,
       storeId,
     );
     const layoutOn = await this.layoutBlocksEnabled(storeId);
+    const contentPage = isProductContentPage(pageType);
 
     await this.prisma.$transaction(async (tx) => {
-      const rows = await tx.pageSection.findMany({
-        where: { page_id: pageId },
-        include: { translations: true },
-        orderBy: SECTION_READ_ORDER,
-      });
+      const readRows = () =>
+        tx.pageSection.findMany({
+          where: { page_id: pageId },
+          include: { translations: true },
+          orderBy: SECTION_READ_ORDER,
+        });
+      // Counted copies (M180: the cap of a content page, the single slot of
+      // the template) read the rows under the per-page lock, so two parallel
+      // copies cannot both pass the count.
+      if (contentPage) await this.lockPageSectionsTx(tx, pageId);
+      let rows = await readRows();
+      if (
+        !contentPage &&
+        isProductContentSlotKey(
+          rows.find((r) => r.id === sectionId)?.section_key,
+        )
+      ) {
+        await this.lockPageSectionsTx(tx, pageId);
+        rows = await readRows();
+      }
       const byId = new Map(rows.map((r) => [r.id, r]));
       const original = byId.get(sectionId);
       if (!original) {
@@ -1076,6 +1373,25 @@ export class PagesV2Service {
         });
       }
       const parentId = original.parent_id ?? null;
+      // Product content (M180): the copy obeys the allow-list and the cap;
+      // a copy of the slot section would be a second slot.
+      if (contentPage) {
+        const err = productContentSectionError({
+          section_key: original.section_key,
+          parent_id: parentId,
+          currentCount: rows.length,
+        });
+        if (err) throw this.contentRuleError(err);
+      } else if (isProductContentSlotKey(original.section_key)) {
+        const err = slotSectionError({
+          pageType,
+          parent_id: parentId,
+          slotCount: rows.filter((r) =>
+            isProductContentSlotKey(r.section_key),
+          ).length,
+        });
+        if (err) throw this.contentRuleError(err);
+      }
       // App off: the copy may neither hold containers / product blocks nor
       // land inside a container (same rules as adding a section).
       const gate =
@@ -1105,13 +1421,17 @@ export class PagesV2Service {
             page_id: pageId,
             parent_id: copyParent,
             section_key: src.section_key,
-            settings: (src.settings ?? {}) as Prisma.InputJsonValue,
+            settings: (contentPage
+              ? sanitizeContentHeadings(src.settings ?? {})
+              : (src.settings ?? {})) as Prisma.InputJsonValue,
             sort_order: src.sort_order,
             is_hidden: src.is_hidden,
             translations: {
               create: src.translations.map((t) => ({
                 locale: t.locale,
-                content: (t.content ?? {}) as Prisma.InputJsonValue,
+                content: (contentPage
+                  ? sanitizeContentHeadings(t.content ?? {})
+                  : (t.content ?? {})) as Prisma.InputJsonValue,
               })),
             },
           },
@@ -1171,13 +1491,41 @@ export class PagesV2Service {
       });
 
     const snapshot = buildPublishSnapshot(page);
+    const contentPage = isProductContentPage(page.type);
+    if (contentPage) {
+      // Product content (M180): the whole draft is re-checked (a section
+      // saved under older rules is refused, not silently dropped), an empty
+      // page is not published (unpublish takes content down) and no heading
+      // choice of h1 reaches the frozen snapshot.
+      const err = productContentListError(page.sections);
+      if (err) throw this.contentRuleError(err);
+      if (snapshot.sections.length === 0) {
+        throw new BadRequestException({
+          code: 'PRODUCT_CONTENT_EMPTY',
+          message:
+            'Add at least one visible section before publishing product content',
+        });
+      }
+      snapshot.sections = snapshot.sections.map((s) =>
+        sanitizeContentSection(s),
+      );
+    }
 
     const result = await this.prisma.$transaction(async (tx) => {
       const version = await publishPageTx(tx, pageId, snapshot, dto.label);
-      return tx.page.findUniqueOrThrow({
+      const published = await tx.page.findUniqueOrThrow({
         where: { id: version.page_id },
         include: { published_version: true, translations: true },
       });
+      // Retention, content pages only. The new version and whatever the page
+      // row points at are excluded by id, never by age.
+      if (contentPage) {
+        await pruneProductContentVersionsTx(tx, pageId, [
+          version.id,
+          published.published_version_id,
+        ]);
+      }
+      return published;
     });
 
     await this.releaseLivePagePath(storeId, result);
@@ -1234,7 +1582,8 @@ export class PagesV2Service {
    */
   async restoreVersion(userId: string, pageId: string, versionId: string) {
     const storeId = await this.resolveCreatorStoreId(userId);
-    await this.assertPageBelongsToStore(pageId, storeId);
+    const owned = await this.assertPageBelongsToStore(pageId, storeId);
+    const contentPage = isProductContentPage(owned.type);
 
     const version = await this.prisma.pageVersion.findUnique({
       where: { id: versionId },
@@ -1283,7 +1632,22 @@ export class PagesV2Service {
       // snapshots from before containers have no parent_id (all root).
       if (snapshot.sections?.length) {
         const newIdOf = new Map<string, string>();
-        for (const s of orderSectionsAsTree(snapshot.sections)) {
+        let restored = 0;
+        for (const raw of orderSectionsAsTree(snapshot.sections)) {
+          // Product content (M180): a row that breaks today's rules (key no
+          // longer allowed, nested, past the cap) is skipped, and no h1
+          // heading choice comes back.
+          if (
+            contentPage &&
+            productContentSectionError({
+              section_key: raw.section_key,
+              parent_id: raw.parent_id ?? null,
+              currentCount: restored,
+            })
+          )
+            continue;
+          const s = contentPage ? sanitizeContentSection(raw) : raw;
+          restored++;
           const oldParent = s.parent_id ?? null;
           const parentId =
             oldParent !== null ? (newIdOf.get(oldParent) ?? null) : null;
@@ -1312,7 +1676,9 @@ export class PagesV2Service {
       }
 
       // Restore page-level seo + translations too — they're part of the snapshot.
-      if (snapshot.page) {
+      // A content page has none of its own, and its state is changed only by
+      // publish / unpublish: the page row is left alone.
+      if (snapshot.page && !contentPage) {
         await tx.page.update({
           where: { id: pageId },
           data: {
@@ -1350,5 +1716,158 @@ export class PagesV2Service {
     await this.revalidation.revalidateStoreById(storeId);
 
     return this.getById(userId, pageId);
+  }
+
+  // ── Product content (M180) ─────────────────────────────
+
+  /** 404 unless the product is one of the caller's own (creator_id match). */
+  private async assertOwnProduct(
+    productId: string,
+    creatorId: string,
+  ): Promise<void> {
+    // A provider / admin base product has no creator and is sold through
+    // custom products: it never matches.
+    const product = await this.prisma.product.findFirst({
+      where: { id: productId, creator_id: creatorId },
+      select: { id: true },
+    });
+    if (!product)
+      throw new NotFoundException({
+        code: 'PRODUCT_NOT_FOUND',
+        message: 'Product not found',
+      });
+  }
+
+  /**
+   * Find-or-create the content page of one of the caller's own products.
+   * Needs the `product_content` app. `Page.product_id` is unique, so two
+   * concurrent calls cannot create two pages: the loser re-reads the row.
+   */
+  async ensureProductContent(userId: string, dto: EnsureProductContentDto) {
+    if (dto.custom_product_id) {
+      throw new BadRequestException({
+        code: 'PRODUCT_CONTENT_CUSTOM_NOT_SUPPORTED',
+        message: 'Page content is not available for marketplace products yet',
+      });
+    }
+    const { creatorId, storeId } = await this.resolveCreatorStore(userId);
+    if (!(await this.productContentEnabled(storeId))) {
+      throw new ForbiddenException({
+        code: 'PRODUCT_CONTENT_APP_DISABLED',
+        message: 'The product page content app is not enabled for this store',
+      });
+    }
+    await this.assertOwnProduct(dto.product_id, creatorId);
+
+    const find = () =>
+      this.prisma.page.findFirst({
+        where: {
+          product_id: dto.product_id,
+          store_id: storeId,
+          type: PageType.PRODUCT_CONTENT,
+        },
+        include: { translations: true },
+      });
+    const existing = await find();
+    if (existing) return existing;
+    try {
+      return await this.prisma.page.create({
+        data: {
+          store_id: storeId,
+          type: PageType.PRODUCT_CONTENT,
+          slug: null,
+          is_required: false,
+          product_id: dto.product_id,
+        },
+        include: { translations: true },
+      });
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+      const raced = await find();
+      if (raced) return raced;
+      throw err;
+    }
+  }
+
+  /**
+   * State of one own product's page content for the product form. Works
+   * with the app off, so existing content can still be unpublished or
+   * deleted.
+   */
+  async getProductContentStatus(
+    userId: string,
+    productId: string,
+  ): Promise<ProductContentStatus> {
+    const { creatorId, storeId } = await this.resolveCreatorStore(userId);
+    await this.assertOwnProduct(productId, creatorId);
+    const [appEnabled, templates, page] = await Promise.all([
+      this.productContentEnabled(storeId),
+      this.prisma.page.count({
+        where: {
+          store_id: storeId,
+          type: PageType.PRODUCT_TEMPLATE,
+          published_version_id: { not: null },
+        },
+      }),
+      this.prisma.page.findFirst({
+        where: {
+          product_id: productId,
+          store_id: storeId,
+          type: PageType.PRODUCT_CONTENT,
+        },
+        select: {
+          id: true,
+          published_version_id: true,
+          published_version: { select: { published_at: true } },
+          _count: { select: { sections: true } },
+        },
+      }),
+    ]);
+    return {
+      app_enabled: appEnabled,
+      template_published: templates > 0,
+      page: page
+        ? {
+            id: page.id,
+            status: page.published_version_id ? 'PUBLISHED' : 'DRAFT',
+            published_at: page.published_version_id
+              ? (page.published_version?.published_at ?? null)
+              : null,
+            section_count: page._count.sections,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * Takes a product's content off the storefront: clears the published
+   * pointer and sets DRAFT. The draft sections and the versions are kept.
+   * Content pages only; works with the app off.
+   */
+  async unpublish(
+    userId: string,
+    pageId: string,
+  ): Promise<ProductContentPageSummary> {
+    const storeId = await this.resolveCreatorStoreId(userId);
+    const owned = await this.assertPageBelongsToStore(pageId, storeId);
+    if (!isProductContentPage(owned.type)) {
+      throw new BadRequestException({
+        code: 'PAGE_UNPUBLISH_NOT_SUPPORTED',
+        message: 'Only product content can be unpublished',
+      });
+    }
+    const page = await this.prisma.page.update({
+      where: { id: pageId },
+      data: { status: 'DRAFT', published_version_id: null },
+      select: { id: true, _count: { select: { sections: true } } },
+    });
+    // The storefront serves content from the store cache.
+    await this.revalidation.revalidateStoreById(storeId);
+    return {
+      id: page.id,
+      status: 'DRAFT',
+      published_at: null,
+      section_count: page._count.sections,
+    };
   }
 }

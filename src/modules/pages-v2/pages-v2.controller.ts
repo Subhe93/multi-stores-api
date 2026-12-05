@@ -6,6 +6,7 @@ import {
   Param,
   Post,
   Put,
+  Query,
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
@@ -20,6 +21,8 @@ import {
 import {
   CreatePageDto,
   CreateSectionDto,
+  EnsureProductContentDto,
+  ProductContentStatusQueryDto,
   PublishPageDto,
   ReorderSectionsDto,
   ReorderSectionTreeDto,
@@ -78,6 +81,28 @@ export class PagesV2Controller {
   @Post('mine/collection-template/ensure')
   ensureCollectionTemplate(@CurrentUser('id') userId: string) {
     return this.service.ensureCollectionTemplate(userId);
+  }
+
+  // Product content (M180). Both `mine/...` routes are declared above
+  // `:id` so they are never read as a page id.
+
+  // Find-or-create the content page of one of the creator's own products.
+  // Needs the product_content app. Idempotent.
+  @Post('mine/product-content/ensure')
+  ensureProductContent(
+    @CurrentUser('id') userId: string,
+    @Body() dto: EnsureProductContentDto,
+  ) {
+    return this.service.ensureProductContent(userId, dto);
+  }
+
+  // State of one own product's page content (works with the app off).
+  @Get('mine/product-content')
+  getProductContentStatus(
+    @CurrentUser('id') userId: string,
+    @Query() query: ProductContentStatusQueryDto,
+  ) {
+    return this.service.getProductContentStatus(userId, query.product_id);
   }
 
   @Get(':id')
@@ -188,6 +213,12 @@ export class PagesV2Controller {
     @Body() dto: PublishPageDto,
   ) {
     return this.service.publish(userId, pageId, dto);
+  }
+
+  // Take a product's content off the storefront (PRODUCT_CONTENT only).
+  @Post(':id/unpublish')
+  unpublish(@CurrentUser('id') userId: string, @Param('id') pageId: string) {
+    return this.service.unpublish(userId, pageId);
   }
 
   @Get(':id/versions')

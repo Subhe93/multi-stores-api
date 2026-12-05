@@ -560,6 +560,7 @@ model Product {
   archived_order_lines     ArchivedOrderLine[]
   reviews                  ProductReview[]
   review_holds             ProductReviewHold[]
+  content_page             Page?
 
   @@unique([creator_id, external_ref])
   @@index([primary_creator_category_id])
@@ -2021,6 +2022,12 @@ model Page {
   status               PageStatus      @default(DRAFT)
   seo                  Json            @default("{}") // { og_image, canonical, robots, twitter_card, jsonld_overrides }
   published_version_id String?         @unique
+  // M180: owner of a PRODUCT_CONTENT page. Exactly one of the two is set on
+  // that type, both are NULL on every other type. At most one may be set
+  // (CHECK "Page_content_owner_check", hand-written in the migration; Prisma
+  // does not model CHECK constraints).
+  product_id           String?         @unique
+  custom_product_id    String?         @unique
   created_at           DateTime        @default(now())
   updated_at           DateTime        @updatedAt
 
@@ -2029,6 +2036,8 @@ model Page {
   sections          PageSection[] // live working draft
   versions          PageVersion[]     @relation("PageVersionHistory")
   published_version PageVersion?      @relation("PagePublishedVersion", fields: [published_version_id], references: [id])
+  product           Product?          @relation(fields: [product_id], references: [id], onDelete: Cascade)
+  custom_product    CustomProduct?    @relation(fields: [custom_product_id], references: [id], onDelete: Cascade)
 
   @@unique([store_id, slug])
   @@unique([store_id, type, static_kind])
@@ -2049,6 +2058,11 @@ enum PageType {
   // the storefront /products catalog and every /collections/[handle] page.
   CATALOG_TEMPLATE
   COLLECTION_TEMPLATE
+  // M180: page content of one product (Page.product_id / custom_product_id).
+  // No slug, never listed with the store's pages, created only through the
+  // product-content ensure endpoint. Its published sections render inside
+  // the product template at the `product-content` slot section.
+  PRODUCT_CONTENT
 }
 
 // ── Navigation menus (WordPress-style) ─────────────────────────
@@ -2206,6 +2220,7 @@ model CustomProduct {
   creator_categories       CustomProductCreatorCategory[]
   reviews                  ProductReview[]
   review_holds             ProductReviewHold[]
+  content_page             Page?
 
   @@index([primary_creator_category_id])
 }

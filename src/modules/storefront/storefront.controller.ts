@@ -167,6 +167,28 @@ export class StorefrontController {
     );
   }
 
+  // M180: the product's published page content (builder sections rendered
+  // inside the product template), or null. Optional viewer like getProduct:
+  // the owner preview of a DRAFT product gets its published content.
+  @Get(':slug/products/:productSlug/page-content')
+  getProductPageContent(
+    @Viewer() viewer: StorefrontViewer | null,
+    @Param('slug') slug: string,
+    @Param('productSlug') productSlug: string,
+    @Query('locale') locale?: string,
+    @Query('market') market?: string,
+    @Query('preview') preview?: string,
+  ) {
+    return this.storefrontService.getProductPageContent(
+      slug,
+      productSlug,
+      locale,
+      market,
+      isPreview(preview),
+      viewer,
+    );
+  }
+
   @Get(':slug/products/:productSlug')
   getProduct(
     @Viewer() viewer: StorefrontViewer | null,

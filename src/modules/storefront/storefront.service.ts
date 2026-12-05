@@ -9,6 +9,11 @@ import {
 import { rewritePageMenuItems } from '../menus/page-menu-links';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  filterPublishedContentSections,
+  PRODUCT_CONTENT_APP_KEY,
+  PublicContentSection,
+} from '../pages-v2/product-content.rules';
+import {
   tagRuleCustomProductWhere,
   tagRuleProductWhere,
 } from '../creator-categories/tag-rule';
@@ -390,6 +395,14 @@ export interface ProductShippingRates {
   handling_days?: { min: number; max: number };
   /** M170 C: return policies that cover at least one requested country. */
   return_policies?: PublicReturnPolicy[];
+}
+
+/** A product's published page content (M180), see getProductPageContent. */
+export interface ProductPageContent {
+  /** Id of the product's content page. */
+  id: string;
+  published_at: Date | null;
+  sections: PublicContentSection[];
 }
 
 /** At most this many destination countries per shipping-rates request. */
@@ -3240,6 +3253,110 @@ export class StorefrontService {
   }
 
   /**
+   * M180: the published page content of one product (sections built in the
+   * page builder on the product's own PRODUCT_CONTENT page), rendered by the
+   * web inside the product template. Read-only and cacheable (GET).
+   *
+   * Answers null, never an error page, for everything a viewer must not
+   * see or that does not exist: a store closed to the viewer, the
+   * `product_content` app off, a product that does not resolve for this
+   * viewer (unknown slug, DRAFT / ARCHIVED for the public) or that is hidden
+   * in the market, a custom (marketplace) product, and a product with no
+   * published content. The product resolves exactly like `getProduct`
+   * (resolveProductTargetBySlug; a DRAFT only for the owner / an admin), so
+   * a public, cached answer can never hold content of a draft product.
+   * Unknown store and unknown / draft market keep their 404, like the
+   * sibling product reads.
+   *
+   * The frozen snapshot is filtered on every read
+   * (filterPublishedContentSections): allowed keys, root rows, the cap, no
+   * h1, and per section only the requested locale plus the primary
+   * locale(s).
+   */
+  async getProductPageContent(
+    slug: string,
+    productSlug: string,
+    locale?: string,
+    marketKey?: string,
+    preview?: boolean,
+    viewer?: StorefrontViewer | null,
+  ): Promise<ProductPageContent | null> {
+    const store = await this.prisma.store.findUnique({
+      where: { slug },
+      include: { language_config: { select: { primary_locale: true } } },
+    });
+    if (!store) throw this.storeNotFound();
+    if (!(await this.open(store, viewer))) return null;
+    // App off hides published content (unlike product_layout). Fails
+    // closed: an unreadable app state counts as off.
+    if (
+      (await this.storeApps.enabledOrUnknown(
+        store.id,
+        PRODUCT_CONTENT_APP_KEY,
+      )) !== true
+    )
+      return null;
+
+    const market = await this.resolveMarket(store.id, marketKey, preview);
+    const statuses =
+      viewer && this.gate && (await this.gate.isOwnerOrAdmin(store.id, viewer))
+        ? OWNER_PRODUCT_STATUSES
+        : PUBLIC_PRODUCT_STATUSES;
+    const target = await resolveProductTargetBySlug(
+      this.prisma,
+      store,
+      productSlug,
+      statuses,
+    );
+    // Own products only; a custom product has no content page yet.
+    if (!target || target.kind !== 'product') return null;
+
+    if (market) {
+      // Same rule as getProduct: hidden in this market = no product page.
+      const row = await this.prisma.product.findUnique({
+        where: { id: target.id },
+        select: { id: true, base_price: true },
+      });
+      if (!row) return null;
+      const [priced] = await this.applyMarketPrices(market, [
+        { id: row.id, base_price: Number(row.base_price), variants: [] },
+      ]);
+      if (!priced) return null;
+    }
+
+    // Store and type are part of the lookup: neither "type matches owner"
+    // nor "page store = product's store" is a database constraint.
+    const page = await this.prisma.page.findFirst({
+      where: {
+        product_id: target.id,
+        store_id: store.id,
+        type: 'PRODUCT_CONTENT',
+        published_version_id: { not: null },
+      },
+      select: {
+        id: true,
+        published_version: { select: { snapshot: true, published_at: true } },
+      },
+    });
+    if (!page || !page.published_version) return null;
+
+    const sections = filterPublishedContentSections(
+      page.published_version.snapshot,
+      [
+        locale,
+        store.language_config?.primary_locale || 'en',
+        market?.defaultLocale,
+      ],
+    );
+    if (sections.length === 0) return null;
+    return {
+      id: page.id,
+      published_at: page.published_version.published_at,
+      sections,
+    };
+  }
+
+  /**
    * M161 B6: the cheapest DELIVERY rate per destination country for one
    * product, for the product page's JSON-LD `shippingDetails`. Read-only and
    * cacheable (GET). A closed store, an unknown or hidden product, or a
@@ -3522,8 +3639,14 @@ export class StorefrontService {
     const locales = Array.from(new Set([primaryLocale, ...secondaryLocales]));
 
     // v2 published pages — only those with a published_version_id.
+    // Only the page types the sitemap lists; a product's content page
+    // (PRODUCT_CONTENT) has no URL of its own.
     const v2Pages = await this.prisma.page.findMany({
-      where: { store_id: store.id, published_version_id: { not: null } },
+      where: {
+        store_id: store.id,
+        type: { in: ['HOME', 'STATIC', 'LANDING'] },
+        published_version_id: { not: null },
+      },
       select: {
         type: true,
         static_kind: true,

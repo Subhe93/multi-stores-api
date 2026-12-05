@@ -194,6 +194,7 @@ describe('StoreAppsService', () => {
         'zoho_mail',
         'product_layout',
         'reviews',
+        'product_content',
       ]);
       for (const app of list) {
         expect(app).toMatchObject({
@@ -328,6 +329,7 @@ describe('StoreAppsService', () => {
         'zoho_mail',
         'product_layout',
         'reviews',
+        'product_content',
       ]);
       const markets = list.find((a) => a.key === 'markets');
       expect(markets).toMatchObject({
@@ -523,6 +525,7 @@ describe('StoreAppsService', () => {
         ['zoho_mail', false],
         ['product_layout', false],
         ['reviews', false],
+        ['product_content', false],
       ]);
       expect(list[3]).toMatchObject({
         requires_independent: true,

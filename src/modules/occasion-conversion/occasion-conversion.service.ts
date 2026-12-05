@@ -659,7 +659,8 @@ export class OccasionConversionService {
       loadProducts(false),
       loadProducts(true),
       this.prisma.page.findMany({
-        where: { store_id: storeId },
+        // Per-product content pages have no slug and are not store pages.
+        where: { store_id: storeId, type: { not: 'PRODUCT_CONTENT' } },
         select: {
           id: true,
           slug: true,

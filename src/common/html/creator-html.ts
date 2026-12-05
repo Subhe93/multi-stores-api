@@ -1,5 +1,9 @@
 import sanitizeHtml from 'sanitize-html';
-import { PRODUCT_REF_RE } from '@multi-stores/core/link-ref';
+import {
+  isStoreLinkRef,
+  PRODUCT_REF_RE,
+  STORE_LINK_REF_KINDS,
+} from '@multi-stores/core/link-ref';
 import {
   isRteEmbedPoster,
   isRteUploadPath,
@@ -489,4 +493,56 @@ export function productDescriptionMedia(owner: {
   creator_id?: string | null;
 }): CreatorHtmlMedia {
   return owner.provider_id && !owner.creator_id ? 'images' : 'full';
+}
+
+/** `<kind>:<uuid>` store link references on `<a href>` (M165 grammar). */
+function storeLinkRefAnchorAttribs(
+  tagName: string,
+  attribs: sanitizeHtml.Attributes,
+): sanitizeHtml.Tag {
+  const out = anchorAttribs(tagName, attribs);
+  const href = out.attribs.href;
+  if (href !== undefined && /^\s*(product|collection|page):/i.test(href)) {
+    if (isStoreLinkRef(href)) out.attribs.href = href.trim();
+    else delete out.attribs.href;
+  }
+  return out;
+}
+
+let productContentOptions: sanitizeHtml.IOptions | null = null;
+
+/**
+ * Sanitizer for the rich-text HTML of a per-product content section (M180).
+ * The storefront prints that HTML raw next to the buy area, so it gets the
+ * no-media profile (no `script` / `style` / `iframe` / `video`, no `on*`
+ * handlers, no `javascript:` URLs; decision D3: no third-party HTML in
+ * product content) with two differences:
+ *   - `<h1>` becomes `<h2>`: the product title is the page's only h1;
+ *   - `product:` / `collection:` / `page:` link references in the strict
+ *     `<kind>:<uuid>` grammar stay on `<a href>`, because the storefront
+ *     rewrites them like every builder link.
+ * Unlike sanitizeCreatorHtml an empty result is `''`, not `null` (the value
+ * lives inside section JSON). Idempotent.
+ */
+export function sanitizeProductContentHtml(html: string): string {
+  if (html.trim() === '') return html;
+  if (!productContentOptions) {
+    productContentOptions = {
+      ...BASE_OPTIONS,
+      allowedTags: ALLOWED_TAGS.filter((t) => t !== 'h1'),
+      allowedSchemesByTag: {
+        ...(BASE_OPTIONS.allowedSchemesByTag as Record<string, string[]>),
+        a: [
+          ...(BASE_OPTIONS.allowedSchemes as string[]),
+          ...STORE_LINK_REF_KINDS,
+        ],
+      },
+      transformTags: {
+        ...SHARED_TRANSFORMS,
+        a: storeLinkRefAnchorAttribs,
+        h1: 'h2',
+      },
+    };
+  }
+  return sanitizeHtml(html, productContentOptions).trim();
 }

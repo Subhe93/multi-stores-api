@@ -335,8 +335,15 @@ export class TemplatesService {
         select: { id: true },
       });
     } else {
+      // A product's content page (PRODUCT_CONTENT) has no slug either: it
+      // must never match a slugless kit page, or the import would replace
+      // that product's sections.
       row = await tx.page.findFirst({
-        where: { store_id: storeId, slug: kitPage.slug ?? null },
+        where: {
+          store_id: storeId,
+          slug: kitPage.slug ?? null,
+          type: { not: PageType.PRODUCT_CONTENT },
+        },
         select: { id: true },
       });
     }
