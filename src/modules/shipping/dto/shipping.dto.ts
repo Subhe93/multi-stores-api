@@ -1,5 +1,7 @@
 import {
   ArrayMaxSize,
+  ArrayMinSize,
+  Matches,
   IsString,
   IsOptional,
   IsBoolean,
@@ -336,6 +338,58 @@ export class EstimateShippingDto {
   @IsOptional()
   @IsBoolean()
   preview?: boolean;
+}
+
+// Most cases one POST /shipping/early-cost prices (a product page asks for
+// its variant cards and the buy line together).
+export const EARLY_SHIPPING_MAX_SCENARIOS = 24;
+
+export class EarlyShippingScenarioDto {
+  @IsInt()
+  @Min(1)
+  @Max(9999)
+  item_count: number;
+
+  // Line total in the storefront's currency (the market's when one is sent).
+  @IsNumber()
+  @Min(0)
+  subtotal: number;
+}
+
+// POST /shipping/early-cost (M177 step 2): the early "+ shipping" line of a
+// product page. Store and market travel like in EstimateShippingDto.
+export class EarlyShippingCostDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  store_id: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  market_key?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  preview?: boolean;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  product_id: string;
+
+  @IsString()
+  @Matches(/^[A-Za-z]{2}$/, {
+    message: 'country_code must be an ISO 3166-1 alpha-2 code',
+  })
+  country_code: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(EARLY_SHIPPING_MAX_SCENARIOS)
+  @ValidateNested({ each: true })
+  @Type(() => EarlyShippingScenarioDto)
+  scenarios: EarlyShippingScenarioDto[];
 }
 
 export class CalculateShippingDto {

@@ -14,11 +14,13 @@ import {
   UpdateShippingMethodDto,
   CalculateShippingDto,
   EstimateShippingDto,
+  EarlyShippingCostDto,
 } from './dto/shipping.dto';
 import {
   lineRequiresShipping,
   PRODUCT_SHIPPING_SELECT,
 } from '../../common/shipping/requires-shipping';
+import { readStoredCheckoutSettings } from '../stores/checkout-settings';
 
 type OwnerType = 'provider' | 'creator';
 
@@ -96,6 +98,17 @@ interface ProfileMethodQuote extends QuotedShippingMethod {
 type ZoneWithMethods = Prisma.ShippingZoneGetPayload<{
   include: { methods: true };
 }>;
+
+type ProfileWithZones = Prisma.ShippingProfileGetPayload<{
+  include: { zones: { include: { methods: true } } };
+}>;
+
+/** What quoteForItems() resolved before pricing (see resolveQuoteProfiles). */
+interface ResolvedQuoteProfiles {
+  requiresShipping: boolean;
+  profileIds: string[];
+  profiles: ProfileWithZones[];
+}
 
 const SHIPPING_UNAVAILABLE = 'Shipping not available to this country';
 // Name of the implicit method a zone without method rows falls back to.
@@ -746,17 +759,28 @@ export class ShippingService {
    * ship free: `available: true` with an empty `methods` list.
    */
   async quoteForItems(dto: ShippingQuoteInput): Promise<ShippingItemsQuote> {
-    const { profileIds, requiresShipping } = await this.resolveProfileIds(
-      dto.product_ids,
-      { linesPrefiltered: dto.lines_prefiltered === true },
-    );
-    // Nothing to ship (services / digital products only): no rates and no
-    // zone lookup, so no destination is ever "unavailable".
-    if (!requiresShipping) {
-      return { available: true, methods: [], requires_shipping: false };
-    }
-    if (profileIds.length === 0) return { available: true, methods: [] };
+    const resolved = await this.resolveQuoteProfiles(dto.product_ids, {
+      linesPrefiltered: dto.lines_prefiltered === true,
+    });
+    return this.quoteResolved(resolved, dto);
+  }
 
+  /**
+   * First half of quoteForItems(): the profiles (with zones and methods)
+   * the products ship under, in resolution order. Split out so one
+   * resolution can price several (item count, subtotal) cases.
+   */
+  private async resolveQuoteProfiles(
+    productIds: string[],
+    opts: { linesPrefiltered?: boolean } = {},
+  ): Promise<ResolvedQuoteProfiles> {
+    const { profileIds, requiresShipping } = await this.resolveProfileIds(
+      productIds,
+      opts,
+    );
+    if (!requiresShipping || profileIds.length === 0) {
+      return { requiresShipping, profileIds, profiles: [] };
+    }
     const profiles = await this.prisma.shippingProfile.findMany({
       where: { id: { in: profileIds } },
       include: zonesInclude,
@@ -765,9 +789,28 @@ export class ShippingService {
     profiles.sort(
       (a, b) => profileIds.indexOf(a.id) - profileIds.indexOf(b.id),
     );
+    return { requiresShipping, profileIds, profiles };
+  }
+
+  /** Second half of quoteForItems(): price resolved profiles for one case. */
+  private quoteResolved(
+    resolved: ResolvedQuoteProfiles,
+    dto: Pick<
+      ShippingQuoteInput,
+      'country_code' | 'item_count' | 'subtotal' | 'locale'
+    >,
+  ): ShippingItemsQuote {
+    // Nothing to ship (services / digital products only): no rates and no
+    // zone lookup, so no destination is ever "unavailable".
+    if (!resolved.requiresShipping) {
+      return { available: true, methods: [], requires_shipping: false };
+    }
+    if (resolved.profileIds.length === 0) {
+      return { available: true, methods: [] };
+    }
 
     const perProfile: ProfileMethodQuote[][] = [];
-    for (const profile of profiles) {
+    for (const profile of resolved.profiles) {
       const zone = this.findZone(profile.zones, dto.country_code);
       if (!zone) {
         return { available: false, message: SHIPPING_UNAVAILABLE, methods: [] };
@@ -786,6 +829,69 @@ export class ShippingService {
     }
 
     return { available: true, methods: this.mergeProfileQuotes(perProfile) };
+  }
+
+  /**
+   * Whether the store shows the shipping cost early on its product pages
+   * (`checkout_settings.show_shipping_early`, M177 step 2). Off by default.
+   */
+  async earlyShippingEnabled(storeId: string): Promise<boolean> {
+    const store = await this.prisma.store.findUnique({
+      where: { id: storeId },
+      select: { checkout_settings: true },
+    });
+    return (
+      readStoredCheckoutSettings(store?.checkout_settings)
+        .show_shipping_early === true
+    );
+  }
+
+  /**
+   * `POST /shipping/early-cost` (M177 step 2): the cheapest DELIVERY cost of
+   * ONE product for a destination, for several (item count, subtotal) cases
+   * of a cart holding only that product. Every case goes through the same
+   * code as quoteForItems() (profile resolution, findZone, quoteZone,
+   * mergeProfileQuotes), so a figure equals what POST /orders/quote offers
+   * for that delivery method. `money` converts like estimate().
+   *
+   * A case is null (the storefront shows nothing) when no figure can be
+   * promised: the product needs no shipping, has no shipping profile, the
+   * country has no zone or more than one zone of the profile lists it, the
+   * destination is unavailable, or no DELIVERY method is offered.
+   * The caller checks the store switch (earlyShippingEnabled).
+   */
+  async earlyCosts(
+    dto: EarlyShippingCostDto,
+    money?: ShippingMoney | null,
+  ): Promise<{ costs: (number | null)[] }> {
+    const none = { costs: dto.scenarios.map(() => null) };
+    const resolved = await this.resolveQuoteProfiles([dto.product_id]);
+    if (!resolved.requiresShipping || resolved.profiles.length === 0) {
+      return none;
+    }
+    const wanted = dto.country_code.trim().toUpperCase();
+    const ambiguous = resolved.profiles.some(
+      (p) =>
+        p.zones.filter((z) =>
+          z.countries.some((c) => c.trim().toUpperCase() === wanted),
+        ).length > 1,
+    );
+    if (ambiguous) return none;
+
+    const costs = dto.scenarios.map((scenario) => {
+      const quote = this.quoteResolved(resolved, {
+        country_code: dto.country_code,
+        item_count: scenario.item_count,
+        subtotal: money ? money.toBase(scenario.subtotal) : scenario.subtotal,
+      });
+      if (!quote.available) return null;
+      const cheapest = cheapestOf(
+        quote.methods.filter((m) => m.type === ShippingMethodType.DELIVERY),
+      );
+      if (!cheapest) return null;
+      return money ? money.fromBase(cheapest.cost) : cheapest.cost;
+    });
+    return { costs };
   }
 
   /**

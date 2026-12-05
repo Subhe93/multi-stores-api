@@ -81,6 +81,9 @@ export interface CheckoutSettings {
    *  customer record itself is still created. Independent of the external
    *  site; present only as `true`, absent = off. */
   no_customer_accounts?: boolean;
+  /** Show the shipping cost early on the product page ("+ shipping X" /
+   *  "Free shipping"). Present only as `true`, absent = off. */
+  show_shipping_early?: boolean;
   /** Kustom checkout heading logo: present only as `swish` or `none`;
    *  absent = Klarna (today's heading). */
   checkout_badge?: Exclude<CheckoutBadge, 'klarna'>;
@@ -113,6 +116,7 @@ export function compactCheckoutSettings(
   const out: CompactCheckoutSettings = { ...s };
   if (!s.external_focus) delete out.external_focus;
   if (!s.no_customer_accounts) delete out.no_customer_accounts;
+  if (!s.show_shipping_early) delete out.show_shipping_early;
   if (!s.checkout_badge) delete out.checkout_badge;
   if (!s.checkout_note) delete out.checkout_note;
   if (!s.return_label) delete out.return_label;
@@ -203,6 +207,12 @@ export function normalizeCheckoutSettingsInput(
         if (typeof value !== 'boolean')
           invalid('no_customer_accounts must be a boolean');
         if (value) out.no_customer_accounts = true;
+        break;
+      case 'show_shipping_early':
+        if (value === undefined || value === null) break;
+        if (typeof value !== 'boolean')
+          invalid('show_shipping_early must be a boolean');
+        if (value) out.show_shipping_early = true;
         break;
       case 'checkout_badge':
         if (value === undefined || value === null || value === 'klarna') break;
@@ -402,6 +412,8 @@ export function withStoredCheckoutSettings(
   let out: Record<string, unknown> = carried;
   if (!('no_customer_accounts' in carried) && prev.no_customer_accounts)
     out = { ...out, no_customer_accounts: true };
+  if (!('show_shipping_early' in carried) && prev.show_shipping_early)
+    out = { ...out, show_shipping_early: true };
   // Same carry-over for the checkout heading logo and note.
   if (!('checkout_badge' in carried) && prev.checkout_badge)
     out = { ...out, checkout_badge: prev.checkout_badge };
@@ -469,6 +481,7 @@ export function isDefaultCheckoutSettings(s: CheckoutSettings): boolean {
     s.back_label === null &&
     !s.external_focus &&
     !s.no_customer_accounts &&
+    !s.show_shipping_early &&
     !s.checkout_badge &&
     !s.checkout_note &&
     s.coupon_param.length === d.coupon_param.length &&
@@ -509,6 +522,7 @@ export function readStoredCheckoutSettings(raw: unknown): CheckoutSettings {
     if (returnLabel) out.return_label = returnLabel;
   }
   if (raw.no_customer_accounts === true) out.no_customer_accounts = true;
+  if (raw.show_shipping_early === true) out.show_shipping_early = true;
   if (raw.checkout_badge === 'swish' || raw.checkout_badge === 'none')
     out.checkout_badge = raw.checkout_badge;
   const note = readStoredLabels(raw.checkout_note);

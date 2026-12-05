@@ -21,6 +21,7 @@ import {
   UpdateShippingMethodDto,
   CalculateShippingDto,
   EstimateShippingDto,
+  EarlyShippingCostDto,
   ShippableCountriesDto,
 } from './dto/shipping.dto';
 import { CurrentUser, Roles } from '../../common/decorators';
@@ -247,6 +248,33 @@ export class ShippingController {
           })
         : null;
     return this.shippingService.estimate(
+      dto,
+      market
+        ? {
+            toBase: (a) => this.marketPricing.toBaseMoney(market, a),
+            fromBase: (a) => this.marketPricing.convertMoney(market, a),
+          }
+        : null,
+    );
+  }
+
+  // Public: the early "+ shipping" line of a product page (M177 step 2).
+  // One product, several (item count, line total) cases; `costs` is aligned
+  // with `scenarios`, null = show nothing. All null while the store switch
+  // (`checkout_settings.show_shipping_early`) is off.
+  @Post('early-cost')
+  async earlyCost(@Body() dto: EarlyShippingCostDto) {
+    if (!(await this.shippingService.earlyShippingEnabled(dto.store_id))) {
+      return { costs: dto.scenarios.map(() => null) };
+    }
+    // Same market resolution as POST /orders/quote (no key = the store's
+    // default market) and the same conversion as POST /shipping/estimate.
+    const market = await this.marketsContext.resolve(
+      dto.store_id,
+      dto.market_key,
+      { preview: dto.preview === true },
+    );
+    return this.shippingService.earlyCosts(
       dto,
       market
         ? {

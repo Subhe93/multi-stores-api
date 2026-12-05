@@ -796,6 +796,19 @@ describe('public contract: checkout block additive keys', () => {
       expect(await checkoutOf(off)).not.toHaveProperty('checkout');
   });
 
+  it('show_shipping_early: true only while on', async () => {
+    expect(
+      (await checkoutOf({ show_shipping_early: true })).checkout,
+    ).toStrictEqual({ ...base, show_shipping_early: true });
+    for (const off of [
+      null,
+      {},
+      { show_shipping_early: false },
+      { show_shipping_early: 'true' },
+    ])
+      expect(await checkoutOf(off)).not.toHaveProperty('checkout');
+  });
+
   it('return_label: only when set next to a valid external site', async () => {
     expect(
       (
