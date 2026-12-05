@@ -165,9 +165,9 @@ const TARGETS = [
     n: 8,
     table: 'StaticPageTranslation',
     id: 'e8d5b943-e8d7-4228-a0c8-3c577c775c72',
-    // The next paragraph ("Handgjorda produkter: ...") is NOT changed; the dry
-    // run prints it so a human can decide.
-    printTail: 600,
+    // Round 3 also removes the next paragraph ("Handgjorda produkter: ... upp
+    // till 14 dagar."); the dry run prints what follows for review.
+    printTail: 300,
     fields: [
       {
         field: 'content',
@@ -204,8 +204,12 @@ TARGETS.push(
       {
         field: 'description',
         kind: 'text',
-        // The "(upp till 14 dagar för specialbeställningar)" part that follows stays.
-        pairs: [pair('Leverans: 2–3 dagar inom Sverige', 'Leverans: 3–7 arbetsdagar inom Sverige')],
+        // Round 3: the owner wants 3–7 only, so the "(upp till 14 dagar för
+        // specialbeställningar)" exception goes as well.
+        pairs: [
+          pair('Leverans: 2–3 dagar inom Sverige', 'Leverans: 3–7 arbetsdagar inom Sverige'),
+          pair('3–7 arbetsdagar inom Sverige (upp till 14 dagar för specialbeställningar)', '3–7 arbetsdagar inom Sverige'),
+        ],
       },
     ],
   },
@@ -503,7 +507,35 @@ TARGETS.push(
     storeRow: true,
     fields: text('description', [pair('within 3 to 5 business days', 'within 3 to 7 business days')]),
   },
+  // Round 3 (owner, 2026-12-05): 3–7 only, no "up to 14 days" exception in
+  // any locale. Product rows are resolved by slug + locale.
+  {
+    n: 35, table: 'ProductTranslation', slug: 'personalisiertes-3d-namensschild-zwei-namen', locale: 'de',
+    fields: text('description', [pair('in der Regel 3–7 Werktage (bis zu 14 Tage bei Sonderanfertigungen)', 'in der Regel 3–7 Werktage')]),
+  },
+  {
+    n: 36, table: 'ProductTranslation', slug: 'personalized-3d-naming-gift', locale: 'ar',
+    fields: text('description', [pair('خلال 3–7 أيام عمل (حتى 14 يومًا للطلبات الخاصة)', 'خلال 3–7 أيام عمل')]),
+  },
+  {
+    n: 37, table: 'ProductTranslation', slug: 'personalized-3d-naming-gift', locale: 'en',
+    fields: text('description', [pair('within 3–7 business days (up to 14 days for custom orders)', 'within 3–7 business days')]),
+  },
+  {
+    n: 38, table: 'ProductTranslation', slug: 'plaque-prenom-3d-personnalisee-deux-prenoms', locale: 'fr',
+    fields: text('description', [pair('3 à 7 jours ouvrés (jusqu’à 14 jours pour les commandes spéciales)', '3 à 7 jours ouvrés')]),
+  },
 );
+
+// Swedish shipping policy (target 8): the whole "Handgjorda produkter"
+// paragraph goes. Done when no "14 dagar" is left in the field.
+TARGETS.find((t) => t.n === 8).fields[0].pairs.push({
+  re: `<p>${SPACE}*<strong>${SPACE}*Handgjorda produkter:${SPACE}*</strong>[^<]*14${SPACE}*dagar\.${SPACE}*</p>`,
+  gaps: 0,
+  find: ['Handgjorda produkter'],
+  replace: '',
+  doneWhenAbsent: /14(?:\s|&nbsp;)*dagar/i,
+});
 
 
 /**
@@ -582,7 +614,10 @@ function evalString(str, pairs) {
       });
       return replacement;
     });
-    if (!found) {
+    if (!found && p.replace === '') {
+      // A removal: done when the removed text is no longer there.
+      if (p.doneWhenAbsent && !p.doneWhenAbsent.test(out)) already = true;
+    } else if (!found) {
       const done = tolerantRegex([p.replace]).exec(out);
       if (done) {
         already = true;
@@ -661,7 +696,7 @@ function evalField(def, value) {
 // ── Leftover check (pure part) ──────────────────────────────────
 
 const PRODUCTION_WORDS =
-  /tillverkning(?:en)?\s+tar|produktionstid|tillverkningstid|production takes|production time|herstellung dauert|fabrication prend|يستغرق التصنيع|مدة التصنيع/gi;
+  /tillverkning(?:en)?\s+tar|produktionstid|tillverkningstid|production takes|production time|herstellung dauert|fabrication prend|يستغرق التصنيع|مدة التصنيع|(?:upp till|bis zu|up to|jusqu.à|حتى)\s*14\s/gi;
 // A day RANGE ("2–4 dagar"); a single number ("30 dagars öppet köp") never matches.
 const DAY_RANGE =
   /(?<!\d)(\d{1,3})\s*(?:[-‐-―−]|till|to|bis|à|إلى)\s*(\d{1,3})\s*(arbetsdagar|vardagar|dagar|business days|working days|days|werktage|arbeitstage|tage|jours|أيام|ايام)/gi;
@@ -887,7 +922,7 @@ async function leftoverCheck(prisma, store, results) {
   for (const st of jsonStrings(value('Store', store.id, 'theme_config', storeRow?.theme_config))) {
     scan('Store', store.id, `theme_config ${st.path}`, st.text);
   }
-  scan('Store', store.id, 'description', storeRow?.description);
+  scan('Store', store.id, 'description', value('Store', store.id, 'description', storeRow?.description));
 
   console.log(`\nLEFTOVER CHECK (all locales, after the planned changes; information only): ${found.length} match(es)`);
   for (const f of found.slice(0, LEFTOVER_PRINT_LIMIT)) {
