@@ -2,7 +2,10 @@ import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import sharp from 'sharp';
-import { UploadsService } from './uploads.service';
+import { UserRole } from '@prisma/client';
+import type { PrismaService } from '../../prisma/prisma.service';
+import { PublicStorage } from '../storage/public-storage';
+import { originalNameFromUrl, UploadsService } from './uploads.service';
 
 describe('UploadsService.storeBuffer (C21 refactor)', () => {
   let cwd: string;
@@ -120,5 +123,124 @@ describe('UploadsService.storeBuffer (C21 refactor)', () => {
     ).rejects.toMatchObject({
       response: { code: 'UPLOAD_IMAGE_PROCESS_FAILED' },
     });
+  });
+});
+
+describe('UploadsService.storeBuffer store owner (M179)', () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'uploads-owner-'));
+  });
+
+  afterEach(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  const png = () =>
+    sharp({
+      create: { width: 30, height: 20, channels: 3, background: '#336699' },
+    })
+      .png()
+      .toBuffer();
+
+  function serviceWith(upsert: jest.Mock) {
+    const prisma = {
+      uploadedFile: { upsert },
+      creator: { findUnique: jest.fn(() => Promise.resolve(null)) },
+    };
+    return new UploadsService(
+      PublicStorage.local(root),
+      prisma as unknown as PrismaService,
+    );
+  }
+
+  it('with `owner` records a row for the store with no uploader', async () => {
+    const upsert = jest.fn((_args: unknown) => Promise.resolve({}));
+    const service = serviceWith(upsert);
+    const res = await service.storeBuffer(await png(), '.png', 'imports', {
+      owner: { storeId: 'store-1' },
+      originalName: 'red mug.jpg',
+    });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const data = {
+      user_id: null,
+      store_id: 'store-1',
+      folder: 'imports',
+      size: res.file_size,
+      content_type: 'image/webp',
+      width: 30,
+      height: 20,
+      original_name: 'red mug.jpg',
+    };
+    expect(upsert).toHaveBeenCalledWith({
+      where: { key: res.url },
+      create: { key: res.url, ...data },
+      update: data,
+    });
+  });
+
+  it('without `owner` and `uploader` records nothing', async () => {
+    const upsert = jest.fn((_args: unknown) => Promise.resolve({}));
+    const service = serviceWith(upsert);
+    await service.storeBuffer(await png(), '.png', 'imports', {
+      originalName: 'x.png',
+    });
+    await service.storeBuffer(await png(), '.png', 'imports');
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it('`uploader` wins over `owner`: the row belongs to the account', async () => {
+    const upsert = jest.fn((_args: unknown) => Promise.resolve({}));
+    const service = serviceWith(upsert);
+    await service.storeBuffer(await png(), '.png', 'products', {
+      uploader: { id: 'user-1', role: UserRole.PROVIDER },
+      owner: { storeId: 'store-1' },
+    });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    const args = upsert.mock.calls[0][0] as {
+      create: { user_id: string | null; store_id: string | null };
+    };
+    expect(args.create.user_id).toBe('user-1');
+    expect(args.create.store_id).toBeNull();
+  });
+
+  it('a failed row write is swallowed: the file is still stored', async () => {
+    const upsert = jest.fn((_args: unknown) =>
+      Promise.reject(new Error('db down')),
+    );
+    const service = serviceWith(upsert);
+    const res = await service.storeBuffer(await png(), '.png', 'imports', {
+      owner: { storeId: 'store-1' },
+    });
+    expect(res.url).toMatch(/^\/uploads\/imports\/[0-9a-f-]{36}\.webp$/);
+    await expect(
+      fs.stat(path.join(root, res.url.replace('/uploads/', ''))),
+    ).resolves.toBeTruthy();
+  });
+});
+
+describe('originalNameFromUrl (M179)', () => {
+  it('takes the decoded file name of a source URL', () => {
+    expect(
+      originalNameFromUrl(
+        'https://shop.example.test/files/2023/05/Red%20Mug.JPG?v=2',
+      ),
+    ).toBe('Red Mug.JPG');
+    expect(
+      originalNameFromUrl('https://shop.example.test/a/b/photo-1.png'),
+    ).toBe('photo-1.png');
+  });
+
+  it('returns null without a usable name', () => {
+    expect(originalNameFromUrl('https://shop.example.test/')).toBeNull();
+    expect(originalNameFromUrl('')).toBeNull();
+    expect(originalNameFromUrl(null)).toBeNull();
+  });
+
+  it('keeps a segment that is not valid percent-encoding', () => {
+    expect(originalNameFromUrl('https://shop.example.test/x/100%.png')).toBe(
+      '100%.png',
+    );
   });
 });

@@ -12,6 +12,9 @@ import {
 } from '@prisma/client';
 import { prepareImageAltTranslations } from '../../../common/catalog/image-alt-translations';
 import type { PrivateStorage } from '../../../common/storage/private-file-storage';
+import { scanUsedUrlsInStore } from '../../uploads/media-usage.sources';
+import { publicMediaKeyFromUrl } from '../../storage/public-storage';
+import type { DeleteObjectResult } from '../../storage/object-storage';
 import type {
   DesignerImportPort,
   DesignerTemplateRollback,
@@ -43,7 +46,10 @@ import {
  *  5. shipping: keep/delete is decided per profile; zones and methods go only
  *     with a deleted profile; the creator's only (default) profile is kept;
  *  6. media files no longer referenced anywhere (images, thumbnails, option
- *     configs, help images, inline `<img>` in descriptions and FAQs).
+ *     configs, help images, inline `<img>` in descriptions and FAQs, and
+ *     every store-owned source of `media-usage.sources.ts`: custom products,
+ *     page builder JSON and versions, the theme, ...). The `UploadedFile`
+ *     row of a deleted file goes with it (M179).
  * Ledger rows → ROLLED_BACK so a re-run creates them again. Idempotent: a
  * retried rollback skips rows that are already rolled back.
  *
@@ -56,7 +62,14 @@ import {
 export interface RollbackDeps {
   prisma: PrismaClient;
   storage: PrivateStorage;
-  uploads: { deleteFile(url: string): Promise<void> };
+  uploads: {
+    deleteFile(url: string): Promise<void>;
+    /**
+     * The delete that reports what the storage did. Used when present, so a
+     * file the storage kept (`skipped`, `denied`) keeps its index row.
+     */
+    deleteStoredObject?(url: string): Promise<DeleteObjectResult>;
+  };
   redirects: { invalidate(storeId: string): void };
   storeId: string;
   creatorId: string;
@@ -1421,6 +1434,40 @@ async function rollbackMedia(
     }
     if (products.length < SNAPSHOT_PAGE) break;
   }
+  // M179: the other store-owned places that can hold an upload URL (custom
+  // products, page builder JSON and versions, theme, legacy pages, ...), as
+  // one batched SQL lookup per source. The media library lets a creator pick
+  // an imported file into any of them. When a statement fails, the files
+  // whose answer is not known are kept; the ones already checked are not.
+  pending = publicUrls.filter((u) => !usedPublic.has(u));
+  if (pending.length) {
+    let unknown: Iterable<string> = [];
+    let failure: unknown;
+    try {
+      const scan = await scanUsedUrlsInStore(
+        prisma,
+        { storeId, creatorId: deps.creatorId },
+        pending,
+      );
+      for (const u of scan.used) usedPublic.add(u);
+      unknown = scan.unchecked;
+      failure = scan.error;
+    } catch (err) {
+      unknown = pending;
+      failure = err;
+    }
+    const kept = [...unknown];
+    for (const u of kept) usedPublic.add(u);
+    if (kept.length) {
+      items.push({
+        entity_type: 'MEDIA',
+        external_ref: 'usage-scan',
+        action: 'ERROR',
+        target_id: null,
+        message: `Media usage scan failed; ${kept.length} file(s) kept: ${errorMessage(failure)}`,
+      });
+    }
+  }
   // Staged template payloads (private keys), paged the same way.
   if (privateKeys.length) {
     let pendingPrivate = privateKeys.filter((k) => !usedPrivate.has(k));
@@ -1449,6 +1496,9 @@ async function rollbackMedia(
 
   let deleted = 0;
   const deletedFiles = new Set<string>();
+  // Per file, in this order: the stored object, its `UploadedFile` row
+  // (M179), then the ledger row. A run that stops in between leaves the
+  // ledger row, so a retried rollback finds the file again and finishes it.
   for (const m of media) {
     const referenced =
       (!!m.public_url && usedPublic.has(m.public_url)) ||
@@ -1456,7 +1506,13 @@ async function rollbackMedia(
     if (referenced) continue;
     if (m.public_url && !deletedFiles.has(m.public_url)) {
       deletedFiles.add(m.public_url);
-      await deps.uploads.deleteFile(m.public_url).catch(() => undefined);
+      const gone = await removePublicFile(deps, m.public_url);
+      const key = gone ? publicMediaKeyFromUrl(m.public_url) : null;
+      // The index row of a file that no longer exists would show a broken
+      // tile in the media library. A failure here stops the rollback with
+      // the ledger row still in place (see above).
+      if (key)
+        await prisma.uploadedFile.deleteMany({ where: { key: `/${key}` } });
     }
     if (m.private_key && !deletedFiles.has(m.private_key)) {
       deletedFiles.add(m.private_key);
@@ -1472,4 +1528,26 @@ async function rollbackMedia(
     });
   }
   return deleted;
+}
+
+/**
+ * Removes a public file from storage. True only when the object is known to
+ * be gone: deleted now, or already missing (a retried rollback). False when
+ * the storage kept it (`STORAGE_DELETE_MODE=skip`, a refused permission) or
+ * the delete failed, so the caller keeps the file's `UploadedFile` row.
+ */
+async function removePublicFile(
+  deps: RollbackDeps,
+  url: string,
+): Promise<boolean> {
+  try {
+    if (deps.uploads.deleteStoredObject) {
+      const res = await deps.uploads.deleteStoredObject(url);
+      return res.deleted || res.reason === 'missing';
+    }
+    await deps.uploads.deleteFile(url);
+    return true;
+  } catch {
+    return false;
+  }
 }

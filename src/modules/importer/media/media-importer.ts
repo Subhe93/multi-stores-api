@@ -9,6 +9,7 @@ import {
 } from './safe-fetch';
 import sharp from 'sharp';
 import { SNIFFED_EXT, SNIFFED_MIME, isAvif, sniffImage } from './sniff';
+import { originalNameFromUrl } from '../../uploads/uploads.service';
 
 /**
  * Media download for one run (M4.4 §7, D8, D9): candidates in D9 order
@@ -80,7 +81,13 @@ export interface PublicMediaWriter {
     buffer: Buffer,
     ext: string,
     folder?: string,
-    opts?: { animated?: boolean; limitInputPixels?: number },
+    opts?: {
+      animated?: boolean;
+      limitInputPixels?: number;
+      /** M179: the store the file is indexed for (`UploadedFile` row). */
+      owner?: { storeId: string };
+      originalName?: string | null;
+    },
   ): Promise<{ url: string }>;
 }
 
@@ -354,12 +361,13 @@ export class MediaImporter {
         // detects the real format, so GIF is passed with a raster extension).
         const ext = kind === 'gif' ? '.png' : `.${SNIFFED_EXT[kind]}`;
         publicUrl = (
-          await this.deps.uploads.storeBuffer(
-            fetched.body,
-            ext,
-            'imports',
-            IMPORT_DECODE_OPTS,
-          )
+          await this.deps.uploads.storeBuffer(fetched.body, ext, 'imports', {
+            ...IMPORT_DECODE_OPTS,
+            // M179: index the file for the store's media library, named
+            // after the source file.
+            owner: { storeId },
+            originalName: originalNameFromUrl(need.source_url),
+          })
         ).url;
       }
     }

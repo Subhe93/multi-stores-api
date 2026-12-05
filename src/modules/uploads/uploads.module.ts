@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { MulterModule } from '@nestjs/platform-express';
 import { memoryStorage } from 'multer';
+import { MediaLibraryController } from './media-library.controller';
+import { MediaLibraryService } from './media-library.service';
 import { VideoUploadInterceptor } from './upload-limit.interceptor';
 import { UploadsController } from './uploads.controller';
 import { UPLOAD_MAX_BYTES, UploadsService } from './uploads.service';
@@ -15,9 +17,10 @@ import { VideoOrphanSweepService } from './video-orphan-sweep.service';
       limits: { fileSize: UPLOAD_MAX_BYTES },
     }),
   ],
-  controllers: [UploadsController],
+  controllers: [UploadsController, MediaLibraryController],
   providers: [
     UploadsService,
+    MediaLibraryService,
     VideoLinkService,
     VideoOrphanSweepService,
     VideoUploadInterceptor,

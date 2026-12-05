@@ -137,6 +137,29 @@ export function cleanOriginalName(raw: unknown): string | null {
     : name;
 }
 
+/**
+ * Display name of a file fetched from `url` (imported media, M179): the
+ * decoded last path segment, through `cleanOriginalName`. Null when the URL
+ * has no usable file name.
+ */
+export function originalNameFromUrl(url: unknown): string | null {
+  if (typeof url !== 'string' || !url.trim()) return null;
+  let pathname = url.trim();
+  try {
+    pathname = new URL(pathname).pathname;
+  } catch {
+    pathname = pathname.split(/[?#]/, 1)[0];
+  }
+  const base = pathname.split('/').filter(Boolean).pop() ?? '';
+  let decoded = base;
+  try {
+    decoded = decodeURIComponent(base);
+  } catch {
+    // Keep the raw segment when it is not valid percent-encoding.
+  }
+  return cleanOriginalName(decoded);
+}
+
 /** Result of the generic upload route and of `storeBuffer`. */
 export interface StoredUpload {
   url: string;
@@ -297,6 +320,13 @@ export interface StoreBufferOptions {
   uploader?: OwnerUser;
   /** The client's file name, recorded on the `UploadedFile` row (M176). */
   originalName?: string | null;
+  /**
+   * A store the file is stored for when no account uploads it (imported
+   * media, M179). With it, and without `uploader`, the `UploadedFile` row is
+   * written with `user_id` null and this store, so the media library lists
+   * the file. Ignored when `uploader` is set.
+   */
+  owner?: { storeId: string };
 }
 
 /**
@@ -457,6 +487,15 @@ export class UploadsService {
         out.length,
         outExt,
         opts.uploader,
+        { width, height, originalName: opts.originalName ?? null },
+      );
+    } else if (opts.owner?.storeId) {
+      await this.recordStoreFile(
+        `/${stored.key}`,
+        safeFolder,
+        out.length,
+        outExt,
+        opts.owner.storeId,
         { width, height, originalName: opts.originalName ?? null },
       );
     }
@@ -859,6 +898,49 @@ export class UploadsService {
         `Could not record uploader of ${key}: ${(e as Error).message}`,
       );
       if (opts.strict) throw e;
+    }
+  }
+
+  /**
+   * Upserts the `UploadedFile` row of a file stored for a store without an
+   * uploading account (imported media, M179): `user_id` null. A failure is
+   * logged and swallowed: the file is stored and the import goes on; the
+   * media index backfill can add the row later.
+   */
+  private async recordStoreFile(
+    key: string,
+    folder: string,
+    size: number,
+    ext: string,
+    storeId: string,
+    opts: {
+      width?: number | null;
+      height?: number | null;
+      originalName?: string | null;
+    } = {},
+  ): Promise<void> {
+    const prisma = this.prisma;
+    if (!prisma) return;
+    try {
+      const data = {
+        user_id: null,
+        store_id: storeId,
+        folder,
+        size,
+        content_type: CONTENT_TYPES[ext] ?? 'application/octet-stream',
+        width: opts.width ?? null,
+        height: opts.height ?? null,
+        original_name: opts.originalName ?? null,
+      };
+      await prisma.uploadedFile.upsert({
+        where: { key },
+        create: { key, ...data },
+        update: data,
+      });
+    } catch (e) {
+      this.logger.warn(
+        `Could not record the store file ${key}: ${(e as Error).message}`,
+      );
     }
   }
 

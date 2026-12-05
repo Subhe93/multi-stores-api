@@ -81,12 +81,12 @@ describe('MediaImporter decode options', () => {
     const { mi, uploads } = setup();
     const res = await mi.ensure(need(1));
     expect(res.ok).toBe(true);
-    expect(uploads.storeBuffer).toHaveBeenCalledWith(
-      PNG,
-      '.png',
-      'imports',
-      IMPORT_DECODE_OPTS,
-    );
+    // M179: the file is indexed for the store, named after the source file.
+    expect(uploads.storeBuffer).toHaveBeenCalledWith(PNG, '.png', 'imports', {
+      ...IMPORT_DECODE_OPTS,
+      owner: { storeId: 's1' },
+      originalName: '1.png',
+    });
     expect(IMPORT_DECODE_OPTS).toEqual({
       animated: false,
       limitInputPixels: MEDIA_MAX_PIXELS,

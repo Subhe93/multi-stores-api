@@ -120,6 +120,9 @@ model UploadedFile {
 
   @@index([user_id])
   @@index([store_id])
+  // M179: keyset pagination of the media library (newest first) per scope.
+  @@index([store_id, created_at(sort: Desc), id(sort: Desc)])
+  @@index([user_id, created_at(sort: Desc), id(sort: Desc)])
 }
 
 model Session {
@@ -649,6 +652,9 @@ model ProductImage {
 
   product Product         @relation(fields: [product_id], references: [id], onDelete: Cascade)
   variant ProductVariant? @relation(fields: [variant_id], references: [id])
+
+  // M179: the model had no secondary index; every product read filters on it.
+  @@index([product_id])
 }
 
 enum ProductVideoKind {
