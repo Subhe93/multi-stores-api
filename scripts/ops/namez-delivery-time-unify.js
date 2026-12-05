@@ -1,8 +1,10 @@
 /**
  * M177 one-off content fix (Namez, 2026-12): one delivery figure everywhere
  * for store `namez-se`: 3–7 working days, and no visible mention of
- * PRODUCTION time. Swedish (locale `sv`) content only; other locales are a
- * later task. "Tillverkas i Sverige" texts are not touched.
+ * PRODUCTION time. Round 1: Swedish (locale `sv`) content. Round 2: the
+ * Swedish store text in theme_config and the en / ar / fr / de texts (German
+ * keeps its own figures; only its production sentence goes).
+ * "Tillverkas i Sverige" texts are not touched.
  *
  * README
  * ------
@@ -272,6 +274,18 @@ const TABLES = {
     owns: (row, store) => row.page?.store_id === store.id,
     hasLocale: true,
   },
+  PageTranslation: {
+    delegate: 'pageTranslation',
+    select: { id: true, locale: true, page_id: true, meta_description: true, page: { select: { store_id: true, type: true } } },
+    owns: (row, store) => row.page?.store_id === store.id,
+    hasLocale: true,
+  },
+  Store: {
+    delegate: 'store',
+    select: { id: true, theme_config: true },
+    owns: (row, store) => row.id === store.id,
+    hasLocale: false,
+  },
   ShippingMethod: {
     delegate: 'shippingMethod',
     select: {
@@ -349,6 +363,109 @@ function tolerantRegex(sentences) {
 }
 
 /**
+ * Pair for a sentence whose exact ending is not known: `first` is matched
+ * tolerantly, then a gap (tags / whitespace), then `nextStart` and the rest
+ * of THAT sentence up to its full stop (no tag inside). One captured gap.
+ */
+function sentencePlusNext(first, nextStart, replace) {
+  return {
+    re: `${sentenceSource(first)}${GAP}${sentenceSource(nextStart)}[^.<]*\\.`,
+    gaps: 1,
+    find: [first, nextStart],
+    replace,
+  };
+}
+
+// Round 2 (2026-12-05): the Swedish store text in theme_config and the other
+// locales. German keeps its own figures ("3–7 Werktage", "bis zu 14 Tage");
+// only the production sentence goes.
+const NAMEPLATE_PRODUCT = 'e91490fe-eda5-45db-874c-f29b4b84a080';
+const EN_ESTIMATE = 'Estimated delivery time: 3–7 business days.';
+const AR_ESTIMATE = 'مدة التوصيل المتوقعة: 3–7 أيام عمل.';
+const FR_ESTIMATE = 'Délai de livraison estimé : 3 à 7 jours ouvrés.';
+const DE_DELIVERY = 'Die Lieferzeit nach Deutschland beträgt in der Regel 3–7 Werktage.';
+const text = (field, pairs) => [{ field, kind: 'text', pairs }];
+const json = (pairs) => [{ field: 'content', kind: 'json', pairs }];
+
+TARGETS.push(
+  {
+    n: 14,
+    table: 'Store',
+    storeRow: true,
+    fields: [
+      {
+        field: 'theme_config',
+        kind: 'json',
+        pairs: [pair('levereras inom 3–5 arbetsdagar i Sverige', 'levereras inom 3–7 arbetsdagar i Sverige')],
+      },
+    ],
+  },
+  // Product description of the standing nameplate, other locales.
+  {
+    n: 15, table: 'ProductTranslation', productId: NAMEPLATE_PRODUCT, locale: 'en',
+    fields: text('description', [sentencePlusNext('Production takes 2–3 days.', 'Once your order has been shipped', EN_ESTIMATE)]),
+  },
+  {
+    n: 16, table: 'ProductTranslation', productId: NAMEPLATE_PRODUCT, locale: 'ar',
+    fields: text('description', [
+      { re: `${sentenceSource('يستغرق التصنيع 2–3 أيام')}[،,]?${SPACE}*${sentenceSource('وبعد شحن الطلب')}[^.<]*\\.`, gaps: 0, find: ['يستغرق التصنيع'], replace: AR_ESTIMATE },
+    ]),
+  },
+  {
+    n: 17, table: 'ProductTranslation', productId: NAMEPLATE_PRODUCT, locale: 'fr',
+    fields: text('description', [sentencePlusNext('La fabrication prend 2 à 3 jours.', 'Une fois', FR_ESTIMATE)]),
+  },
+  {
+    n: 18, table: 'ProductTranslation', productId: NAMEPLATE_PRODUCT, locale: 'de',
+    fields: text('description', [sentencePlusNext('Die Herstellung dauert 2 Werktage.', 'Anschließend', DE_DELIVERY)]),
+  },
+  // Its delivery FAQ, other locales.
+  {
+    n: 19, table: 'ProductFaqTranslation', id: '1eee5bbe-4e9f-45b1-a4c4-a20c275f3835', locale: 'en',
+    fields: text('answer', [sentencePlusNext('Production takes 2–3 days.', 'Once the sign has been shipped', EN_ESTIMATE)]),
+  },
+  {
+    n: 20, table: 'ProductFaqTranslation', id: '3696a79f-e462-4c82-aa90-494a2ff9885e', locale: 'ar',
+    fields: text('answer', [sentencePlusNext('يستغرق التصنيع 2–3 أيام.', 'وبعد شحن اللوحة', AR_ESTIMATE)]),
+  },
+  {
+    n: 21, table: 'ProductFaqTranslation', id: '8e46f37a-8062-4e1f-9d74-5e487a504a28', locale: 'fr',
+    fields: text('answer', [sentencePlusNext('La fabrication prend 2 à 3 jours.', 'Une fois', FR_ESTIMATE)]),
+  },
+  {
+    n: 22, table: 'ProductFaqTranslation', id: '3ff30965-42c2-4320-89ed-06e7c7bd2a0b', locale: 'de',
+    fields: text('answer', [sentencePlusNext('Die Herstellung dauert 2 Werktage.', 'Nach dem Versand aus Schweden', DE_DELIVERY)]),
+  },
+  // Home page sections, en / ar.
+  {
+    n: 23, table: 'PageSectionTranslation', id: 'aa3aa5b8-a1a8-49d7-9f14-1a6089ba34f8', locale: 'en',
+    expect: { pageType: 'HOME', sectionKey: 'faq-list' },
+    fields: json([pair('Most orders are handmade and shipped within 3–5 business days inside Sweden.', 'Estimated delivery time within Sweden: 3–7 business days.')]),
+  },
+  {
+    n: 24, table: 'PageSectionTranslation', id: '58e0e3bf-146f-4f16-9228-f54548d2826c', locale: 'ar',
+    expect: { pageType: 'HOME', sectionKey: 'faq-list' },
+    fields: json([pair('تُصنَع معظم الطلبات يدوياً وتُشحَن خلال 3–5 أيام عمل.', AR_ESTIMATE)]),
+  },
+  {
+    n: 25, table: 'PageSectionTranslation', id: 'bd107897-318a-4874-8d2d-76e5b29e8b6b', locale: 'en',
+    expect: { pageType: 'HOME', sectionKey: 'feature-grid' },
+    fields: json([pair('Within 3–5 business days.', 'Within 3–7 business days.')]),
+  },
+  {
+    n: 26, table: 'PageSectionTranslation', id: 'b28c4f3c-b335-4c09-a12a-29bdcfb82924', locale: 'ar',
+    expect: { pageType: 'HOME', sectionKey: 'feature-grid' },
+    fields: json([pair('خلال 3–5 أيام عمل.', 'خلال 3–7 أيام عمل.')]),
+  },
+  // Home page meta description (en).
+  {
+    n: 27, table: 'PageTranslation', id: 'c3a2c3c5-8e32-4143-80a5-b185cadfd249', locale: 'en',
+    fields: text('meta_description', [pair('delivered in 3–5 days', 'delivered in 3–7 business days')]),
+  },
+);
+
+
+/**
  * What to keep of the tags that sat BETWEEN two matched sentences. A gap
  * that only closes and re-opens the same elements (`</p><p>`,
  * `</span></p><p><span>`) or holds line breaks is dropped: both sentences
@@ -407,9 +524,9 @@ function evalString(str, pairs) {
   let already = false;
   let alreadyTail = null;
   for (const p of pairs) {
-    const gaps = p.find.length - 1;
+    const gaps = p.re ? p.gaps : p.find.length - 1;
     let found = false;
-    out = out.replace(tolerantRegex(p.find), (match, ...rest) => {
+    out = out.replace(p.re ? new RegExp(p.re, 'g') : tolerantRegex(p.find), (match, ...rest) => {
       const offset = rest[gaps];
       const whole = rest[gaps + 1];
       const end = offset + match.length;
@@ -502,9 +619,11 @@ function evalField(def, value) {
 
 // ── Leftover check (pure part) ──────────────────────────────────
 
-const PRODUCTION_WORDS = /tillverkning(?:en)?\s+tar|produktionstid|tillverkningstid/gi;
+const PRODUCTION_WORDS =
+  /tillverkning(?:en)?\s+tar|produktionstid|tillverkningstid|production takes|production time|herstellung dauert|fabrication prend|يستغرق التصنيع|مدة التصنيع/gi;
 // A day RANGE ("2–4 dagar"); a single number ("30 dagars öppet köp") never matches.
-const DAY_RANGE = /(?<!\d)(\d{1,3})\s*(?:[-‐-―−]|till)\s*(\d{1,3})\s*(arbetsdagar|vardagar|dagar)/gi;
+const DAY_RANGE =
+  /(?<!\d)(\d{1,3})\s*(?:[-‐-―−]|till|to|bis|à|إلى)\s*(\d{1,3})\s*(arbetsdagar|vardagar|dagar|business days|working days|days|werktage|arbeitstage|tage|jours|أيام|ايام)/gi;
 
 /** 160-character snippets of what still mentions production time or another day range. */
 function leftoverSnippets(text) {
@@ -570,20 +689,28 @@ async function revalidate(slug, env) {
 async function evaluateTarget(prisma, store, target) {
   const table = TABLES[target.table];
   let row;
-  if (target.slug) {
+  const locale = target.locale || LOCALE;
+  if (target.storeRow) {
+    target.id = store.id;
+    row = await prisma[table.delegate].findUnique({ where: { id: store.id }, select: table.select });
+  } else if (target.slug || target.productId) {
     // Scoped to the store's own products and the locale; the row id is
     // filled in so the printout, the backup and the guarded update use it.
     const found = await prisma[table.delegate].findMany({
-      where: { slug: target.slug, locale: LOCALE, product: { creator_id: store.creator_id } },
+      where: {
+        ...(target.productId ? { product_id: target.productId } : { slug: target.slug }),
+        locale,
+        product: { creator_id: store.creator_id },
+      },
       select: table.select,
       take: 2,
     });
     if (found.length > 1) {
-      return { target, state: 'ROW MISSING', reason: `several ${LOCALE} rows with slug ${target.slug}; not touched` };
+      return { target, state: 'ROW MISSING', reason: `several ${locale} rows for ${target.slug || target.productId}; not touched` };
     }
     row = found[0];
     if (row) target.id = row.id;
-    else target.id = `slug ${target.slug}`;
+    else target.id = `${target.slug ? 'slug' : 'product'} ${target.slug || target.productId} (${locale})`;
   } else {
     row = await prisma[table.delegate].findUnique({ where: { id: target.id }, select: table.select });
   }
@@ -591,8 +718,8 @@ async function evaluateTarget(prisma, store, target) {
   if (!table.owns(row, store)) {
     return { target, state: 'WRONG STORE', reason: `the row does not belong to store ${store.slug}; not touched` };
   }
-  if (table.hasLocale && row.locale !== LOCALE) {
-    return { target, state: 'WRONG LOCALE', reason: `the row is locale "${row.locale}", expected "${LOCALE}"; not touched` };
+  if (table.hasLocale && row.locale !== locale) {
+    return { target, state: 'WRONG LOCALE', reason: `the row is locale "${row.locale}", expected "${locale}"; not touched` };
   }
   const warnings = [];
   if (target.expect) {
@@ -608,13 +735,14 @@ async function evaluateTarget(prisma, store, target) {
   let state = 'NOT FOUND';
   if (fields.some((f) => f.changed)) state = 'WILL CHANGE';
   else if (fields.some((f) => f.already)) state = 'ALREADY DONE';
-  return { target, row, fields, state, warnings, pageId: row.section?.page_id || null };
+  const pageId = row.section?.page_id || (target.table === 'PageTranslation' ? row.page_id : null) || null;
+  return { target, row, fields, state, warnings, pageId };
 }
 
 function printTarget(result) {
   const { target, state } = result;
   const fieldNames = target.fields.map((f) => f.field).join(', ');
-  console.log(`\n[${target.n}] ${target.table} ${target.id} (${fieldNames}): ${state}`);
+  console.log(`\n[${target.n}] ${target.table} ${target.id} [${target.locale || (target.storeRow ? 'store' : LOCALE)}] (${fieldNames}): ${state}`);
   if (result.reason) {
     console.log(`    ${result.reason}`);
     return;
@@ -668,18 +796,18 @@ async function leftoverCheck(prisma, store, results) {
   const byCreator = store.creator_id ? { creator_id: store.creator_id } : null;
   if (byCreator) {
     const products = await prisma.productTranslation.findMany({
-      where: { locale: LOCALE, product: byCreator },
-      select: { id: true, description: true, short_description: true },
+      where: { product: byCreator },
+      select: { id: true, locale: true, description: true, short_description: true },
     });
     for (const t of products) {
-      scan('ProductTranslation', t.id, 'description', value('ProductTranslation', t.id, 'description', t.description));
-      scan('ProductTranslation', t.id, 'short_description', t.short_description);
+      scan(`ProductTranslation [${t.locale}]`, t.id, 'description', value('ProductTranslation', t.id, 'description', t.description));
+      scan(`ProductTranslation [${t.locale}]`, t.id, 'short_description', t.short_description);
     }
     const faqs = await prisma.productFaqTranslation.findMany({
-      where: { locale: LOCALE, faq: { product: byCreator } },
-      select: { id: true, answer: true },
+      where: { faq: { product: byCreator } },
+      select: { id: true, locale: true, answer: true },
     });
-    for (const t of faqs) scan('ProductFaqTranslation', t.id, 'answer', value('ProductFaqTranslation', t.id, 'answer', t.answer));
+    for (const t of faqs) scan(`ProductFaqTranslation [${t.locale}]`, t.id, 'answer', value('ProductFaqTranslation', t.id, 'answer', t.answer));
     const methods = await prisma.shippingMethod.findMany({
       where: { zone: { profile: byCreator } },
       select: { id: true, name: true, translations: true },
@@ -687,27 +815,40 @@ async function leftoverCheck(prisma, store, results) {
     for (const m of methods) {
       scan('ShippingMethod', m.id, 'name', value('ShippingMethod', m.id, 'name', m.name));
       const tr = value('ShippingMethod', m.id, 'translations', m.translations);
-      if (tr && typeof tr === 'object') scan('ShippingMethod', m.id, `translations.${LOCALE}`, tr[LOCALE]);
+      if (tr && typeof tr === 'object') for (const k of Object.keys(tr)) scan('ShippingMethod', m.id, `translations.${k}`, tr[k]);
     }
   }
   const sections = await prisma.pageSectionTranslation.findMany({
-    where: { locale: LOCALE, section: { page: { store_id: store.id } } },
-    select: { id: true, content: true, section: { select: { section_key: true, page: { select: { type: true } } } } },
+    where: { section: { page: { store_id: store.id } } },
+    select: { id: true, locale: true, content: true, section: { select: { section_key: true, page: { select: { type: true } } } } },
   });
   for (const t of sections) {
     const content = value('PageSectionTranslation', t.id, 'content', t.content);
-    const place = `${t.section?.page?.type || '?'} / ${t.section?.section_key || '?'}`;
+    const place = `${t.section?.page?.type || '?'} / ${t.section?.section_key || '?'} [${t.locale}]`;
     for (const s of jsonStrings(content)) scan(`PageSectionTranslation (${place})`, t.id, `content ${s.path}`, s.text);
   }
   const statics = await prisma.staticPageTranslation.findMany({
-    where: { locale: LOCALE, page: { store_id: store.id } },
-    select: { id: true, content: true },
+    where: { page: { store_id: store.id } },
+    select: { id: true, locale: true, content: true },
   });
   for (const t of statics) {
-    scan('StaticPageTranslation', t.id, 'content', value('StaticPageTranslation', t.id, 'content', t.content));
+    scan(`StaticPageTranslation [${t.locale}]`, t.id, 'content', value('StaticPageTranslation', t.id, 'content', t.content));
   }
 
-  console.log(`\nLEFTOVER CHECK (locale ${LOCALE}, after the planned changes; information only): ${found.length} match(es)`);
+  const metas = await prisma.pageTranslation.findMany({
+    where: { page: { store_id: store.id } },
+    select: { id: true, locale: true, meta_description: true },
+  });
+  for (const t of metas) {
+    scan(`PageTranslation [${t.locale}]`, t.id, 'meta_description', value('PageTranslation', t.id, 'meta_description', t.meta_description));
+  }
+  const storeRow = await prisma.store.findUnique({ where: { id: store.id }, select: { theme_config: true, description: true } });
+  for (const st of jsonStrings(value('Store', store.id, 'theme_config', storeRow?.theme_config))) {
+    scan('Store', store.id, `theme_config ${st.path}`, st.text);
+  }
+  scan('Store', store.id, 'description', storeRow?.description);
+
+  console.log(`\nLEFTOVER CHECK (all locales, after the planned changes; information only): ${found.length} match(es)`);
   for (const f of found.slice(0, LEFTOVER_PRINT_LIMIT)) {
     console.log(`  ${f.table} ${f.id} ${f.field}`);
     console.log(`    ...${f.snippet}...`);
