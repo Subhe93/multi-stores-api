@@ -96,7 +96,11 @@ import {
 } from '../personalization/personalization-option-refs';
 import { isPlainObject } from '@multi-stores/core/personalization/rules';
 import { isValidGtin } from '../feeds/gtin';
-import { sanitizeCreatorHtml } from '../../common/html/creator-html';
+import {
+  type CreatorHtmlMedia,
+  productDescriptionMedia,
+  sanitizeCreatorHtml,
+} from '../../common/html/creator-html';
 import { effectiveProductStock } from './effective-stock';
 import {
   CreatorCategoryLinks,
@@ -242,6 +246,10 @@ export function normalizeVideoInputs(
  * `description` / `short_description` are rendered on the storefront as
  * HTML, so they are sanitized on every write (the importer has its own
  * sanitizer). `description` is NOT NULL in the schema: empty becomes ''.
+ * M176: `description` takes the product's media profile (`media`: images,
+ * embeds and uploaded video for creator / platform products, images only
+ * for a provider's product); `short_description` is rendered raw and keeps
+ * the default profile (no iframe / video).
  * `email_note` is plain text (escaped when the email renders): trimmed, and
  * empty becomes null; `undefined` stays undefined (no key written).
  */
@@ -251,10 +259,10 @@ function sanitizeTranslationHtml<
     short_description?: string | null;
     email_note?: string | null;
   },
->(t: T): T {
+>(t: T, media: CreatorHtmlMedia): T {
   return {
     ...t,
-    description: sanitizeCreatorHtml(t.description) ?? '',
+    description: sanitizeCreatorHtml(t.description, { media }) ?? '',
     ...(t.short_description !== undefined && {
       short_description: sanitizeCreatorHtml(t.short_description),
     }),
@@ -1626,7 +1634,7 @@ export class ProductsService {
       : null;
     productData.translations = {
       create: slugged.map((t) => ({
-        ...sanitizeTranslationHtml(t),
+        ...sanitizeTranslationHtml(t, productDescriptionMedia(productData)),
         variant_option_labels: labelsColumn(createLabels?.get(t.locale)),
       })),
     };
@@ -2348,7 +2356,7 @@ export class ProductsService {
       });
       await this.prisma.productTranslation.createMany({
         data: rows.map((t) => ({
-          ...sanitizeTranslationHtml(t),
+          ...sanitizeTranslationHtml(t, productDescriptionMedia(product)),
           variant_option_labels: labelsColumn(preparedLabels?.get(t.locale)),
           product_id: id,
         })),

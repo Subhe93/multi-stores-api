@@ -26,6 +26,7 @@ import {
   Prisma,
 } from '@prisma/client';
 import { UploadUrl } from '../../../common/uploads/upload-url.transform';
+import { RTE_DESCRIPTION_MAX_CHARS } from '../../../common/html/rich-text-limits';
 
 /** Client shape of `variant_option_labels` (validated in ProductsService). */
 export type VariantOptionLabelsInput = {
@@ -43,7 +44,10 @@ export class ProductTranslationDto {
   @IsString()
   title: string;
 
+  // Rich-text HTML of one locale. The cap bounds the save payload (M176,
+  // review R10); the JSON body limit of this route is sized from it.
   @IsString()
+  @MaxLength(RTE_DESCRIPTION_MAX_CHARS)
   description: string;
 
   @IsString()

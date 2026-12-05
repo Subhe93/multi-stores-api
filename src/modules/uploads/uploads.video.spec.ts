@@ -12,7 +12,7 @@ import type { PrismaService } from '../../prisma/prisma.service';
 import { PublicStorage } from '../storage/public-storage';
 import { VideoUploadInterceptor } from './upload-limit.interceptor';
 import { UploadsController } from './uploads.controller';
-import { UploadsService } from './uploads.service';
+import { UploadsService, VIDEO_KEY_MENTIONED_SQL } from './uploads.service';
 import { buildMp4 } from './__fixtures__/mp4-builder';
 
 const user = (role: UserRole, id = 'u1') =>
@@ -301,7 +301,9 @@ describe('product video uploads', () => {
       'OR EXISTS (SELECT 1 FROM "ProductStory" ps WHERE ps."url" = uf."key")',
     );
     expect(sql).toContain(`uf."created_at" > now() - interval '24 hours'`);
-    expect(call.slice(1)).toEqual(['video/mp4', 's1']);
+    // M176: plus the shared "the sweep would keep it" predicate
+    // (uploads.description-refs.spec.ts).
+    expect(call.slice(1)).toEqual(['video/mp4', 's1', VIDEO_KEY_MENTIONED_SQL]);
   });
 
   it('parallel uploads: in-progress bytes count against the quota and the disk, and are released', async () => {
@@ -365,7 +367,11 @@ describe('product video uploads', () => {
     expect(statusOf(e)).toBe(403);
     const sql = (raw.mock.calls.at(-1)?.[0] as unknown as string[]).join('?');
     expect(sql).toContain('uf."user_id" = ?');
-    expect(raw.mock.calls.at(-1)?.slice(1)).toEqual(['video/mp4', 'p9']);
+    expect(raw.mock.calls.at(-1)?.slice(1)).toEqual([
+      'video/mp4',
+      'p9',
+      VIDEO_KEY_MENTIONED_SQL,
+    ]);
   });
 
   it('GET /uploads/video/config shape', async () => {

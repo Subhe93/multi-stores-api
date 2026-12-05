@@ -62,9 +62,18 @@ export function htmlToPlainText(
 ): string {
   if (!html) return '';
   let s = html
-    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    // M176: an image caption and the fallback content of video / iframe are
+    // not product text; a figure is a block boundary.
+    .replace(
+      /<(script|style|figcaption|video|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi,
+      ' ',
+    )
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|h[1-6]|tr|blockquote|section|article)>/gi, '\n')
+    .replace(/<figure\b[^>]*>/gi, '\n')
+    .replace(
+      /<\/(p|div|li|h[1-6]|tr|blockquote|section|article|figure)>/gi,
+      '\n',
+    )
     .replace(/<li[^>]*>/gi, '- ')
     .replace(/<[^>]+>/g, ' ');
   s = decodeEntities(s)

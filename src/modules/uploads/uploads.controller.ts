@@ -19,6 +19,7 @@ import { Throttle } from '@nestjs/throttler';
 import { CurrentUser, type RequestUser } from '../../common/decorators';
 import { sanitizeFolder } from '../storage/public-storage';
 import {
+  FolderUploadPolicyInterceptor,
   uploadLimit,
   VideoUploadInterceptor,
 } from './upload-limit.interceptor';
@@ -50,6 +51,9 @@ export class UploadsController {
   @Post()
   @UseGuards(AuthGuard('jwt'))
   @UseInterceptors(
+    // M176: folders with a server-side policy (`content`) are size- and
+    // rate-checked before the body is buffered.
+    FolderUploadPolicyInterceptor,
     uploadLimit(UPLOAD_MAX_BYTES),
     FileInterceptor('file', {
       limits: { fileSize: UPLOAD_MAX_BYTES, files: 1 },
@@ -83,7 +87,9 @@ export class UploadsController {
   /**
    * Product video upload (MP4 / H.264). The interceptor runs the pre-body
    * checks and writes the file to the temp dir; the service probes and
-   * stores it.
+   * stores it. `folder=products` (default) is a gallery video;
+   * `folder=content` is a video placed inside a description (M176, CREATOR
+   * and ADMIN only).
    */
   @Post('video')
   @UseGuards(AuthGuard('jwt'))

@@ -107,6 +107,12 @@ model UploadedFile {
   folder       String
   size         Int
   content_type String
+  // M176: pixel size of the stored image / video (null for documents and
+  // for rows written before the columns existed) and the client's file
+  // name. Display data for the media library; never used to build a path.
+  width         Int?
+  height        Int?
+  original_name String?
   created_at   DateTime @default(now())
 
   user  User?  @relation(fields: [user_id], references: [id], onDelete: SetNull)

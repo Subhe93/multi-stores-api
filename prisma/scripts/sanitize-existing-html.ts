@@ -18,7 +18,11 @@
  */
 import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
-import { sanitizeCreatorHtml } from '../../src/common/html/creator-html';
+import {
+  type CreatorHtmlOptions,
+  productDescriptionMedia,
+  sanitizeCreatorHtml,
+} from '../../src/common/html/creator-html';
 
 const prisma = new PrismaClient();
 
@@ -38,12 +42,14 @@ function diff(
   row: Record<string, unknown>,
   fields: readonly string[],
   nullable: boolean,
+  optsOf?: (row: Record<string, unknown>) => CreatorHtmlOptions,
 ): Record<string, string | null> {
   const out: Record<string, string | null> = {};
   for (const f of fields) {
     const value = row[f];
     if (typeof value !== 'string') continue;
-    const clean = sanitizeCreatorHtml(value);
+    // Same profile as the write path of the field (M176 media profiles).
+    const clean = sanitizeCreatorHtml(value, optsOf?.(row));
     const next = clean ?? (nullable ? null : '');
     if (next !== value) out[f] = next;
   }
@@ -56,10 +62,11 @@ async function run(
   fields: readonly string[],
   nullable: boolean,
   write: (change: Change) => Promise<unknown>,
+  optsOf?: (row: Record<string, unknown>) => CreatorHtmlOptions,
 ): Promise<void> {
   const changes: Change[] = [];
   for (const row of rows) {
-    const data = diff(row, fields, nullable);
+    const data = diff(row, fields, nullable, optsOf);
     if (Object.keys(data).length) changes.push({ id: row.id as string, data });
   }
   console.log(
@@ -92,7 +99,12 @@ async function main(): Promise<void> {
   // Product translations (description NOT NULL, short_description nullable).
   const productRows = await prisma.productTranslation.findMany({
     where: creatorId ? { product: { creator_id: creatorId } } : {},
-    select: { id: true, description: true, short_description: true },
+    select: {
+      id: true,
+      description: true,
+      short_description: true,
+      product: { select: { creator_id: true, provider_id: true } },
+    },
   });
   await run(
     'ProductTranslation.description',
@@ -101,6 +113,14 @@ async function main(): Promise<void> {
     false,
     (c) =>
       prisma.productTranslation.update({ where: { id: c.id }, data: c.data }),
+    (row) => ({
+      media: productDescriptionMedia(
+        row.product as {
+          creator_id: string | null;
+          provider_id: string | null;
+        },
+      ),
+    }),
   );
   await run(
     'ProductTranslation.short_description',
@@ -134,6 +154,7 @@ async function main(): Promise<void> {
         where: { id: c.id },
         data: c.data,
       }),
+    () => ({ media: 'full' }),
   );
 
   const customFaqRows = await prisma.customProductFaqTranslation.findMany({

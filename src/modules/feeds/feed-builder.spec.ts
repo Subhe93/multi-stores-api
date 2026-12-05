@@ -71,6 +71,19 @@ describe('feed text helpers', () => {
     expect(htmlToPlainText(null)).toBe('');
   });
 
+  it('rich-text media adds no text: captions and video fallbacks are dropped (M176)', () => {
+    expect(
+      htmlToPlainText(
+        '<p>Alpha</p><figure class="rte-figure"><img class="rte-img" src="/uploads/content/x.webp" alt="alt text" /><figcaption>Caption <strong>text</strong></figcaption></figure><p>Beta</p>',
+      ),
+    ).toBe('Alpha\nBeta');
+    expect(
+      htmlToPlainText(
+        'Alpha<figure><img src="/x.webp" /></figure>Beta<video src="/v.mp4" controls>No video support</video><iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ">frame text</iframe> Gamma',
+      ),
+    ).toBe('Alpha\nBeta Gamma');
+  });
+
   it('formats money with two decimals and the currency', () => {
     expect(feedMoney(199, 'sek')).toBe('199.00 SEK');
     expect(feedMoney(12.5, 'EUR')).toBe('12.50 EUR');

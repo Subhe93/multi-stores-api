@@ -7,7 +7,12 @@ import {
 } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { sanitizeCreatorHtml } from '../../common/html/creator-html';
+import {
+  type CreatorHtmlOptions,
+  productDescriptionMedia,
+  sanitizeCreatorHtml,
+} from '../../common/html/creator-html';
+import { htmlTagSignature, planHtmlTranslation } from './html-translate';
 import {
   productSlugContext,
   resolveProductTranslationSlugs,
@@ -29,6 +34,63 @@ interface OverviewEntity {
     name?: string | null;
   }[];
 }
+
+/**
+ * Bounds of one tag-preserving HTML translation (M176). Every distinct text
+ * run is one provider call, so a document above these is not translated at
+ * all (the caller gets a reason) instead of burning the provider quota or
+ * running past the request timeout.
+ */
+export const HTML_TRANSLATE_MAX_SEGMENTS = 80;
+export const HTML_TRANSLATE_MAX_CHARS = 8000;
+/** Provider calls of one document that run at the same time. */
+const HTML_TRANSLATE_CONCURRENCY = 3;
+
+/** Why an HTML field was left untranslated (stable codes for the clients). */
+export type HtmlTranslationSkipCode =
+  | 'TRANSLATION_HTML_TOO_MANY_SEGMENTS'
+  | 'TRANSLATION_HTML_TOO_LONG'
+  | 'TRANSLATION_HTML_UNSAFE';
+
+export interface HtmlTranslationSkip {
+  code: HtmlTranslationSkipCode;
+  message: string;
+  params?: Record<string, number>;
+}
+
+export interface HtmlTranslationResult {
+  /** Sanitized, translated HTML; `null` when `skipped` says why not. */
+  translated: string | null;
+  skipped: HtmlTranslationSkip | null;
+  /** Distinct text runs sent to the provider. */
+  segments: number;
+}
+
+/** One entity a bulk run left untranslated because of its description. */
+export interface BulkKeptHtmlItem {
+  id: string;
+  title: string;
+  /** `TRANSLATION_HTML_*` or `TRANSLATION_UNAVAILABLE`. */
+  code: string;
+}
+
+/** How many kept entities a bulk response names (the count is always exact). */
+export const BULK_KEPT_HTML_ITEMS_MAX = 50;
+
+/**
+ * Per bulk entity type. `kept_html` counts the entities whose description
+ * could not be translated (too long, too many parts, provider down). Such an
+ * entity gets NO row for the target locale: a row holding the source-language
+ * description would mark the locale as done and a later run would never
+ * retry it. They are part of `skipped`, and `kept_html_items` names them.
+ */
+type BulkCounts = {
+  total: number;
+  translated: number;
+  skipped: number;
+  kept_html?: number;
+  kept_html_items?: BulkKeptHtmlItem[];
+};
 
 @Injectable()
 export class TranslationsService {
@@ -122,19 +184,172 @@ export class TranslationsService {
       );
     }
 
+    const profile = await this.entityHtmlProfile(entity_type, entity_id);
+    const notes: Record<string, string> = {};
     const translated = await this.translateFields(
       sourceText,
       source_locale,
       target_locale,
+      profile ? htmlFieldsOf(sourceText, profile) : {},
+      notes,
     );
     await this.saveTranslation(
       entity_type,
       entity_id,
       target_locale,
       translated,
+      profile ?? {},
     );
 
-    return { entity_type, entity_id, source_locale, target_locale, translated };
+    return {
+      entity_type,
+      entity_id,
+      source_locale,
+      target_locale,
+      translated,
+      // M176: HTML fields that kept the source-language text, with the
+      // reason code (`TRANSLATION_HTML_*` or `TRANSLATION_UNAVAILABLE`).
+      skipped_fields: notes,
+    };
+  }
+
+  /**
+   * Translates HTML and keeps every tag and attribute (M176): only the text
+   * between tags and image `alt` texts go to the provider. The input is
+   * sanitized with `profile` first and the result again afterwards. A
+   * document that cannot be translated safely is not translated at all:
+   * `translated` is `null` and `skipped` carries the reason. A provider
+   * failure throws `TRANSLATION_UNAVAILABLE` (nothing partial is returned).
+   */
+  async translateHtml(
+    html: string,
+    sourceLocale: string,
+    targetLocale: string,
+    profile: CreatorHtmlOptions = {},
+  ): Promise<HtmlTranslationResult> {
+    const clean = sanitizeCreatorHtml(html, profile);
+    if (clean === null) return { translated: '', skipped: null, segments: 0 };
+    const plan = planHtmlTranslation(clean);
+    if (plan.units.length === 0) {
+      // Media only (or numbers only): nothing to translate, copy as it is.
+      return { translated: clean, skipped: null, segments: 0 };
+    }
+    if (plan.units.length > HTML_TRANSLATE_MAX_SEGMENTS) {
+      return {
+        translated: null,
+        skipped: {
+          code: 'TRANSLATION_HTML_TOO_MANY_SEGMENTS',
+          message: 'The text has too many separate parts to translate',
+          params: {
+            segments: plan.units.length,
+            max_segments: HTML_TRANSLATE_MAX_SEGMENTS,
+          },
+        },
+        segments: plan.units.length,
+      };
+    }
+    if (plan.chars > HTML_TRANSLATE_MAX_CHARS) {
+      return {
+        translated: null,
+        skipped: {
+          code: 'TRANSLATION_HTML_TOO_LONG',
+          message: 'The text is too long to translate automatically',
+          params: { chars: plan.chars, max_chars: HTML_TRANSLATE_MAX_CHARS },
+        },
+        segments: plan.units.length,
+      };
+    }
+
+    const answers = new Map<string, string>();
+    let next = 0;
+    let failure: unknown = null;
+    const worker = async () => {
+      while (failure === null && next < plan.units.length) {
+        const unit = plan.units[next++];
+        try {
+          answers.set(
+            unit,
+            await this.translatePlain(unit, sourceLocale, targetLocale),
+          );
+        } catch (err) {
+          failure = err;
+        }
+      }
+    };
+    await Promise.all(
+      Array.from(
+        { length: Math.min(HTML_TRANSLATE_CONCURRENCY, plan.units.length) },
+        worker,
+      ),
+    );
+    if (failure !== null) {
+      if (failure instanceof ServiceUnavailableException) throw failure;
+      this.logger.warn(
+        `MyMemory request failed: ${failure instanceof Error ? failure.message : 'unknown error'}`,
+      );
+      throw translationUnavailable();
+    }
+
+    const out = sanitizeCreatorHtml(
+      plan.render((text) => answers.get(text)),
+      profile,
+    );
+    // The markup must be exactly the source's: same tags, same attributes,
+    // same order. Anything else means a reply broke out of its text slot.
+    if (out === null || htmlTagSignature(out) !== htmlTagSignature(clean)) {
+      return {
+        translated: null,
+        skipped: {
+          code: 'TRANSLATION_HTML_UNSAFE',
+          message: 'The translation changed the formatting and was discarded',
+        },
+        segments: plan.units.length,
+      };
+    }
+    return { translated: out, skipped: null, segments: plan.units.length };
+  }
+
+  /**
+   * `POST /translations/translate-html`: the form flow of a rich-text field
+   * (nothing is read or written). Providers never get embeds or video.
+   */
+  async translateSingleHtml(
+    html: string,
+    sourceLocale: string,
+    targetLocale: string,
+    userRole: UserRole,
+    media?: CreatorHtmlOptions['media'],
+  ): Promise<HtmlTranslationResult> {
+    const wanted = media ?? 'full';
+    const allowed =
+      userRole === UserRole.PROVIDER && wanted === 'full' ? 'images' : wanted;
+    return this.translateHtml(html, sourceLocale, targetLocale, {
+      media: allowed,
+    });
+  }
+
+  /**
+   * Sanitizer profile of the description of a product / custom product (the
+   * same as its write path). `null` for every other entity: their HTML
+   * fields are out of this release and keep the plain-text translation.
+   */
+  private async entityHtmlProfile(
+    entityType: TranslatableEntity,
+    entityId: string,
+  ): Promise<CreatorHtmlOptions | null> {
+    switch (entityType) {
+      case TranslatableEntity.PRODUCT: {
+        const owner = await this.prisma.product.findUnique({
+          where: { id: entityId },
+          select: { creator_id: true, provider_id: true },
+        });
+        return { media: productDescriptionMedia(owner ?? {}) };
+      }
+      case TranslatableEntity.CUSTOM_PRODUCT:
+        return { media: 'full' };
+      default:
+        return null;
+    }
   }
 
   /**
@@ -187,10 +402,7 @@ export class TranslationsService {
       dto.source_locale || store.language_config?.primary_locale || 'en';
     const entityTypes = dto.entity_types ?? ['products'];
 
-    const results: Record<
-      string,
-      { total: number; translated: number; skipped: number }
-    > = {};
+    const results: Record<string, BulkCounts> = {};
 
     if (entityTypes.includes('products') || entityTypes.includes('all')) {
       results.products = await this.bulkTranslateProducts(
@@ -241,7 +453,9 @@ export class TranslationsService {
     });
 
     let translated = 0,
-      skipped = 0;
+      skipped = 0,
+      keptHtml = 0;
+    const keptItems: BulkKeptHtmlItem[] = [];
 
     for (const product of products) {
       const source = product.translations.find(
@@ -256,19 +470,37 @@ export class TranslationsService {
       }
 
       try {
+        const media = productDescriptionMedia(product);
+        const notes: Record<string, string> = {};
         const result = await this.translateFields(
           { title: source.title, description: source.description },
           sourceLocale,
           targetLocale,
+          { description: { media } },
+          notes,
         );
+        if (notes.description) {
+          // Not translated: leave the locale empty so it can be retried.
+          keptHtml++;
+          skipped++;
+          if (keptItems.length < BULK_KEPT_HTML_ITEMS_MAX) {
+            keptItems.push({
+              id: product.id,
+              title: source.title,
+              code: notes.description,
+            });
+          }
+          continue;
+        }
         await this.prisma.productTranslation.create({
           data: {
             product_id: product.id,
             locale: targetLocale,
             title: result.title || source.title,
             description:
-              sanitizeCreatorHtml(result.description || source.description) ??
-              '',
+              sanitizeCreatorHtml(result.description || source.description, {
+                media,
+              }) ?? '',
             slug: await this.translatedSlug(
               { productId: product.id },
               product,
@@ -284,7 +516,13 @@ export class TranslationsService {
       }
     }
 
-    return { total: products.length, translated, skipped };
+    return {
+      total: products.length,
+      translated,
+      skipped,
+      kept_html: keptHtml,
+      kept_html_items: keptItems,
+    };
   }
 
   private async bulkTranslateCustomProducts(
@@ -298,7 +536,9 @@ export class TranslationsService {
     });
 
     let translated = 0,
-      skipped = 0;
+      skipped = 0,
+      keptHtml = 0;
+    const keptItems: BulkKeptHtmlItem[] = [];
 
     for (const item of items) {
       const source = item.translations.find((t) => t.locale === sourceLocale);
@@ -309,11 +549,26 @@ export class TranslationsService {
       }
 
       try {
+        const notes: Record<string, string> = {};
         const result = await this.translateFields(
           { title: source.title, description: source.description ?? '' },
           sourceLocale,
           targetLocale,
+          { description: { media: 'full' } },
+          notes,
         );
+        if (notes.description) {
+          keptHtml++;
+          skipped++;
+          if (keptItems.length < BULK_KEPT_HTML_ITEMS_MAX) {
+            keptItems.push({
+              id: item.id,
+              title: source.title,
+              code: notes.description,
+            });
+          }
+          continue;
+        }
         await this.prisma.customProductTranslation.create({
           data: {
             custom_product_id: item.id,
@@ -321,6 +576,7 @@ export class TranslationsService {
             title: result.title || source.title,
             description: sanitizeCreatorHtml(
               result.description || source.description,
+              { media: 'full' },
             ),
             slug: await this.translatedSlug(
               { customProductId: item.id },
@@ -337,7 +593,13 @@ export class TranslationsService {
       }
     }
 
-    return { total: items.length, translated, skipped };
+    return {
+      total: items.length,
+      translated,
+      skipped,
+      kept_html: keptHtml,
+      kept_html_items: keptItems,
+    };
   }
 
   private async bulkTranslatePages(
@@ -515,13 +777,15 @@ export class TranslationsService {
     entityId: string,
     locale: string,
     translatedRaw: Record<string, string>,
+    profile: CreatorHtmlOptions = {},
   ) {
     // Third-party machine output lands in columns rendered as HTML, so it
-    // gets the same sanitizer as a creator's own edit.
+    // gets the same sanitizer (and the same field profile) as a creator's
+    // own edit.
     const translated: Record<string, string> = { ...translatedRaw };
     for (const key of ['description', 'content'] as const) {
       if (typeof translated[key] === 'string') {
-        translated[key] = sanitizeCreatorHtml(translated[key]) ?? '';
+        translated[key] = sanitizeCreatorHtml(translated[key], profile) ?? '';
       }
     }
     switch (entityType) {
@@ -618,15 +882,47 @@ export class TranslationsService {
   // MyMemory free translation API
   // ──────────────────────────────────────────────────────────
 
+  /**
+   * Translates the fields of one entity. Keys listed in `htmlFields` hold
+   * HTML and are translated tag-preserving with that sanitizer profile
+   * (M176); every other key is plain text. A field that could not be
+   * translated keeps its source value, and `notes[key]` gets the reason code
+   * (`TRANSLATION_HTML_*`, or `TRANSLATION_UNAVAILABLE` for an HTML field the
+   * provider failed on).
+   */
   private async translateFields(
     source: Record<string, string>,
     sourceLocale: string,
     targetLocale: string,
+    htmlFields: Record<string, CreatorHtmlOptions> = {},
+    notes: Record<string, string> = {},
   ): Promise<Record<string, string>> {
     const result: Record<string, string> = {};
     for (const [key, value] of Object.entries(source)) {
       if (!value?.trim()) {
         result[key] = value;
+        continue;
+      }
+      const htmlProfile = htmlFields[key];
+      if (htmlProfile) {
+        try {
+          const html = await this.translateHtml(
+            value,
+            sourceLocale,
+            targetLocale,
+            htmlProfile,
+          );
+          if (html.translated === null) {
+            notes[key] = html.skipped?.code ?? 'TRANSLATION_HTML_UNSAFE';
+            result[key] = value;
+          } else {
+            result[key] = html.translated;
+          }
+        } catch (err) {
+          this.logger.warn(`MyMemory failed for "${key}": ${err}`);
+          notes[key] = 'TRANSLATION_UNAVAILABLE';
+          result[key] = value;
+        }
         continue;
       }
       try {
@@ -648,13 +944,22 @@ export class TranslationsService {
     sourceLang: string,
     targetLang: string,
   ): Promise<string> {
-    const MAX_CHARS = 400;
     const plain = text
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     if (!plain) return text;
 
+    return this.translatePlain(plain, sourceLang, targetLang);
+  }
+
+  /** One plain text through the provider, in chunks of its size limit. */
+  private async translatePlain(
+    plain: string,
+    sourceLang: string,
+    targetLang: string,
+  ): Promise<string> {
+    const MAX_CHARS = 400;
     const chunks = this.splitText(plain, MAX_CHARS);
     const translatedChunks: string[] = [];
 
@@ -677,6 +982,12 @@ export class TranslationsService {
         this.logger.warn(
           `MyMemory status ${data?.responseStatus ?? res.status} for: "${chunk.substring(0, 40)}..."`,
         );
+        throw translationUnavailable();
+      }
+      // The provider reports an exhausted quota or an oversized query as a
+      // "translation" in some replies; that text must never be stored.
+      if (PROVIDER_NOTICE_RE.test(data.responseData.translatedText)) {
+        this.logger.warn('MyMemory answered with a service notice');
         throw translationUnavailable();
       }
       translatedChunks.push(data.responseData.translatedText);
@@ -747,6 +1058,18 @@ export class TranslationsService {
     );
     return row.slug;
   }
+}
+
+/** Service notices MyMemory sends in place of a translation. */
+const PROVIDER_NOTICE_RE =
+  /MYMEMORY WARNING|QUERY LENGTH LIMIT EXCEEDED|INVALID (SOURCE|TARGET) LANGUAGE/i;
+
+/** The description of a product / custom product row, with its profile. */
+function htmlFieldsOf(
+  source: Record<string, string>,
+  profile: CreatorHtmlOptions,
+): Record<string, CreatorHtmlOptions> {
+  return 'description' in source ? { description: profile } : {};
 }
 
 function translationUnavailable() {

@@ -17,6 +17,10 @@ import {
 import { PublicStorage } from './modules/storage/public-storage';
 import { storageDriver } from './modules/storage/storage.config';
 import { createUploadsServingHandler } from './modules/storage/uploads-serving';
+import {
+  LARGE_JSON_BODY_PATHS,
+  largeJsonBody,
+} from './common/http/json-body-limit';
 
 /** `TRUST_PROXY`: a hop count, or a name/list Express understands ("loopback"). */
 function parseTrustProxy(raw: string | undefined): number | string | undefined {
@@ -148,6 +152,14 @@ async function bootstrap() {
     // truncation flag of capped CSV exports.
     exposedHeaders: ['Content-Disposition', 'X-Truncated'],
   });
+
+  // M176 (review R10): product / custom-product saves carry the description
+  // HTML of every locale, far above body-parser's default 100 kb. These
+  // paths get an explicit larger JSON limit and a coded 413
+  // (REQUEST_BODY_TOO_LARGE); every other route keeps the default. After
+  // enableCors() so the 413 carries the CORS headers, before Nest registers
+  // its own parsers (init), which skip an already parsed request.
+  app.use([...LARGE_JSON_BODY_PATHS], largeJsonBody());
 
   // SIGTERM/SIGINT run onModuleDestroy hooks (the designer print worker
   // hands its RENDERING rows back, browsers close) before the process exits.

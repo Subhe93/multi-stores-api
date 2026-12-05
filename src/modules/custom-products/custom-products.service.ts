@@ -121,14 +121,19 @@ const floorProductSelect = {
 /**
  * The description and FAQ answers are rendered as HTML (storefront product
  * page, provider review page), so they go through the creator sanitizer on
- * every write, like regular products.
+ * every write, like regular products. M176: the description takes the full
+ * media profile (its storefront render sites go through RichHtml); FAQ
+ * answers are rendered raw and keep the default profile.
  */
 function sanitizeDescription<T extends { description?: string | null }>(
   t: T,
 ): T {
   return t.description == null
     ? t
-    : { ...t, description: sanitizeCreatorHtml(t.description) };
+    : {
+        ...t,
+        description: sanitizeCreatorHtml(t.description, { media: 'full' }),
+      };
 }
 
 function sanitizeAnswer<T extends { answer: string }>(t: T): T {
@@ -1561,7 +1566,9 @@ export class CustomProductsService {
             custom_product_id: newCp.id,
             locale: t.locale,
             title: `${t.title} (Copy)`,
-            description: sanitizeCreatorHtml(t.description),
+            description: sanitizeCreatorHtml(t.description, {
+              media: 'full',
+            }),
             slug: slugged[i].slug,
           })),
         });

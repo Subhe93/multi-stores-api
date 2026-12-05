@@ -90,44 +90,42 @@ describe('sanitizeCreatorHtml', () => {
     );
   });
 
-  it('keeps YouTube / Vimeo https iframes and drops every other iframe', () => {
+  it('full profile keeps canonical YouTube / Vimeo embeds and drops every other iframe', () => {
+    const full = { media: 'full' as const };
     expect(
       sanitizeCreatorHtml(
-        '<iframe src="https://www.youtube.com/embed/abc" width="560" height="315"></iframe>',
+        '<iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ" width="560" height="315"></iframe>',
+        full,
       ),
     ).toBe(
-      '<iframe src="https://www.youtube.com/embed/abc" width="560" height="315"></iframe>',
-    );
-    expect(
-      sanitizeCreatorHtml(
-        '<iframe src="https://www.youtube-nocookie.com/embed/abc"></iframe>',
-      ),
-    ).toBe(
-      '<iframe src="https://www.youtube-nocookie.com/embed/abc"></iframe>',
+      '<iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ" width="560" height="315"></iframe>',
     );
     expect(
       sanitizeCreatorHtml(
         '<iframe src="https://player.vimeo.com/video/1"></iframe>',
+        full,
       ),
-    ).toBe('<iframe src="https://player.vimeo.com/video/1"></iframe>');
+    ).toBe('<iframe src="https://player.vimeo.com/video/1?dnt=1"></iframe>');
     expect(
       sanitizeCreatorHtml(
         '<p>a</p><iframe src="https://evil.example/x"></iframe>',
+        full,
       ),
     ).toBe('<p>a</p>');
     expect(
       sanitizeCreatorHtml(
-        '<iframe src="http://www.youtube.com/embed/abc"></iframe>',
+        '<iframe src="https://youtube.com.evil.example/embed/dQw4w9WgXcQ"></iframe>',
+        full,
       ),
+    ).toBeNull();
+    expect(
+      sanitizeCreatorHtml('<iframe src="/local"></iframe>', full),
     ).toBeNull();
     expect(
       sanitizeCreatorHtml(
-        '<iframe src="https://youtube.com.evil.example/e"></iframe>',
+        '<iframe srcdoc="<script>x</script>"></iframe>',
+        full,
       ),
-    ).toBeNull();
-    expect(sanitizeCreatorHtml('<iframe src="/local"></iframe>')).toBeNull();
-    expect(
-      sanitizeCreatorHtml('<iframe srcdoc="<script>x</script>"></iframe>'),
     ).toBeNull();
   });
 
@@ -157,13 +155,19 @@ describe('sanitizeCreatorHtml', () => {
     expect(sanitizeCreatorHtml(table)).toBe(table);
   });
 
-  it('keeps the Tiptap block set (headings, quote, code, figure, video, mark)', () => {
+  it('keeps the Tiptap block set (headings, quote, code, figure, mark)', () => {
     const html =
       '<h2>T</h2><blockquote><p>q</p></blockquote><pre><code>x &lt; y</code></pre>' +
       '<figure><img src="/a.png" width="100" height="50" loading="lazy" /><figcaption>c</figcaption></figure>' +
-      '<p><mark>m</mark> <sub>s</sub><sup>p</sup> <s>d</s> <u>u</u></p><hr />' +
-      '<video controls poster="/p.jpg"><source src="/v.mp4" /></video>';
+      '<p><mark>m</mark> <sub>s</sub><sup>p</sup> <s>d</s> <u>u</u></p><hr />';
     expect(sanitizeCreatorHtml(html)).toBe(html);
+    // A hand-written <video><source> survives in the full profile only.
+    const video =
+      '<video controls poster="/uploads/content/p.jpg"><source src="/uploads/content/v.mp4" /></video>';
+    expect(sanitizeCreatorHtml(html + video, { media: 'full' })).toBe(
+      html + video,
+    );
+    expect(sanitizeCreatorHtml(html + video)).toBe(html);
   });
 
   it('keeps class attributes and drops unknown ones', () => {

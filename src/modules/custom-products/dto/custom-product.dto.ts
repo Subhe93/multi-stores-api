@@ -6,11 +6,13 @@ import {
   IsEnum,
   IsArray,
   ValidateNested,
+  MaxLength,
   Min,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ProductStatus, ImportMode, PricingType } from '@prisma/client';
 import { UploadUrl } from '../../../common/uploads/upload-url.transform';
+import { RTE_DESCRIPTION_MAX_CHARS } from '../../../common/html/rich-text-limits';
 
 // ── Sub-DTOs ──────────────────────────────────────────────
 
@@ -21,8 +23,11 @@ export class CustomProductTranslationDto {
   @IsString()
   title: string;
 
+  // Rich-text HTML of one locale; capped like the product description
+  // (M176, review R10).
   @IsOptional()
   @IsString()
+  @MaxLength(RTE_DESCRIPTION_MAX_CHARS)
   description?: string;
 
   @IsString()

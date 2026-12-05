@@ -18,6 +18,14 @@
  * file twice. The pass is skipped while a backup runs (its tar would fail on
  * a file deleted under it).
  *
+ * M176: a video or an embed poster referenced only from the description
+ * HTML of a product or custom product (any locale) is a KEPT candidate on
+ * every pass (`isReferencedAnywhere` matches the key inside the HTML). So
+ * that such rows cannot fill every batch and starve real orphans behind
+ * them, each pass continues after the last candidate of the previous one
+ * (in-memory cursor on `created_at, key`) and starts over from the oldest
+ * once a pass comes back short.
+ *
  * Disabled when `NODE_ENV === 'test'` or `PRODUCT_VIDEO_SWEEP=0`.
  */
 import {
@@ -26,6 +34,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -60,6 +69,8 @@ export class VideoOrphanSweepService implements OnModuleInit, OnModuleDestroy {
   private firstTimer: NodeJS.Timeout | null = null;
   private timer: NodeJS.Timeout | null = null;
   private running = false;
+  /** Last candidate of the previous pass; null = start from the oldest. */
+  private cursor: { created_at: Date; key: string } | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -159,19 +170,35 @@ export class VideoOrphanSweepService implements OnModuleInit, OnModuleDestroy {
       }
       outcome.acquired = true;
       const cutoff = new Date(now.getTime() - VIDEO_ORPHAN_MIN_AGE_MS);
-      const candidates = await this.prisma.$queryRaw<{ key: string }[]>`
-        SELECT uf."key" AS key FROM "UploadedFile" uf
+      const after = this.cursor;
+      const candidates = await this.prisma.$queryRaw<
+        { key: string; created_at?: Date }[]
+      >`
+        SELECT uf."key" AS key, uf."created_at" AS created_at FROM "UploadedFile" uf
         WHERE (uf."content_type" = ${VIDEO_CONTENT_TYPE} OR uf."folder" = ${VIDEO_POSTER_FOLDER})
           AND uf."created_at" < ${cutoff}
           AND NOT EXISTS (SELECT 1 FROM "ProductVideo" pv
                           WHERE pv."url" = uf."key" OR pv."poster_url" = uf."key")
           AND NOT EXISTS (SELECT 1 FROM "ProductStory" ps
                           WHERE ps."url" = uf."key" OR ps."poster_url" = uf."key")
-        ORDER BY uf."created_at" ASC
+          ${
+            after
+              ? Prisma.sql`AND (uf."created_at", uf."key") > (${after.created_at}, ${after.key})`
+              : Prisma.empty
+          }
+        ORDER BY uf."created_at" ASC, uf."key" ASC
         LIMIT ${VIDEO_SWEEP_BATCH}`;
-      for (const { key } of candidates) {
+      // A short page reached the newest candidate: the next pass starts over.
+      if (candidates.length < VIDEO_SWEEP_BATCH) this.cursor = null;
+      for (const { key, created_at } of candidates) {
         if (await this.backupRunning(now)) break;
         outcome.scanned++;
+        if (
+          candidates.length >= VIDEO_SWEEP_BATCH &&
+          created_at instanceof Date
+        ) {
+          this.cursor = { created_at, key };
+        }
         try {
           const result = await this.prisma.$transaction(
             async (tx) => {

@@ -3,6 +3,7 @@ import {
   CallHandler,
   ExecutionContext,
   HttpException,
+  HttpStatus,
   Injectable,
   NestInterceptor,
 } from '@nestjs/common';
@@ -19,8 +20,13 @@ import {
   UPLOAD_UNEXPECTED_FIELD,
 } from '../../common/filters/multer-limit-errors';
 import { sanitizeFolder } from '../storage/public-storage';
-import { UploadsService } from './uploads.service';
 import {
+  uploadFolderPolicy,
+  UploadsService,
+  uploadTooLarge,
+} from './uploads.service';
+import {
+  MULTIPART_OVERHEAD_BYTES,
   videoTooLarge,
   videoTypeError,
   videoUploadConfig,
@@ -47,6 +53,104 @@ export function uploadLimit(maxBytes: number) {
     }
   }
   return UploadLimitInterceptor;
+}
+
+/** Editor image uploads per account and window (review R9). */
+export const CONTENT_UPLOAD_RATE = { limit: 120, windowMs: 10 * 60 * 1000 };
+
+/**
+ * Fixed-window counter per key, in memory (per API process; several
+ * instances each count their own share). Bounded: expired windows are
+ * dropped whenever the map grows past `maxKeys`.
+ */
+export class UploadRateWindow {
+  private readonly hits = new Map<string, { start: number; count: number }>();
+
+  constructor(
+    private readonly limit: number,
+    private readonly windowMs: number,
+    private readonly maxKeys = 10_000,
+  ) {}
+
+  /** Counts one hit; returns the seconds to wait when over the limit, else 0. */
+  hit(key: string, now: number = Date.now()): number {
+    const entry = this.hits.get(key);
+    if (!entry || now - entry.start >= this.windowMs) {
+      if (this.hits.size >= this.maxKeys) this.prune(now);
+      this.hits.set(key, { start: now, count: 1 });
+      return 0;
+    }
+    if (entry.count >= this.limit) {
+      return Math.max(1, Math.ceil((entry.start + this.windowMs - now) / 1000));
+    }
+    entry.count++;
+    return 0;
+  }
+
+  private prune(now: number): void {
+    for (const [key, entry] of this.hits) {
+      if (now - entry.start >= this.windowMs) this.hits.delete(key);
+    }
+    // Still full of live windows: drop the oldest entries (insertion order).
+    for (const key of this.hits.keys()) {
+      if (this.hits.size < this.maxKeys) break;
+      this.hits.delete(key);
+    }
+  }
+}
+
+/**
+ * `POST /uploads?folder=<folder with a policy>` (M176, review R9): the
+ * checks that can run BEFORE the body is buffered. A declared
+ * Content-Length above the folder's cap is refused with the coded 413, and
+ * the account's upload rate into the folder is limited (429
+ * `UPLOAD_RATE_LIMITED`). Folders without a policy pass straight through.
+ * Apply before the `FileInterceptor`; the service enforces type and size
+ * again on the real bytes.
+ */
+@Injectable()
+export class FolderUploadPolicyInterceptor implements NestInterceptor {
+  /** Shared by every instance of the interceptor in this process. */
+  static readonly rate = new UploadRateWindow(
+    CONTENT_UPLOAD_RATE.limit,
+    CONTENT_UPLOAD_RATE.windowMs,
+  );
+
+  intercept(ctx: ExecutionContext, next: CallHandler): Observable<unknown> {
+    const req = ctx
+      .switchToHttp()
+      .getRequest<Request & { user?: RequestUser }>();
+    const folder = sanitizeFolder(
+      typeof req.query?.folder === 'string' && req.query.folder
+        ? req.query.folder
+        : 'general',
+    );
+    const policy = uploadFolderPolicy(folder);
+    if (!policy) return next.handle();
+
+    const declared = Number(req.headers['content-length']);
+    if (
+      Number.isFinite(declared) &&
+      declared > policy.maxBytes + MULTIPART_OVERHEAD_BYTES
+    ) {
+      throw uploadTooLarge(policy.maxBytes);
+    }
+    const who = req.user?.id ? `user:${req.user.id}` : `ip:${String(req.ip)}`;
+    const retryAfter = FolderUploadPolicyInterceptor.rate.hit(
+      `${folder}|${who}`,
+    );
+    if (retryAfter > 0) {
+      throw new HttpException(
+        {
+          code: 'UPLOAD_RATE_LIMITED',
+          message: 'Too many uploads, try again in a few minutes',
+          retry_after_s: retryAfter,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    return next.handle();
+  }
 }
 
 /**

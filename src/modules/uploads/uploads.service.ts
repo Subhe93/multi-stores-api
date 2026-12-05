@@ -5,8 +5,10 @@ import {
   Injectable,
   Logger,
   Optional,
+  PayloadTooLargeException,
 } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
+import { Prisma, UserRole } from '@prisma/client';
+import { RTE_CONTENT_UPLOAD_FOLDER } from '@multi-stores/core/rich-content';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -20,6 +22,10 @@ import {
   sanitizeFolder,
 } from '../storage/public-storage';
 import type { DeleteObjectResult } from '../storage/object-storage';
+import {
+  bytesToMb,
+  UPLOAD_FILE_TOO_LARGE,
+} from '../../common/filters/multer-limit-errors';
 import { sniffUploadType } from './upload-sniff';
 import { Mp4ProbeError, probeMp4, type Mp4ProbeResult } from './mp4-probe';
 import {
@@ -56,6 +62,94 @@ export const GENERIC_UPLOAD_MAX_PIXELS = 60_000_000;
 /** Generic upload route: multer and the service both enforce it. */
 export const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 
+/**
+ * Server-side policy of a folder on the generic upload route (M176 review
+ * R9). A folder without an entry keeps the generic rules (raster + SVG /
+ * PDF / AI, 50 MB). The policy applies to every role, ADMIN included.
+ */
+export interface UploadFolderPolicy {
+  /** Allowed input extensions (lowercase, with the dot). */
+  exts: readonly string[];
+  maxBytes: number;
+}
+
+/** Rich-text editor images: 15 MB, raster only. */
+export const CONTENT_UPLOAD_MAX_BYTES = 15 * 1024 * 1024;
+
+export const UPLOAD_FOLDER_POLICIES: Readonly<
+  Record<string, UploadFolderPolicy>
+> = {
+  // Images inserted in a description. No SVG (served as a download, and a
+  // document type), no PDF / AI. GIF is not a supported input anywhere.
+  [RTE_CONTENT_UPLOAD_FOLDER]: {
+    exts: RASTER_EXTS,
+    maxBytes: CONTENT_UPLOAD_MAX_BYTES,
+  },
+};
+
+/** The policy of `folder` (already sanitized), or null for the generic rules. */
+export function uploadFolderPolicy(folder: string): UploadFolderPolicy | null {
+  return Object.prototype.hasOwnProperty.call(UPLOAD_FOLDER_POLICIES, folder)
+    ? UPLOAD_FOLDER_POLICIES[folder]
+    : null;
+}
+
+/** 413 `UPLOAD_FILE_TOO_LARGE` in the envelope of the multer limit errors. */
+export function uploadTooLarge(maxBytes: number): PayloadTooLargeException {
+  const maxMb = bytesToMb(maxBytes);
+  return new PayloadTooLargeException({
+    code: UPLOAD_FILE_TOO_LARGE,
+    message: `File too large (max ${maxMb} MB)`,
+    max_bytes: maxBytes,
+    params: { max_mb: maxMb },
+  });
+}
+
+/** Longest stored `UploadedFile.original_name`. */
+const ORIGINAL_NAME_MAX = 255;
+
+/**
+ * The client's file name as stored for the media library (phase 2): base
+ * name only, control characters removed, capped. multer decodes the header
+ * as latin1, so a UTF-8 name is recovered when the bytes form valid UTF-8.
+ * Display data only: never used to build a path.
+ */
+export function cleanOriginalName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let name = raw;
+  const codes = Array.from(name, (ch) => ch.charCodeAt(0));
+  if (codes.every((c) => c <= 0xff) && codes.some((c) => c >= 0x80)) {
+    const decoded = Buffer.from(name, 'latin1').toString('utf8');
+    if (!decoded.includes('\ufffd')) name = decoded;
+  }
+  name = Array.from(name)
+    .filter((ch) => {
+      const c = ch.charCodeAt(0);
+      return c > 0x1f && c !== 0x7f;
+    })
+    .join('')
+    .split(/[\\/]/)
+    .pop()!
+    .trim();
+  if (!name) return null;
+  return name.length > ORIGINAL_NAME_MAX
+    ? name.slice(0, ORIGINAL_NAME_MAX)
+    : name;
+}
+
+/** Result of the generic upload route and of `storeBuffer`. */
+export interface StoredUpload {
+  url: string;
+  file_type: string;
+  file_size: number;
+  /**
+   * Pixel size of the stored image (after the resize), one frame for an
+   * animated WebP. `null` for a file that is not re-encoded (SVG, PDF, AI).
+   */
+  width: number | null;
+  height: number | null;
+}
+
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -81,8 +175,16 @@ export const UPLOAD_FOLDERS_BY_ROLE: Readonly<
     'custom-fields',
     'general',
     VIDEO_POSTER_FOLDER,
+    RTE_CONTENT_UPLOAD_FOLDER,
   ],
-  [UserRole.PROVIDER]: ['products', 'logos', 'avatars', VIDEO_POSTER_FOLDER],
+  [UserRole.PROVIDER]: [
+    'products',
+    'logos',
+    'avatars',
+    VIDEO_POSTER_FOLDER,
+    // Providers use the same product form (review R7): images only.
+    RTE_CONTENT_UPLOAD_FOLDER,
+  ],
   [UserRole.CUSTOMER]: [],
 };
 
@@ -193,7 +295,37 @@ export interface StoreBufferOptions {
    * can decide ownership by who uploaded the file (audit M1).
    */
   uploader?: OwnerUser;
+  /** The client's file name, recorded on the `UploadedFile` row (M176). */
+  originalName?: string | null;
 }
+
+/**
+ * "Some row mentions the key of `"UploadedFile" uf`": the sources of
+ * `UploadsService.isReferencedAnywhere` (the orphan sweep's keep rule) as a
+ * predicate over a column instead of a bound key. `strpos` matches a mention
+ * anywhere in the value, which is never narrower than the sweep's suffix
+ * match on URL columns. Keep the two lists identical
+ * (uploads.description-refs.spec.ts compares them).
+ */
+export const VIDEO_KEY_MENTIONED_SQL = Prisma.sql`(
+  EXISTS (SELECT 1 FROM "ProductVideo" v WHERE strpos(v."url", uf."key") > 0 OR strpos(v."poster_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "ProductStory" st WHERE strpos(st."url", uf."key") > 0 OR strpos(st."poster_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "User" u WHERE strpos(u."avatar_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "Creator" c WHERE strpos(c."avatar_url", uf."key") > 0 OR strpos(c."cover_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "Provider" p WHERE strpos(p."logo_url", uf."key") > 0 OR strpos(p."description", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "Store" s WHERE strpos(s."logo_url", uf."key") > 0 OR strpos(s."favicon_url", uf."key") > 0 OR strpos(s."description", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "ProductImage" i WHERE strpos(i."url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "ProductTranslation" t WHERE strpos(t."description", uf."key") > 0 OR strpos(t."short_description", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "CustomProductImage" i WHERE strpos(i."url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "CustomProductTranslation" t WHERE strpos(t."description", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "CreatorCategory" cc WHERE strpos(cc."thumbnail_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "StoreLegalProfile" l WHERE strpos(l."logo_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "ImportMedia" m WHERE strpos(m."public_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "Page" pg WHERE strpos(pg."seo"::text, uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "PageSection" ps WHERE strpos(ps."settings"::text, uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "PageSectionTranslation" pt WHERE strpos(pt."content"::text, uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "PageVersion" pv WHERE strpos(pv."snapshot"::text, uf."key") > 0)
+)`;
 
 @Injectable()
 export class UploadsService {
@@ -226,7 +358,7 @@ export class UploadsService {
     file: Express.Multer.File,
     folder: string = 'general',
     uploader?: OwnerUser,
-  ): Promise<{ url: string; file_type: string; file_size: number }> {
+  ): Promise<StoredUpload> {
     if (!file) {
       throw new BadRequestException({
         code: 'UPLOAD_NO_FILE',
@@ -235,6 +367,21 @@ export class UploadsService {
     }
 
     const ext = path.extname(file.originalname).toLowerCase();
+    // A folder policy is enforced here, on the server: the browser pre-check
+    // of the editor is only a convenience (review R9).
+    const policy = uploadFolderPolicy(sanitizeFolder(folder));
+    if (policy) {
+      if (!policy.exts.includes(ext)) {
+        throw new BadRequestException({
+          code: 'UPLOAD_TYPE_NOT_ALLOWED',
+          message: `File type ${ext || '(none)'} is not allowed in this folder`,
+          allowed: policy.exts.map((e) => e.slice(1)),
+        });
+      }
+      if (file.size > policy.maxBytes || file.buffer.length > policy.maxBytes) {
+        throw uploadTooLarge(policy.maxBytes);
+      }
+    }
     const allowedExts = [...RASTER_EXTS, ...PASSTHROUGH_EXTS];
     if (!allowedExts.includes(ext)) {
       throw new BadRequestException(`File type ${ext} not allowed`);
@@ -256,7 +403,10 @@ export class UploadsService {
       });
     }
 
-    return this.storeBuffer(file.buffer, ext, folder, { uploader });
+    return this.storeBuffer(file.buffer, ext, folder, {
+      uploader,
+      originalName: cleanOriginalName(file.originalname),
+    });
   }
 
   /**
@@ -275,7 +425,7 @@ export class UploadsService {
     ext: string,
     folder: string = 'general',
     opts: StoreBufferOptions = {},
-  ): Promise<{ url: string; file_type: string; file_size: number }> {
+  ): Promise<StoredUpload> {
     const inExt = (ext.startsWith('.') ? ext : `.${ext}`).toLowerCase();
     const id = opts.id ?? randomUUID();
     if (!UUID_RE.test(id)) {
@@ -293,9 +443,12 @@ export class UploadsService {
     const outExt = isRaster ? '.webp' : inExt;
     const filename = `${id}${outExt}`;
 
-    const out = isRaster
+    const image = isRaster
       ? await this.processImage(buffer, inExt, opts)
-      : buffer;
+      : null;
+    const out = image ? image.data : buffer;
+    const width = image?.width ?? null;
+    const height = image?.height ?? null;
     const stored = await this.storage.put(safeFolder, filename, out);
     if (opts.uploader) {
       await this.recordUpload(
@@ -304,6 +457,7 @@ export class UploadsService {
         out.length,
         outExt,
         opts.uploader,
+        { width, height, originalName: opts.originalName ?? null },
       );
     }
 
@@ -311,6 +465,8 @@ export class UploadsService {
       url: stored.url,
       file_type: outExt.replace('.', ''),
       file_size: out.length,
+      width,
+      height,
     };
   }
 
@@ -351,6 +507,12 @@ export class UploadsService {
    * orphan sweep removes the file. Gallery videos and customer-story videos
    * share the quota. `"ProductVideo"` / `"ProductStory"` are read through raw
    * SQL only (no dependency on the generated client).
+   *
+   * M176: "used" follows the orphan sweep. Every video the sweep would keep
+   * (`isReferencedAnywhere`: a mention in any of its sources, description
+   * HTML included) stays in the quota, so stored bytes can never outlive
+   * their count. `VIDEO_KEY_MENTIONED_SQL` lists the same tables and columns;
+   * a spec compares the two.
    */
   private async videoUsedBytes(scope: VideoQuotaScope): Promise<number> {
     const prisma = this.prisma;
@@ -364,7 +526,8 @@ export class UploadsService {
               AND uf."store_id" = ${scope.store_id}
               AND (EXISTS (SELECT 1 FROM "ProductVideo" pv WHERE pv."url" = uf."key")
                    OR EXISTS (SELECT 1 FROM "ProductStory" ps WHERE ps."url" = uf."key")
-                   OR uf."created_at" > now() - interval '24 hours')`
+                   OR uf."created_at" > now() - interval '24 hours'
+                   OR ${VIDEO_KEY_MENTIONED_SQL})`
         : await prisma.$queryRaw<{ used: bigint | number | null }[]>`
             SELECT COALESCE(SUM(uf."size"), 0)::bigint AS used
             FROM "UploadedFile" uf
@@ -372,7 +535,8 @@ export class UploadsService {
               AND uf."user_id" = ${scope.user_id}
               AND (EXISTS (SELECT 1 FROM "ProductVideo" pv WHERE pv."url" = uf."key")
                    OR EXISTS (SELECT 1 FROM "ProductStory" ps WHERE ps."url" = uf."key")
-                   OR uf."created_at" > now() - interval '24 hours')`;
+                   OR uf."created_at" > now() - interval '24 hours'
+                   OR ${VIDEO_KEY_MENTIONED_SQL})`;
     return Number(rows[0]?.used ?? 0);
   }
 
@@ -559,7 +723,12 @@ export class UploadsService {
           stored.size,
           '.mp4',
           uploader,
-          { strict: true },
+          {
+            strict: true,
+            width: probe.width,
+            height: probe.height,
+            originalName: cleanOriginalName(file.originalname),
+          },
         );
       } catch (e) {
         // A video without its row escapes the quota and the orphan sweep:
@@ -598,6 +767,13 @@ export class UploadsService {
    * stories (url / poster), every source `isReferencedByOthers` checks, and page versions. Used by
    * the video orphan sweep; absolute URLs match by suffix, text and JSON by
    * substring.
+   *
+   * M176: description HTML is one of those substring sources, one row per
+   * locale (`ProductTranslation.description` / `short_description`,
+   * `CustomProductTranslation.description`). That keeps an editor image
+   * (`<img src>`), an uploaded description video (`<video src>`), its poster
+   * (`<video poster>`) and an embed poster (`<iframe data-poster>`) for as
+   * long as any locale of any product still mentions the key.
    */
   async isReferencedAnywhere(
     rel: string,
@@ -644,7 +820,12 @@ export class UploadsService {
     size: number,
     ext: string,
     uploader: OwnerUser,
-    opts: { strict?: boolean } = {},
+    opts: {
+      strict?: boolean;
+      width?: number | null;
+      height?: number | null;
+      originalName?: string | null;
+    } = {},
   ): Promise<void> {
     const prisma = this.prisma;
     if (!prisma) return;
@@ -663,6 +844,10 @@ export class UploadsService {
         folder,
         size,
         content_type: CONTENT_TYPES[ext] ?? 'application/octet-stream',
+        // M176: pixel size and the client's file name, for the media library.
+        width: opts.width ?? null,
+        height: opts.height ?? null,
+        original_name: opts.originalName ?? null,
       };
       await prisma.uploadedFile.upsert({
         where: { key },
@@ -680,27 +865,37 @@ export class UploadsService {
   /**
    * Resize (without enlarging) to fit within MAX_DIMENSION and encode as WebP.
    * Animated WebP frames are preserved. Rejects undecodable input rather than
-   * storing it under a mismatched .webp name.
+   * storing it under a mismatched .webp name. Returns the encoded bytes and
+   * the pixel size of the output (one frame of an animation).
    */
   private async processImage(
     buffer: Buffer,
     ext: string,
     decode: { animated?: boolean; limitInputPixels?: number } = {},
-  ): Promise<Buffer> {
+  ): Promise<{ data: Buffer; width: number | null; height: number | null }> {
     const input: sharp.SharpOptions = {
       animated: decode.animated ?? ext === '.webp',
     };
     input.limitInputPixels =
       decode.limitInputPixels ?? GENERIC_UPLOAD_MAX_PIXELS;
     try {
-      return await sharp(buffer, input)
+      const { data, info } = await sharp(buffer, input)
         .rotate() // honour EXIF orientation before stripping metadata
         .resize(MAX_DIMENSION, MAX_DIMENSION, {
           fit: 'inside',
           withoutEnlargement: true,
         })
         .webp({ quality: WEBP_QUALITY })
-        .toBuffer();
+        .toBuffer({ resolveWithObject: true });
+      // An animated output reports the height of all frames stacked;
+      // `pageHeight` is the height of one frame.
+      const frameHeight =
+        (info as { pageHeight?: number }).pageHeight ?? info.height;
+      const dim = (n: unknown): number | null =>
+        typeof n === 'number' && Number.isFinite(n) && n > 0
+          ? Math.round(n)
+          : null;
+      return { data, width: dim(info.width), height: dim(frameHeight) };
     } catch {
       throw new BadRequestException({
         code: 'UPLOAD_IMAGE_PROCESS_FAILED',

@@ -6,6 +6,7 @@
  */
 import { HttpException, HttpStatus } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
+import { RTE_CONTENT_UPLOAD_FOLDER } from '@multi-stores/core/rich-content';
 import { promises as fs } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -24,12 +25,24 @@ export const VIDEO_CONTENT_TYPE = 'video/mp4';
  */
 export const VIDEO_POSTER_FOLDER = 'video-posters';
 
-/** Folders a role may upload videos into (ADMIN included). */
+/**
+ * Folder of the videos uploaded inside a description (M176): the rich-text
+ * `content` folder, next to the editor's images. Same limits, quota and
+ * orphan sweep as gallery videos.
+ */
+export const VIDEO_CONTENT_FOLDER = RTE_CONTENT_UPLOAD_FOLDER;
+
+/**
+ * Folders a role may upload videos into (ADMIN included). A description
+ * video is CREATOR (and ADMIN) only: a provider's description reaches every
+ * store that sells the product, so providers get no video there (owner
+ * decision 2026-12-05) and their sanitizer profile strips `<video>` anyway.
+ */
 export const VIDEO_FOLDERS_BY_ROLE: Readonly<
   Record<UserRole, readonly string[]>
 > = {
-  [UserRole.ADMIN]: ['products'],
-  [UserRole.CREATOR]: ['products'],
+  [UserRole.ADMIN]: ['products', VIDEO_CONTENT_FOLDER],
+  [UserRole.CREATOR]: ['products', VIDEO_CONTENT_FOLDER],
   [UserRole.PROVIDER]: ['products'],
   [UserRole.CUSTOMER]: [],
 };
