@@ -31,6 +31,12 @@ export const RAW_SQL_ALLOWLIST: readonly string[] = [
   'ProductVideo_product_id_featured_key',
   'ProductReview_rating_chk',
   'ProductReview_target_chk',
+  'AbExperimentProduct_target_chk',
+  'AbExperimentProduct_active_product_key',
+  'AbExperimentProduct_active_custom_product_key',
+  'AbExperiment_split_chk',
+  'AbExperimentDaily_variant_chk',
+  'AbOrderAttribution_variant_chk',
 ];
 
 const ROOT = join(__dirname, '..');

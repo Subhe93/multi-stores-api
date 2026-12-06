@@ -116,6 +116,8 @@ function build(
     credentials?: Record<string, unknown>;
     /** Account found by email for a guest checkout (null = create one). */
     existingUser?: Record<string, unknown> | null;
+    /** A/B experiments: an AbAttributionPort double (10th, optional param). */
+    abAttribution?: Record<string, unknown>;
   } = {},
 ) {
   const sessions: Record<string, unknown>[] = [];
@@ -243,6 +245,7 @@ function build(
     undefined,
     opts.designerCart as never,
     opts.credentials as never,
+    opts.abAttribution as never,
   );
   return {
     service,
@@ -1867,5 +1870,154 @@ describe('KustomCheckoutService with a free-shipping coupon (M182)', () => {
       4900, 9900, 0,
     ]);
     expect(payload.order_amount).toBe(34800);
+  });
+});
+
+// A/B experiments (M181): the optional `ab` body field of a session never
+// reaches the session row, the Kustom payload or the order; the service only
+// tells the attribution port which order a session became.
+describe('A/B experiments (M181)', () => {
+  const ab = {
+    vid: 'abcdefghijklmnopqrstuv',
+    experiments: ['e0000000-0000-4000-8000-000000000001'],
+  };
+  const body = {
+    order_id: 'k-1',
+    order_amount: 29900,
+    purchase_currency: 'SEK',
+    billing_address: kustomAddress,
+    shipping_address: kustomAddress,
+  };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const port = (impl?: () => Promise<void>) => ({
+    attributeOrder: jest.fn(() => Promise.resolve()),
+    attributeSession: jest.fn(() => Promise.resolve()),
+    linkSessionOrder: jest.fn(impl ?? (() => Promise.resolve())),
+    onOrderPaid: jest.fn(() => Promise.resolve()),
+  });
+  // Session ids, callback tokens and expiry times are random per session.
+  const stable = (value: unknown) =>
+    JSON.parse(
+      JSON.stringify(value, (key, v: unknown) =>
+        ['id', 'token', 'callback_token', 'expires_at', 'session_id'].includes(
+          key,
+        )
+          ? 'x'
+          : typeof v === 'string'
+            ? v.replace(/[0-9a-f-]{16,}/g, 'x')
+            : v,
+      ),
+    ) as unknown;
+
+  it('createSession: session row, Kustom payload, quote input and answer are identical with and without `ab`', async () => {
+    const plain = build(null);
+    const plainRes = await plain.service.createSession(null, dto);
+    const abPort = port();
+    const withAb = build(null, { abAttribution: abPort });
+    const abRes = await withAb.service.createSession(null, {
+      ...dto,
+      ab,
+    } as never);
+
+    expect(
+      stable(withAb.prisma.kustomCheckoutSession.create.mock.calls[0][0]),
+    ).toEqual(
+      stable(plain.prisma.kustomCheckoutSession.create.mock.calls[0][0]),
+    );
+    expect(stable(withAb.createCheckout.mock.calls[0][0])).toEqual(
+      stable(plain.createCheckout.mock.calls[0][0]),
+    );
+    expect(stable(withAb.orders.quoteLines.mock.calls)).toEqual(
+      stable(plain.orders.quoteLines.mock.calls),
+    );
+    expect(stable(abRes)).toEqual(stable(plainRes));
+    // The amount Kustom is asked to authorize is the quoted total.
+    expect(withAb.createCheckout.mock.calls[0][0].order_amount).toBe(
+      plain.createCheckout.mock.calls[0][0].order_amount,
+    );
+    const stored = JSON.stringify([
+      withAb.prisma.kustomCheckoutSession.create.mock.calls,
+      withAb.createCheckout.mock.calls,
+    ]);
+    expect(stored).not.toContain(ab.vid);
+    expect(stored).not.toContain(ab.experiments[0]);
+    // The service fires no hook at session creation (the controller does).
+    for (const fn of Object.values(abPort)) expect(fn).not.toHaveBeenCalled();
+  });
+
+  it('validation: the order is created with the same arguments and the port learns session -> order', async () => {
+    const plain = build(null, { session: sessionRow(), customer: loggedIn });
+    const plainRes = await plain.service.handleValidation(
+      'sess-1',
+      'cb-token',
+      body,
+    );
+    const abPort = port();
+    const withAb = build(null, {
+      session: sessionRow(),
+      customer: loggedIn,
+      abAttribution: abPort,
+    });
+    const abRes = await withAb.service.handleValidation(
+      'sess-1',
+      'cb-token',
+      body,
+    );
+    await settle();
+
+    expect(withAb.orders.create.mock.calls).toEqual(
+      plain.orders.create.mock.calls,
+    );
+    expect(abRes).toEqual(plainRes);
+    expect(abPort.linkSessionOrder).toHaveBeenCalledTimes(1);
+    expect(abPort.linkSessionOrder).toHaveBeenCalledWith(
+      (sessionRow() as { id: string }).id,
+      'o1',
+    );
+    expect(abPort.onOrderPaid).not.toHaveBeenCalled();
+  });
+
+  it('validation: an order the validation abandons is never linked (the retry links its own order)', async () => {
+    const abPort = port();
+    const withAb = build(null, {
+      session: sessionRow(),
+      customer: loggedIn,
+      abAttribution: abPort,
+    });
+    // The stored total differs from the session total: step 5 abandons it.
+    withAb.orders.create.mockResolvedValueOnce({
+      id: 'o-dead',
+      total: 1,
+      currency: 'SEK',
+    } as never);
+    const res = await withAb.service.handleValidation(
+      'sess-1',
+      'cb-token',
+      body,
+    );
+    await settle();
+    expect(res.ok).toBe(false);
+    expect(abPort.linkSessionOrder).not.toHaveBeenCalled();
+  });
+
+  it('validation: a rejecting or hanging port changes nothing', async () => {
+    const expected = await build(null, {
+      session: sessionRow(),
+      customer: loggedIn,
+    }).service.handleValidation('sess-1', 'cb-token', body);
+    for (const impl of [
+      () => Promise.reject(new Error('down')),
+      () => new Promise<void>(() => undefined),
+    ]) {
+      const { service } = build(null, {
+        session: sessionRow(),
+        customer: loggedIn,
+        abAttribution: port(impl),
+      });
+      await expect(
+        service.handleValidation('sess-1', 'cb-token', body),
+      ).resolves.toEqual(expected);
+      await settle();
+    }
   });
 });

@@ -195,6 +195,7 @@ describe('StoreAppsService', () => {
         'product_layout',
         'reviews',
         'product_content',
+        'ab_testing',
       ]);
       for (const app of list) {
         expect(app).toMatchObject({
@@ -330,6 +331,7 @@ describe('StoreAppsService', () => {
         'product_layout',
         'reviews',
         'product_content',
+        'ab_testing',
       ]);
       const markets = list.find((a) => a.key === 'markets');
       expect(markets).toMatchObject({
@@ -375,6 +377,76 @@ describe('StoreAppsService', () => {
       );
       expect(err).toBeInstanceOf(NotFoundException);
       expect(err.getResponse()).toMatchObject({ code: 'STORE_APP_UNKNOWN' });
+    });
+
+    it('ab_testing: the owner may toggle the app but never write its settings', async () => {
+      const { service, prisma, revalidation } = build([
+        { app_key: 'ab_testing', available: true },
+      ]);
+      // Settings are the platform admin's: refused before anything changes,
+      // also the toggle sent in the same body.
+      for (const dto of [
+        { settings: { require_consent: true } },
+        { enabled: true, settings: { require_consent: true } },
+        { settings: {} },
+      ]) {
+        const err = await errorOf(
+          service.updateMine(USER_ID, 'ab_testing', dto),
+        );
+        expect(err).toBeInstanceOf(ForbiddenException);
+        expect(err.getResponse()).toMatchObject({
+          code: 'STORE_APP_SETTINGS_ADMIN_ONLY',
+        });
+      }
+      expect(prisma.rows.get('ab_testing')).toMatchObject({
+        enabled: false,
+        settings: {},
+      });
+      expect(prisma.storeApp.update).not.toHaveBeenCalled();
+      expect(revalidation.revalidateStoreById).not.toHaveBeenCalled();
+
+      // The toggle alone works like for any other app.
+      const list = await service.updateMine(USER_ID, 'ab_testing', {
+        enabled: true,
+      });
+      expect(list.find((a) => a.key === 'ab_testing')).toMatchObject({
+        available: true,
+        enabled: true,
+        settings: {},
+      });
+      // Other apps keep their owner settings write.
+      await expect(
+        service.updateMine(USER_ID, 'ab_testing', { enabled: false }),
+      ).resolves.toBeDefined();
+    });
+
+    it('ab_testing: not available by default, so the owner cannot switch it on', async () => {
+      const { service } = build([]);
+      const err = await errorOf(
+        service.updateMine(USER_ID, 'ab_testing', { enabled: true }),
+      );
+      expect(err.getResponse()).toMatchObject({
+        code: 'STORE_APP_NOT_AVAILABLE',
+      });
+      await expect(service.isEnabled(STORE_ID, 'ab_testing')).resolves.toBe(
+        false,
+      );
+    });
+
+    it('ab_testing: the admin settings write is validated (only require_consent)', async () => {
+      const { service, prisma } = build([
+        { app_key: 'ab_testing', available: true },
+      ]);
+      const err = await errorOf(
+        service.updateSettings(STORE_ID, 'ab_testing', { split: 50 }),
+      );
+      expect(err).toBeInstanceOf(BadRequestException);
+      await service.updateSettings(STORE_ID, 'ab_testing', {
+        require_consent: true,
+      });
+      expect(prisma.rows.get('ab_testing')?.settings).toEqual({
+        require_consent: true,
+      });
     });
   });
 
@@ -526,6 +598,7 @@ describe('StoreAppsService', () => {
         ['product_layout', false],
         ['reviews', false],
         ['product_content', false],
+        ['ab_testing', false],
       ]);
       expect(list[3]).toMatchObject({
         requires_independent: true,

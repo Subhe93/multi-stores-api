@@ -42,6 +42,18 @@ export const SECURITY_ACTIONS = [
   // Headless booking P3: the store owner set/changed/removed the external
   // site or return URL of the checkout (an open-redirect target).
   'checkout.external_return.updated',
+  // A/B experiments (M181): authoring by a platform admin; the store owner
+  // can only end one. `code_saved` lists the changed boxes with a short
+  // hash and the size of each (never the code text).
+  'ab_experiment.created',
+  'ab_experiment.updated',
+  'ab_experiment.code_saved',
+  'ab_experiment.started',
+  'ab_experiment.paused',
+  'ab_experiment.resumed',
+  'ab_experiment.ended',
+  'ab_experiment.deleted',
+  'ab_testing.settings_updated',
 ] as const;
 export type SecurityAction = (typeof SECURITY_ACTIONS)[number];
 

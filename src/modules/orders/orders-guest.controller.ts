@@ -3,6 +3,8 @@ import {
   Controller,
   Get,
   Headers,
+  Inject,
+  Optional,
   Param,
   Post,
   UseGuards,
@@ -16,6 +18,11 @@ import {
 } from '../storefront/storefront-gate.service';
 import { ReqMeta, type RequestMeta } from '../security/request-meta';
 import { buildTrackingContext } from '../meta-capi/tracking-context';
+import {
+  AB_ATTRIBUTION_PORT,
+  fireAbAttribution,
+  type AbAttributionPort,
+} from '../../common/ports/ab-attribution.port';
 import { GuestOrder, GuestOrderGuard } from '../auth/guest-order.guard';
 import type { GuestOrderClaims } from '../auth/guest-order-token.service';
 
@@ -29,6 +36,11 @@ export class OrdersGuestController {
   constructor(
     private readonly guestOrders: GuestOrderService,
     private readonly gate: StorefrontGateService,
+    // A/B experiments (M181): optional and trailing, so positional spec
+    // constructors stay valid. Absent = no order is ever attributed.
+    @Optional()
+    @Inject(AB_ATTRIBUTION_PORT)
+    private readonly abAttribution?: AbAttributionPort,
   ) {}
 
   // Public write: it creates an order (and, for a new email, a customer
@@ -43,11 +55,20 @@ export class OrdersGuestController {
   ) {
     const preLiveViewer = this.gate.preLiveCheck(viewerHeader);
     const trackingContext = buildTrackingContext(dto.tracking, meta);
-    return this.guestOrders.place(dto, {
+    const placed = this.guestOrders.place(dto, {
       ip: meta.ip,
       ...(preLiveViewer ? { preLiveViewer } : {}),
       ...(trackingContext ? { trackingContext } : {}),
     });
+    // A/B experiments (M181): only with an `ab` body field, after the order
+    // exists, never awaited. The answer below is the untouched promise.
+    fireAbAttribution(this.abAttribution, placed, dto.ab, (port, result) =>
+      port.attributeOrder(
+        (result as { order?: { id?: string } })?.order?.id ?? '',
+        dto.ab,
+      ),
+    );
+    return placed;
   }
 
   // The token's own order, for the confirmation page of a guest.

@@ -11,6 +11,8 @@ import {
   Headers,
   BadRequestException,
   ForbiddenException,
+  Inject,
+  Optional,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import { OrdersService } from './orders.service';
@@ -31,6 +33,11 @@ import {
 } from '../storefront/storefront-gate.service';
 import { ReqMeta, type RequestMeta } from '../security/request-meta';
 import { buildTrackingContext } from '../meta-capi/tracking-context';
+import {
+  AB_ATTRIBUTION_PORT,
+  fireAbAttribution,
+  type AbAttributionPort,
+} from '../../common/ports/ab-attribution.port';
 
 /** `?deleted=1|true` of GET /orders (order trash, M69). */
 function parseDeletedFlag(raw: string | undefined): boolean {
@@ -43,6 +50,11 @@ export class OrdersController {
   constructor(
     private ordersService: OrdersService,
     private gate: StorefrontGateService,
+    // A/B experiments (M181): optional and trailing, so positional spec
+    // constructors stay valid. Absent = no order is ever attributed.
+    @Optional()
+    @Inject(AB_ATTRIBUTION_PORT)
+    private abAttribution?: AbAttributionPort,
   ) {}
 
   // Customer — إنشاء طلب من السلة
@@ -62,10 +74,16 @@ export class OrdersController {
     // Optional `tracking` body field (Meta Conversions API): kept with the
     // client IP / user agent; null when the storefront sent none.
     const trackingContext = buildTrackingContext(dto.tracking, meta);
-    return this.ordersService.create(userId, dto, {
+    const created = this.ordersService.create(userId, dto, {
       ...(preLiveViewer ? { preLiveViewer } : {}),
       ...(trackingContext ? { trackingContext } : {}),
     });
+    // A/B experiments (M181): only with an `ab` body field, after the order
+    // exists, never awaited. The answer below is the untouched promise.
+    fireAbAttribution(this.abAttribution, created, dto.ab, (port, order) =>
+      port.attributeOrder((order as { id?: string })?.id ?? '', dto.ab),
+    );
+    return created;
   }
 
   // Customer — طلباتي

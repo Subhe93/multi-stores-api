@@ -20,6 +20,7 @@ import { DesignerCoreModule } from '../designer/designer-core.module';
 import { StorefrontGateModule } from '../storefront/storefront-gate.service';
 import { MetaCapiModule } from '../meta-capi/meta-capi.module';
 import { ReviewsModule } from '../reviews/reviews.module';
+import { AbTestingModule } from '../ab-testing/ab-testing.module';
 
 @Module({
   imports: [
@@ -53,6 +54,9 @@ import { ReviewsModule } from '../reviews/reviews.module';
     // M171: reviews of a trashed / test-flagged order are hidden (imports
     // only globals + JwtModule, no cycle).
     ReviewsModule,
+    // M181: paid-order attribution port of the A/B experiments app (imports
+    // only globals, no cycle).
+    AbTestingModule,
   ],
   // The guest controller first: its fixed `guest` segment must never be
   // read as an order id by a route of OrdersController.

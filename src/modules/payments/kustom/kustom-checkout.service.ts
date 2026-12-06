@@ -3,12 +3,17 @@ import {
   ConflictException,
   GoneException,
   HttpException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import {
+  AB_ATTRIBUTION_PORT,
+  type AbAttributionPort,
+} from '../../../common/ports/ab-attribution.port';
 import {
   labelsForLocale,
   type VariantOptionLabels,
@@ -322,6 +327,11 @@ export class KustomCheckoutService {
     // Credentials email (password + magic link) of guest accounts created
     // here; optional and last so positional test constructors stay valid.
     @Optional() private credentials?: AccountCredentialsService,
+    // A/B experiments (M181): optional and last for the same reason.
+    // Absent = the order of a session is never attributed to a variant.
+    @Optional()
+    @Inject(AB_ATTRIBUTION_PORT)
+    private abAttribution?: AbAttributionPort,
   ) {}
 
   /**
@@ -1918,6 +1928,15 @@ export class KustomCheckoutService {
         return reject('unavailable');
       }
       ordered = true;
+      // A/B experiments (M181): the variant the session was attributed to
+      // now belongs to this order. Only once the order stands (an order
+      // abandoned by step 5 is never linked). Fire-and-forget, reads the
+      // order only.
+      if (this.abAttribution) {
+        void this.abAttribution
+          .linkSessionOrder(session.id, order.id)
+          .catch(() => {});
+      }
 
       return { ok: true, body: { ok: true } };
     } catch (err) {

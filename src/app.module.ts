@@ -60,6 +60,7 @@ import { DesignerModule } from './modules/designer/designer.module';
 import { OpsModule } from './modules/ops/ops.module';
 import { FeedsModule } from './modules/feeds/feeds.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
+import { AbTestingModule } from './modules/ab-testing/ab-testing.module';
 import { ZohoMailModule } from './modules/zoho-mail/zoho-mail.module';
 import { OverviewModule } from './modules/overview/overview.module';
 import { StoreCustomersModule } from './modules/store-customers/store-customers.module';
@@ -152,6 +153,8 @@ import { ConsentLogModule } from './modules/consent-log/consent-log.module';
     ConsentLogModule,
     // M171 reviews app: verified-buyer product reviews (storefront + owner).
     ReviewsModule,
+    // M181: A/B experiments on product pages (store app ab_testing).
+    AbTestingModule,
   ],
   providers: [
     // ThrottlerModule alone throttles nothing — only routes that explicitly

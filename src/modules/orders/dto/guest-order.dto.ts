@@ -10,13 +10,15 @@ import {
   Matches,
   MaxLength,
   ValidateNested,
+  IsObject,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { PaymentMethod } from '@prisma/client';
 import { CompanyDto, IsBuyerType } from '../../b2b/dto/b2b.dto';
 import type { BuyerType } from '../../b2b/b2b.types';
 import { TrackingContextDto } from '../../meta-capi/tracking-context';
 import { QuoteLineDto } from './order.dto';
+import { abCheckoutBodyValue } from '../../ab-testing/dto/ab-checkout';
 
 /** The delivery address a guest typed at checkout. */
 export class GuestOrderAddressDto {
@@ -179,4 +181,14 @@ export class GuestOrderDto {
   @ValidateNested()
   @Type(() => TrackingContextDto)
   tracking?: TrackingContextDto;
+
+  // A/B experiments (M181): { vid, experiments } of the visitor's exposure
+  // store. Optional; the storefront sends it only for a visitor who saw an
+  // experiment. Read leniently AFTER the order exists (cleanAbCheckout): a
+  // malformed value is dropped, and it never changes the order, a total or
+  // the response. A value that is not an object is dropped as well.
+  @Transform(abCheckoutBodyValue)
+  @IsOptional()
+  @IsObject()
+  ab?: Record<string, unknown>;
 }

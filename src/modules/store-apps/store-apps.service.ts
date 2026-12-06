@@ -120,6 +120,15 @@ const STORE_NOT_FOUND = {
   code: 'STORE_NOT_FOUND',
   message: 'Store not found',
 };
+/**
+ * Apps whose settings only a platform admin may write (through the app's
+ * own admin route). The owner's generic write answers 403 and changes
+ * nothing, also not an `enabled` sent in the same body.
+ */
+const ADMIN_ONLY_SETTINGS_APPS: ReadonlySet<StoreAppKey> = new Set([
+  // M181: the owner is read-only on A/B experiments (require_consent).
+  'ab_testing',
+]);
 const STORE_APP_NOT_AVAILABLE = {
   code: 'STORE_APP_NOT_AVAILABLE',
   message: 'This app has not been made available for your store.',
@@ -330,6 +339,12 @@ export class StoreAppsService implements OnModuleInit, OnModuleDestroy {
   ): Promise<MyStoreAppView[]> {
     const key = this.assertKey(appKey);
     const store = await this.storeOfCreator(userId);
+    if (dto.settings !== undefined && ADMIN_ONLY_SETTINGS_APPS.has(key)) {
+      throw new ForbiddenException({
+        code: 'STORE_APP_SETTINGS_ADMIN_ONLY',
+        message: 'The settings of this app are managed by the platform.',
+      });
+    }
     let dirty = false;
     if (dto.settings !== undefined) {
       dirty = (await this.updateSettings(store.id, key, dto.settings)) || dirty;

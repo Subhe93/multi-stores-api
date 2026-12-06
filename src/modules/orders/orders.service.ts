@@ -209,6 +209,10 @@ import {
   type DesignerTriggersPort,
 } from '../../common/ports/designer-triggers.port';
 import {
+  AB_ATTRIBUTION_PORT,
+  type AbAttributionPort,
+} from '../../common/ports/ab-attribution.port';
+import {
   customerVatEvidence,
   decideTaxExemption,
   type ExemptionInputs,
@@ -832,6 +836,11 @@ export class OrdersService implements OnModuleInit {
     // M171 reviews app: optional and trailing for the same reason. Absent =
     // no review is hidden when an order is trashed / flagged test.
     @Optional() private readonly reviews?: ReviewsService,
+    // M181 A/B experiments: optional and trailing for the same reason.
+    // Absent = a paid order is never counted for an experiment variant.
+    @Optional()
+    @Inject(AB_ATTRIBUTION_PORT)
+    private readonly abAttribution?: AbAttributionPort,
   ) {}
 
   /**
@@ -998,6 +1007,22 @@ export class OrdersService implements OnModuleInit {
     if (!this.metaConversions) return;
     try {
       void this.metaConversions.sendPurchase(orderId).catch(() => {});
+    } catch {
+      // Never surfaced.
+    }
+  }
+
+  /**
+   * A/B experiments (M181): the order just became paid, so its variant (if
+   * a checkout attributed one) gets orders + 1 and the order total as
+   * revenue. Fire-and-forget like the Meta report: never awaited, never
+   * fails or slows the payment flow, and it only READS the order. The
+   * service counts each order at most once (replayed webhooks included).
+   */
+  private reportPaidToAbTesting(orderId: string): void {
+    if (!this.abAttribution) return;
+    try {
+      void this.abAttribution.onOrderPaid(orderId).catch(() => {});
     } catch {
       // Never surfaced.
     }
@@ -5228,6 +5253,8 @@ export class OrdersService implements OnModuleInit {
     // The flip happened exactly once (guarded above): report the purchase to
     // Meta from the server (Stripe and Kustom both pay through here).
     this.reportPurchaseToMeta(orderId);
+    // Same single moment for the A/B experiment counters (M181).
+    this.reportPaidToAbTesting(orderId);
     return { order, changed: true, stockShortfall };
   }
 

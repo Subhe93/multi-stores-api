@@ -18,6 +18,7 @@ export const STORE_APP_KEYS = [
   'product_layout',
   'reviews',
   'product_content',
+  'ab_testing',
 ] as const;
 
 export type StoreAppKey = (typeof STORE_APP_KEYS)[number];
@@ -185,6 +186,21 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
     key: 'product_content',
     name_key: 'product_content.name',
     description_key: 'product_content.description',
+    requires_independent: false,
+    depends_on: [],
+    expose_settings_to_storefront: false,
+  },
+  // M181: A/B experiments on product pages (variant B = the same page plus
+  // experiment CSS / JS written by a platform admin). Any store type. Off
+  // and unavailable by default: the admin makes it available per store, then
+  // the owner enables it. The only setting (require_consent) is written by
+  // the admin and travels inside the experiment payload, never in the
+  // storefront apps payload. Withdrawing availability stops every
+  // experiment of the store on the storefront at once.
+  ab_testing: {
+    key: 'ab_testing',
+    name_key: 'ab_testing.name',
+    description_key: 'ab_testing.description',
     requires_independent: false,
     depends_on: [],
     expose_settings_to_storefront: false,

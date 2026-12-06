@@ -24,6 +24,12 @@ in `prisma/raw-sql.spec.ts` in sync when a migration adds one.
 | `ProductVideo_product_id_featured_key` | partial unique index (`WHERE position = 0`) | `ProductVideo` | `20261126120000_video_autoplay_featured` | at most one featured video per product; `syncVideos` write order and the P2002 -> `VIDEO_FEATURED_MULTIPLE` mapping depend on it. A generated `DROP INDEX` for it is expected diff output, never something to put in a migration |
 | `ProductReview_rating_chk` | CHECK constraint (`rating BETWEEN 1 AND 5`) | `ProductReview` | `20261207120000_m171_product_reviews` | a review rating is always 1..5 |
 | `ProductReview_target_chk` | CHECK constraint | `ProductReview` | `20261207120000_m171_product_reviews` | `(product_id IS NOT NULL) <> (custom_product_id IS NOT NULL)`: a review targets exactly one of own product / custom product |
+| `AbExperimentProduct_target_chk` | CHECK constraint | `AbExperimentProduct` | `20261211120000_m181_ab_testing` | `(product_id IS NOT NULL) <> (custom_product_id IS NOT NULL)`: an experiment row targets exactly one of own product / custom product |
+| `AbExperimentProduct_active_product_key` | partial unique index (`WHERE active`) | `AbExperimentProduct` | `20261211120000_m181_ab_testing` | one RUNNING / PAUSED experiment per product; the P2002 -> `AB_PRODUCT_BUSY` mapping depends on it. A generated `DROP INDEX` for it is expected diff output |
+| `AbExperimentProduct_active_custom_product_key` | partial unique index (`WHERE active`) | `AbExperimentProduct` | `20261211120000_m181_ab_testing` | the same slot rule for custom products |
+| `AbExperiment_split_chk` | CHECK constraint (`split_b BETWEEN 1 AND 99`) | `AbExperiment` | `20261211120000_m181_ab_testing` | both variants always get traffic |
+| `AbExperimentDaily_variant_chk` | CHECK constraint (`variant IN ('A','B')`) | `AbExperimentDaily` | `20261211120000_m181_ab_testing` | only the two variants are counted |
+| `AbOrderAttribution_variant_chk` | CHECK constraint (`variant IN ('A','B')`) | `AbOrderAttribution` | `20261211120000_m181_ab_testing` | only the two variants are attributed |
 
 The invoice objects are also kept verbatim in `prisma/sql/invoice-guards.sql`
 (idempotent) so an e2e database built with `prisma db push` can re-apply them.

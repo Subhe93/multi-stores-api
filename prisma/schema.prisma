@@ -561,6 +561,7 @@ model Product {
   reviews                  ProductReview[]
   review_holds             ProductReviewHold[]
   content_page             Page?
+  ab_experiment_products   AbExperimentProduct[]
 
   @@unique([creator_id, external_ref])
   @@index([primary_creator_category_id])
@@ -1442,6 +1443,7 @@ model Store {
   consent_logs              ConsentLog[]
   reviews                   ProductReview[]
   review_holds              ProductReviewHold[]
+  ab_experiments            AbExperiment[]
 
   @@index([slug])
   @@index([status])
@@ -2221,6 +2223,7 @@ model CustomProduct {
   reviews                  ProductReview[]
   review_holds             ProductReviewHold[]
   content_page             Page?
+  ab_experiment_products   AbExperimentProduct[]
 
   @@index([primary_creator_category_id])
 }
@@ -3641,4 +3644,134 @@ model ConsentLog {
   @@index([store_id, created_at])
   @@index([store_id, consent_id])
   @@index([created_at])
+}
+
+// ── A/B experiments (M181) ──────────────────────────────────────────────────
+// Experiments on storefront product pages (store app `ab_testing`). Variant B
+// is the same page plus css / js written by a platform admin. Additive: no
+// existing table has a column for it. Raw-SQL parts: prisma/RAW-SQL.md.
+
+enum AbExperimentStatus {
+  DRAFT
+  RUNNING
+  PAUSED
+  ENDED
+}
+
+model AbExperiment {
+  id              String             @id @default(uuid())
+  store_id        String
+  name            String             @db.VarChar(120)
+  notes           String?            @db.VarChar(1000)
+  status          AbExperimentStatus @default(DRAFT)
+  // Share of visitors that get B, in percent (1..99).
+  split_b         Int                @default(50) @db.SmallInt
+  goal            String             @default("add_to_cart") @db.VarChar(24)
+  css             String             @default("")
+  js              String             @default("")
+  // Section selectors found in css / js at save time (max 30); the
+  // storefront checks them for the target_missing signal.
+  targets         String[]           @default([])
+  // Private: preview link + key of the visitor hash. Never in a public answer.
+  preview_token   String             @unique @db.VarChar(64)
+  visitor_salt    String             @db.VarChar(64)
+  started_at      DateTime?
+  paused_at       DateTime?
+  ended_at        DateTime?
+  // Set when css / js / split / products change after the first start.
+  code_changed_at DateTime?
+  // User ids, not relations on purpose (an experiment outlives a staff user).
+  created_by      String?
+  updated_by      String?
+  ended_by        String?
+  ended_by_role   String?            @db.VarChar(16)
+  created_at      DateTime           @default(now())
+  updated_at      DateTime           @updatedAt
+
+  store        Store                 @relation(fields: [store_id], references: [id], onDelete: Cascade)
+  products     AbExperimentProduct[]
+  daily        AbExperimentDaily[]
+  visitors     AbVisitorEvent[]
+  attributions AbOrderAttribution[]
+
+  @@index([store_id, status])
+}
+
+model AbExperimentProduct {
+  id                String  @id @default(uuid())
+  experiment_id     String
+  store_id          String
+  product_id        String?
+  custom_product_id String?
+  // True while the experiment is RUNNING or PAUSED: the row then holds the
+  // product's single slot (partial unique indexes, raw SQL).
+  active            Boolean @default(false)
+
+  experiment     AbExperiment   @relation(fields: [experiment_id], references: [id], onDelete: Cascade)
+  product        Product?       @relation(fields: [product_id], references: [id], onDelete: Cascade)
+  custom_product CustomProduct? @relation(fields: [custom_product_id], references: [id], onDelete: Cascade)
+
+  @@unique([experiment_id, product_id])
+  @@unique([experiment_id, custom_product_id])
+  @@index([product_id])
+  @@index([custom_product_id])
+}
+
+// Aggregated counters per experiment, variant and UTC day. No personal data.
+model AbExperimentDaily {
+  experiment_id    String
+  variant          String   @db.Char(1) // 'A' | 'B'
+  day              DateTime @db.Date // UTC day
+  visitors         Int      @default(0)
+  add_to_cart      Int      @default(0)
+  checkout_started Int      @default(0)
+  orders           Int      @default(0)
+  revenue          Decimal  @default(0) @db.Decimal(14, 2) // store currency
+  target_missing   Int      @default(0)
+  js_errors        Int      @default(0)
+  // Requests dropped by the daily new-visitor cap (results warning "capped").
+  capped           Int      @default(0)
+
+  experiment AbExperiment @relation(fields: [experiment_id], references: [id], onDelete: Cascade)
+
+  @@id([experiment_id, variant, day])
+}
+
+// Dedup only ("each visitor counted once per experiment per event").
+// visitor_hash = first 32 hex of HMAC-SHA256(visitor_salt, visitor id): no
+// raw id, no IP, no user agent. Purged 30 days after the experiment ended.
+model AbVisitorEvent {
+  experiment_id String
+  visitor_hash  String   @db.Char(32)
+  event         String   @db.VarChar(20)
+  created_at    DateTime @default(now())
+
+  experiment AbExperiment @relation(fields: [experiment_id], references: [id], onDelete: Cascade)
+
+  @@id([experiment_id, visitor_hash, event])
+  @@index([created_at])
+}
+
+// Which variant a checkout belongs to. order_id / kustom_session_id are
+// plain ids without a foreign key on purpose (no lock on the money tables,
+// nothing of this leaks through an order read). counted_at is the
+// exactly-once key of the paid-order counter.
+model AbOrderAttribution {
+  id                String    @id @default(uuid())
+  experiment_id     String
+  store_id          String
+  variant           String    @db.Char(1)
+  kustom_session_id String?
+  order_id          String?
+  counted_at        DateTime?
+  revenue           Decimal?  @db.Decimal(14, 2)
+  created_at        DateTime  @default(now())
+
+  experiment AbExperiment @relation(fields: [experiment_id], references: [id], onDelete: Cascade)
+
+  @@unique([experiment_id, order_id])
+  @@unique([experiment_id, kustom_session_id])
+  @@index([order_id])
+  @@index([kustom_session_id])
+  @@index([counted_at, created_at])
 }

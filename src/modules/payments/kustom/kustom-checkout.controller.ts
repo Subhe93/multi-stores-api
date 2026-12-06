@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  Inject,
+  Optional,
   Param,
   Post,
   Put,
@@ -23,6 +25,11 @@ import {
 } from './dto/kustom-checkout.dto';
 import { requestMetaFrom } from '../../security/request-meta';
 import { buildTrackingContext } from '../../meta-capi/tracking-context';
+import {
+  AB_ATTRIBUTION_PORT,
+  fireAbAttribution,
+  type AbAttributionPort,
+} from '../../../common/ports/ab-attribution.port';
 
 /**
  * Session-first Kustom checkout (API-CONTRACT-B.md). Two secrets per session:
@@ -33,7 +40,14 @@ import { buildTrackingContext } from '../../meta-capi/tracking-context';
  */
 @Controller('payments/kustom/checkout')
 export class KustomCheckoutController {
-  constructor(private readonly checkout: KustomCheckoutService) {}
+  constructor(
+    private readonly checkout: KustomCheckoutService,
+    // A/B experiments (M181): optional and trailing, so positional spec
+    // constructors stay valid. Absent = no session is ever attributed.
+    @Optional()
+    @Inject(AB_ATTRIBUTION_PORT)
+    private readonly abAttribution?: AbAttributionPort,
+  ) {}
 
   // ── Storefront ──────────────────────────────────────────────────────────
 
@@ -54,11 +68,20 @@ export class KustomCheckoutController {
       dto.tracking,
       requestMetaFrom(req),
     );
-    return this.checkout.createSession(
+    const created = this.checkout.createSession(
       req.user?.id ?? null,
       dto,
       trackingContext,
     );
+    // A/B experiments (M181): only with an `ab` body field, after the
+    // session exists, never awaited. The answer is the untouched promise.
+    fireAbAttribution(this.abAttribution, created, dto.ab, (port, session) =>
+      port.attributeSession(
+        (session as { session_id?: string })?.session_id ?? '',
+        dto.ab,
+      ),
+    );
+    return created;
   }
 
   @Put('session/:id')

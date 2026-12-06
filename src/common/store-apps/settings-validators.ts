@@ -6,6 +6,7 @@ import { validateProductionSettings } from '../../modules/production/production-
 import { validateDesignerSettings } from '../../modules/designer/designer-settings';
 import { validateFeedsSettings } from '../../modules/feeds/feeds-settings';
 import { validateReviewsSettings } from '../../modules/reviews/reviews-settings';
+import { validateAbTestingSettings } from '../../modules/ab-testing/ab-testing-settings';
 
 // Per-app settings validators run by StoreAppsService.updateSettings before
 // the settings object is stored. Pure functions only (no injection), so the
@@ -21,6 +22,7 @@ const SETTINGS_VALIDATORS: Partial<
   designer: validateDesignerSettings,
   feeds: validateFeedsSettings,
   reviews: validateReviewsSettings,
+  ab_testing: validateAbTestingSettings,
 };
 
 /** Problems with `settings` for `key`; empty = accepted. */

@@ -16,6 +16,7 @@ import { DesignerRenderModule } from '../designer/designer-render.module';
 import { DesignerCoreModule } from '../designer/designer-core.module';
 import { MagicLinkModule } from '../auth/magic-link.module';
 import { GuestOrderTokenModule } from '../auth/guest-order-token.module';
+import { AbTestingModule } from '../ab-testing/ab-testing.module';
 import { TransferReversalService } from './transfer-reversal.service';
 import { StorefrontGateModule } from '../storefront/storefront-gate.service';
 
@@ -53,6 +54,9 @@ import { StorefrontGateModule } from '../storefront/storefront-gate.service';
     StorefrontGateModule,
     // Guest checkout: the order-bound token of the two guest payment routes.
     GuestOrderTokenModule,
+    // M181: checkout attribution port of the A/B experiments app (imports
+    // only globals, no cycle).
+    AbTestingModule,
   ],
   controllers: [PaymentsController, KustomController, KustomCheckoutController],
   providers: [
