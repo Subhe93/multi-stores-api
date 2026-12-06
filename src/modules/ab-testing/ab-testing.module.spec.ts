@@ -13,6 +13,7 @@ import {
 } from '../../common/store-apps/store-apps.registry';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RetentionService } from '../retention/retention.service';
+import { ReauthService } from '../security/reauth.service';
 import { SecurityAuditService } from '../security/security-audit.service';
 import { StoreAppsService } from '../store-apps/store-apps.service';
 import { AbAttributionService } from './ab-attribution.service';
@@ -40,6 +41,7 @@ const registerTask = jest.fn();
     { provide: StoreAppsService, useValue: {} },
     { provide: RevalidationService, useValue: {} },
     { provide: SecurityAuditService, useValue: {} },
+    { provide: ReauthService, useValue: {} },
     { provide: RetentionService, useValue: { registerTask } },
   ],
   exports: [
@@ -47,6 +49,7 @@ const registerTask = jest.fn();
     StoreAppsService,
     RevalidationService,
     SecurityAuditService,
+    ReauthService,
     RetentionService,
   ],
 })

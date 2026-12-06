@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'crypto';
 import { Injectable } from '@nestjs/common';
-import { AbExperimentStatus, Prisma } from '@prisma/client';
+import { AbExperimentStatus, Prisma, StoreType } from '@prisma/client';
 import {
   AB_CODE_MAX_BYTES,
   AB_MAX_PRODUCTS,
@@ -30,6 +30,8 @@ import {
   type AbExperimentDetail,
   type AbExperimentSummary,
   type AbExperimentsPage,
+  type AbOwnerAccess,
+  type AbOwnerScope,
   type AbProductRef,
   type AbProductTarget,
   type AbStorefrontPayload,
@@ -205,8 +207,11 @@ function targetKey(t: AbProductTarget): string {
 }
 
 /**
- * A/B experiments (M181): authoring by a platform admin, the read-only owner
- * view with its Stop action, and the public payload of a product page.
+ * A/B experiments (M181): authoring, the owner views and the public payload
+ * of a product page. A platform admin authors on any store; since M181b the
+ * owner of an INDEPENDENT store authors on their own store through the same
+ * methods, narrowed by an `AbOwnerScope` (AbOwnerService builds it). The
+ * owner of a MARKETPLACE store keeps the read-only view with its Stop action.
  *
  * Status machine: DRAFT -> RUNNING <-> PAUSED -> ENDED (RUNNING -> ENDED too).
  * Every status change is a guarded `updateMany` on the status it starts from,
@@ -259,14 +264,17 @@ export class AbExperimentsService {
     actor: AbActor,
     dto: CreateAbExperimentDto,
     meta?: RequestMeta,
+    scope?: AbOwnerScope,
   ): Promise<AbExperimentDetail> {
-    const store = await this.storeById(dto.store_id);
+    // An owner's store comes from the session, never from the body.
+    const store = await this.storeById(scope?.storeId ?? dto.store_id);
     await this.assertAvailable(store.id);
     const name = this.cleanName(dto.name);
     const notes = this.cleanNotes(dto.notes);
     const split = this.cleanSplit(dto.split_b ?? 50);
     const code = this.checkCode(dto.css ?? '', dto.js ?? '');
     const products = await this.resolveProducts(store, dto.products ?? []);
+    if (code.js) await scope?.confirm?.('js');
 
     const created = await this.prisma.abExperiment.create({
       data: {
@@ -306,8 +314,9 @@ export class AbExperimentsService {
     id: string,
     dto: UpdateAbExperimentDto,
     meta?: RequestMeta,
+    scope?: AbOwnerScope,
   ): Promise<AbExperimentDetail> {
-    const exp = await this.loadDetail(id);
+    const exp = await this.loadDetail(id, scope);
     const status = exp.status;
     const codeEditable =
       status === AbExperimentStatus.DRAFT ||
@@ -405,6 +414,8 @@ export class AbExperimentsService {
       const busy = await this.findBusy(exp.id, productsDiff.add);
       if (busy) throw abErrors.productBusy(busy);
     }
+    // Every check passed: only now is an owner asked to confirm new JS.
+    if (codeChange?.js) await scope?.confirm?.('js');
     try {
       await this.prisma.$transaction(async (tx) => {
         const flip = await tx.abExperiment.updateMany({
@@ -473,8 +484,9 @@ export class AbExperimentsService {
     actor: AbActor,
     id: string,
     meta?: RequestMeta,
+    scope?: AbOwnerScope,
   ): Promise<AbExperimentDetail> {
-    const exp = await this.loadDetail(id);
+    const exp = await this.loadDetail(id, scope);
     if (exp.status !== AbExperimentStatus.DRAFT) {
       throw abErrors.invalidTransition(exp.status, 'start');
     }
@@ -484,6 +496,7 @@ export class AbExperimentsService {
     const targets = this.targetsOf(exp);
     const busy = await this.findBusy(exp.id, targets);
     if (busy) throw abErrors.productBusy(busy);
+    await scope?.confirm?.('start');
 
     const now = this.now();
     try {
@@ -536,8 +549,9 @@ export class AbExperimentsService {
     actor: AbActor,
     id: string,
     meta?: RequestMeta,
+    scope?: AbOwnerScope,
   ): Promise<AbExperimentDetail> {
-    const exp = await this.loadDetail(id);
+    const exp = await this.loadDetail(id, scope);
     const flip = await this.prisma.abExperiment.updateMany({
       where: { id: exp.id, status: AbExperimentStatus.RUNNING },
       data: {
@@ -554,8 +568,9 @@ export class AbExperimentsService {
     actor: AbActor,
     id: string,
     meta?: RequestMeta,
+    scope?: AbOwnerScope,
   ): Promise<AbExperimentDetail> {
-    const exp = await this.loadDetail(id);
+    const exp = await this.loadDetail(id, scope);
     if (exp.status !== AbExperimentStatus.PAUSED) {
       throw abErrors.invalidTransition(exp.status, 'resume');
     }
@@ -638,8 +653,9 @@ export class AbExperimentsService {
     id: string,
     name: string | undefined,
     meta?: RequestMeta,
+    scope?: AbOwnerScope,
   ): Promise<AbExperimentDetail> {
-    const exp = await this.loadDetail(id);
+    const exp = await this.loadDetail(id, scope);
     await this.assertAvailable(exp.store_id);
     const copyName =
       name !== undefined
@@ -696,8 +712,13 @@ export class AbExperimentsService {
   }
 
   /** Only a DRAFT can be deleted (an experiment that ran keeps its numbers). */
-  async remove(actor: AbActor, id: string, meta?: RequestMeta): Promise<void> {
-    const exp = await this.loadDetail(id);
+  async remove(
+    actor: AbActor,
+    id: string,
+    meta?: RequestMeta,
+    scope?: AbOwnerScope,
+  ): Promise<void> {
+    const exp = await this.loadDetail(id, scope);
     const gone = await this.prisma.abExperiment.deleteMany({
       where: { id: exp.id, status: AbExperimentStatus.DRAFT },
     });
@@ -712,8 +733,9 @@ export class AbExperimentsService {
     id: string,
     actor?: AbActor,
     meta?: RequestMeta,
+    scope?: AbOwnerScope,
   ): Promise<{ preview_token: string }> {
-    const exp = await this.loadDetail(id);
+    const exp = await this.loadDetail(id, scope);
     const token = newToken();
     const flip = await this.prisma.abExperiment.updateMany({
       where: { id: exp.id, status: { not: AbExperimentStatus.ENDED } },
@@ -880,6 +902,20 @@ export class AbExperimentsService {
     return this.settingsView(store);
   }
 
+  /** The settings view of the owner's own store, with what they may do. */
+  async ownerSettings(userId: string) {
+    const access = await this.ownerAccess(userId);
+    const view = await this.settingsView(await this.storeById(access.storeId));
+    return {
+      ...view,
+      store_type: access.storeType,
+      can_manage: access.canManage,
+      manage_blocked_reason: access.canManage
+        ? null
+        : ('NOT_INDEPENDENT' as const),
+    };
+  }
+
   private async settingsView(store: StoreRow) {
     const row = await this.appRow(store.id);
     return {
@@ -892,62 +928,98 @@ export class AbExperimentsService {
     };
   }
 
-  // -- Store owner (read-only + stop) ----------------------------------------
+  // -- Store owner ------------------------------------------------------------
 
-  /** The owner's store, 403 unless the app is available for it. */
-  private async ownerStoreId(userId: string): Promise<string> {
+  /**
+   * The owner's store and what they may do there. 403 unless the app is
+   * available for the store. `canManage` is the M181b rule: only the owner
+   * of an INDEPENDENT store authors experiments (the same store_type test
+   * as the independent-only apps and the M182 free-shipping code); the owner
+   * of a MARKETPLACE store reads what ran and may stop it.
+   */
+  async ownerAccess(userId: string): Promise<AbOwnerAccess> {
     const store = await this.storeApps.storeOfCreator(userId);
-    await this.assertAvailable(store.id);
-    return store.id;
+    const app = await this.appRow(store.id);
+    if (!app.available) throw abErrors.appNotAvailable();
+    return {
+      storeId: store.id,
+      storeType: store.store_type,
+      canManage: store.store_type === StoreType.INDEPENDENT,
+      app: { available: app.available, enabled: app.enabled },
+    };
   }
 
   async ownerList(
     userId: string,
     query: OwnerAbExperimentsQueryDto,
   ): Promise<AbExperimentsPage> {
-    const storeId = await this.ownerStoreId(userId);
+    const access = await this.ownerAccess(userId);
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    // Without authoring rights the owner sees what runs or ran, never a
+    // draft (not even when asking for that status).
+    if (!access.canManage && query.status === AbExperimentStatus.DRAFT) {
+      return { items: [], total: 0, page, limit };
+    }
+    const search = query.search?.trim();
     return this.list(
       {
-        store_id: storeId,
-        // The owner sees what runs or ran, never a draft.
-        status: query.status ?? { not: AbExperimentStatus.DRAFT },
+        store_id: access.storeId,
+        ...(query.status
+          ? { status: query.status }
+          : access.canManage
+            ? {}
+            : { status: { not: AbExperimentStatus.DRAFT } }),
+        ...(search
+          ? { name: { contains: search, mode: 'insensitive' as const } }
+          : {}),
       },
-      query.page ?? 1,
-      query.limit ?? 20,
+      page,
+      limit,
     );
   }
 
-  /** An experiment of the owner's store that is not a draft, or 404. */
-  private async ownerLoad(userId: string, id: string): Promise<DetailRow> {
-    const storeId = await this.ownerStoreId(userId);
+  /**
+   * An experiment of the owner's store, or 404. A draft exists only for an
+   * owner who authors (INDEPENDENT store).
+   */
+  private async ownerLoad(
+    userId: string,
+    id: string,
+  ): Promise<{ exp: DetailRow; canManage: boolean }> {
+    const access = await this.ownerAccess(userId);
     const exp = await this.prisma.abExperiment.findFirst({
       where: {
         id,
-        store_id: storeId,
-        status: { not: AbExperimentStatus.DRAFT },
+        store_id: access.storeId,
+        ...(access.canManage
+          ? {}
+          : { status: { not: AbExperimentStatus.DRAFT } }),
       },
       select: detailSelect,
     });
     if (!exp) throw abErrors.experimentNotFound();
-    return exp;
+    return { exp, canManage: access.canManage };
   }
 
+  /** The preview token is in the answer only for an owner who authors. */
   async ownerGet(userId: string, id: string): Promise<AbExperimentDetail> {
-    return this.toDetail(await this.ownerLoad(userId, id), false);
+    const { exp, canManage } = await this.ownerLoad(userId, id);
+    return this.toDetail(exp, canManage);
   }
 
   /** The id of an owner-visible experiment (for the results read), or 404. */
   async ownerExperimentId(userId: string, id: string): Promise<string> {
-    return (await this.ownerLoad(userId, id)).id;
+    return (await this.ownerLoad(userId, id)).exp.id;
   }
 
-  /** The owner's only write: stop (end) an experiment of their store. */
+  /** Stop (end) an experiment of the own store: every owner may do this. */
   async ownerEnd(
     actor: AbActor,
     id: string,
     meta?: RequestMeta,
   ): Promise<AbExperimentDetail> {
-    const exp = await this.ownerLoad(actor.id, id);
+    const { exp } = await this.ownerLoad(actor.id, id);
     await this.endLoaded(actor, exp, meta);
     return this.ownerGet(actor.id, exp.id);
   }
@@ -1173,11 +1245,20 @@ export class AbExperimentsService {
     return out;
   }
 
-  private async loadDetail(id: string): Promise<DetailRow> {
-    const exp = await this.prisma.abExperiment.findUnique({
-      where: { id },
-      select: detailSelect,
-    });
+  /** With a scope, an experiment of another store does not exist (404). */
+  private async loadDetail(
+    id: string,
+    scope?: AbOwnerScope,
+  ): Promise<DetailRow> {
+    const exp = scope
+      ? await this.prisma.abExperiment.findFirst({
+          where: { id, store_id: scope.storeId },
+          select: detailSelect,
+        })
+      : await this.prisma.abExperiment.findUnique({
+          where: { id },
+          select: detailSelect,
+        });
     if (!exp) throw abErrors.experimentNotFound();
     return exp;
   }
@@ -1208,7 +1289,7 @@ export class AbExperimentsService {
 
   private async toDetail(
     row: DetailRow,
-    admin: boolean,
+    withPreviewToken: boolean,
   ): Promise<AbExperimentDetail> {
     const [visitors, app] = await Promise.all([
       this.visitorsOf([row.id]),
@@ -1240,7 +1321,7 @@ export class AbExperimentsService {
           : null,
       app: { available: app.available, enabled: app.enabled },
       settings: normalizeAbTestingSettings(app.settings),
-      ...(admin ? { preview_token: row.preview_token } : {}),
+      ...(withPreviewToken ? { preview_token: row.preview_token } : {}),
     };
   }
 

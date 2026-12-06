@@ -334,7 +334,7 @@ describe('A/B experiment route tables', () => {
     );
   });
 
-  it('owner: JWT + CREATOR, three reads and Stop; nothing that authors', () => {
+  it('owner: JWT + CREATOR; authoring routes since M181b, no settings write', () => {
     expect(guardsOf(AbOwnerController)).toEqual([AuthGuard('jwt'), RolesGuard]);
     expect(Reflect.getMetadata(ROLES_KEY, AbOwnerController)).toEqual([
       UserRole.CREATOR,
@@ -342,11 +342,26 @@ describe('A/B experiment route tables', () => {
     const routes = [...routesOf(AbOwnerController).keys()].sort();
     expect(routes).toEqual(
       [
+        'GET /stores/my/ab-testing/settings',
+        'GET /stores/my/ab-testing/products',
+        'GET /stores/my/ab-testing/sections',
         'GET /stores/my/ab-testing/experiments',
+        'POST /stores/my/ab-testing/experiments',
         'GET /stores/my/ab-testing/experiments/:id',
+        'PATCH /stores/my/ab-testing/experiments/:id',
+        'DELETE /stores/my/ab-testing/experiments/:id',
         'GET /stores/my/ab-testing/experiments/:id/results',
+        'POST /stores/my/ab-testing/experiments/:id/start',
+        'POST /stores/my/ab-testing/experiments/:id/pause',
+        'POST /stores/my/ab-testing/experiments/:id/resume',
         'POST /stores/my/ab-testing/experiments/:id/end',
+        'POST /stores/my/ab-testing/experiments/:id/duplicate',
+        'POST /stores/my/ab-testing/experiments/:id/preview-token',
       ].sort(),
+    );
+    // The consent setting stays the admin's: the owner only reads it.
+    expect(routes.some((r) => /^(PUT|PATCH|POST) .*settings/.test(r))).toBe(
+      false,
     );
     // No owner route takes a store id: the store is the session's.
     expect(routes.some((r) => r.includes(':storeId'))).toBe(false);

@@ -128,11 +128,93 @@ export class AdminAbExperimentsQueryDto extends PaginationDto {
   search?: string;
 }
 
-/** GET /stores/my/ab-testing/experiments (a draft is never listed). */
+/**
+ * GET /stores/my/ab-testing/experiments. A draft is listed only for an
+ * owner who authors (INDEPENDENT store, M181b).
+ */
 export class OwnerAbExperimentsQueryDto extends PaginationDto {
   @IsOptional()
-  @IsIn(['RUNNING', 'PAUSED', 'ENDED'])
-  status?: 'RUNNING' | 'PAUSED' | 'ENDED';
+  @IsIn(AB_STATUSES)
+  status?: (typeof AB_STATUSES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  search?: string;
+}
+
+// -- Owner authoring (M181b) --------------------------------------------------
+// Same fields as the admin bodies, without `store_id` (the store comes from
+// the session), plus the step-up fields every sensitive owner endpoint takes
+// (see ReauthDto): needed when the call saves new JS or starts an experiment.
+
+/** POST /stores/my/ab-testing/experiments */
+export class OwnerCreateAbExperimentDto {
+  @IsString()
+  @MaxLength(500)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  notes?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  split_b?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(CODE_HARD_MAX)
+  css?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(CODE_HARD_MAX)
+  js?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => AbProductRefDto)
+  products?: AbProductRefDto[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  current_password?: string;
+
+  // 6-digit app code or a recovery code (accounts with 2FA on).
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  totp_code?: string;
+}
+
+/** PATCH /stores/my/ab-testing/experiments/:id */
+export class OwnerUpdateAbExperimentDto extends UpdateAbExperimentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  current_password?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  totp_code?: string;
+}
+
+/** POST /stores/my/ab-testing/experiments/:id/start */
+export class OwnerStartAbExperimentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  current_password?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  totp_code?: string;
 }
 
 /** GET /admin/ab-testing/stores/:storeId/products */

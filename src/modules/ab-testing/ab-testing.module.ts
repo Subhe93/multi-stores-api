@@ -6,6 +6,7 @@ import { AbBeaconService } from './ab-beacon.service';
 import { AbExperimentCache } from './ab-experiment-cache';
 import { AbExperimentsService } from './ab-experiments.service';
 import { AbOwnerController } from './ab-owner.controller';
+import { AbOwnerService } from './ab-owner.service';
 import { AbResultsService } from './ab-results.service';
 import { AbStorefrontController } from './ab-storefront.controller';
 
@@ -19,6 +20,7 @@ import { AbStorefrontController } from './ab-storefront.controller';
   providers: [
     AbExperimentCache,
     AbExperimentsService,
+    AbOwnerService,
     AbBeaconService,
     AbAttributionService,
     AbResultsService,

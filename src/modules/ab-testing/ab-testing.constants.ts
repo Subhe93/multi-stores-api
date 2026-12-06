@@ -76,6 +76,12 @@ export const abErrors = {
       code: 'STORE_APP_NOT_AVAILABLE',
       message: 'This app has not been made available for the store.',
     }),
+  ownerIndependentOnly: () =>
+    new ForbiddenException({
+      code: 'AB_OWNER_INDEPENDENT_ONLY',
+      message:
+        'Only the owner of an independent store manages A/B experiments; on a marketplace store the platform runs them.',
+    }),
   invalidTransition: (from: string, action: string) =>
     new ConflictException({
       code: 'AB_INVALID_TRANSITION',

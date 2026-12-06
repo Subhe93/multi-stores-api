@@ -10,6 +10,29 @@ export interface AbActor {
   role: 'ADMIN' | 'CREATOR';
 }
 
+/** The step-up moments of an owner's authoring call (M181b). */
+export type AbConfirmPurpose = 'js' | 'start';
+
+/**
+ * Narrows an authoring call to a store owner (M181b): only experiments of
+ * `storeId` exist for the caller, and `confirm` (the owner's step-up) runs
+ * after every check passed and right before the write that saves new JS or
+ * starts the experiment. An admin call carries no scope.
+ */
+export interface AbOwnerScope {
+  storeId: string;
+  confirm?: (purpose: AbConfirmPurpose) => Promise<void>;
+}
+
+/** The owner's store and what they may do there. */
+export interface AbOwnerAccess {
+  storeId: string;
+  storeType: string;
+  /** True on an INDEPENDENT store: the owner authors experiments. */
+  canManage: boolean;
+  app: { available: boolean; enabled: boolean };
+}
+
 /** A product of an experiment by the id cart lines use. */
 export interface AbProductTarget {
   kind: 'product' | 'custom_product';
@@ -55,7 +78,10 @@ export interface AbExperimentDetail extends AbExperimentSummary {
   ended_by_role: 'ADMIN' | 'CREATOR' | null;
   app: { available: boolean; enabled: boolean };
   settings: { require_consent: boolean };
-  /** Admin answers only; the key is absent in owner answers. */
+  /**
+   * Admin answers, and the answers to an owner who authors (INDEPENDENT
+   * store, M181b). Absent for the owner of a MARKETPLACE store.
+   */
   preview_token?: string;
 }
 

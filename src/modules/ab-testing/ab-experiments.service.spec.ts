@@ -900,9 +900,17 @@ describe('AbExperimentsService: store helpers', () => {
   });
 });
 
-describe('AbExperimentsService: store owner (read-only + stop)', () => {
+// M181b: the owner of an INDEPENDENT store authors (ab-owner.service.spec.ts).
+// The read-only view below is what the owner of a MARKETPLACE store keeps.
+const asMarketplace = (h: ReturnType<typeof buildAb>) => {
+  const store = h.db.store.find((s) => s.id === IDS.storeA);
+  if (store) store.store_type = 'MARKETPLACE';
+};
+
+describe('AbExperimentsService: marketplace store owner (read-only + stop)', () => {
   it('lists what runs or ran in the own store, never a draft, never another store', async () => {
     const h = buildAb();
+    asMarketplace(h);
     setApp(h.db, IDS.storeB, { available: true, enabled: true });
     const running = await h.createRunning({ name: 'Running' });
     await h.createDraft({ name: 'Draft', products: [] });
@@ -918,11 +926,16 @@ describe('AbExperimentsService: store owner (read-only + stop)', () => {
     expect(
       (await h.experiments.ownerList(IDS.ownerA, { status: 'ENDED' })).items,
     ).toEqual([]);
+    // Asking for drafts does not reveal them.
+    expect(
+      await h.experiments.ownerList(IDS.ownerA, { status: 'DRAFT' }),
+    ).toMatchObject({ items: [], total: 0 });
     expect((await h.experiments.ownerList(IDS.ownerB, {})).items).toEqual([]);
   });
 
   it('detail: the code is readable, the preview token is absent', async () => {
     const h = buildAb();
+    asMarketplace(h);
     const running = await h.createRunning();
     const detail = await h.experiments.ownerGet(IDS.ownerA, running.id);
     expect(detail.css).toBe(CSS);
@@ -932,6 +945,7 @@ describe('AbExperimentsService: store owner (read-only + stop)', () => {
 
   it('a draft, an experiment of another store and an unknown id answer 404', async () => {
     const h = buildAb();
+    asMarketplace(h);
     setApp(h.db, IDS.storeB, { available: true });
     const draft = await h.createDraft({ products: [] });
     const running = await h.createRunning();
@@ -981,6 +995,7 @@ describe('AbExperimentsService: store owner (read-only + stop)', () => {
 
   it('Stop: ends a RUNNING or PAUSED experiment with the owner as actor', async () => {
     const h = buildAb();
+    asMarketplace(h);
     const running = await h.createRunning();
     h.audit.record.mockClear();
     h.revalidation.revalidateStoreById.mockClear();

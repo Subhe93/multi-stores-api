@@ -36,9 +36,9 @@ const actorOf = (user: RequestUser): AbActor => ({
 });
 
 /**
- * Authoring of A/B experiments (M181): platform admins only. Every route
- * that writes experiment code is here and nowhere else: there is no owner
- * route that creates, edits, starts, pauses or resumes an experiment.
+ * Authoring of A/B experiments by a platform admin, on any store (M181).
+ * Since M181b the owner of an INDEPENDENT store authors on their own store
+ * too (AbOwnerController); the consent setting is written here only.
  */
 @Controller('admin/ab-testing')
 @UseGuards(AuthGuard('jwt'), RolesGuard)
