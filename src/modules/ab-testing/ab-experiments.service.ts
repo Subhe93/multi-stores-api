@@ -10,6 +10,7 @@ import {
 import { PrismaService } from '../../prisma/prisma.service';
 import { RevalidationService } from '../../common/revalidation/revalidation.service';
 import { StoreAppsService } from '../store-apps/store-apps.service';
+import { loadPublicHost } from '../stores/storefront-hosts';
 import {
   SecurityAuditService,
   type SecurityAction,
@@ -123,6 +124,7 @@ const detailSelect = {
     select: {
       name: true,
       slug: true,
+      custom_domain: true,
       creator_id: true,
       language_config: { select: { primary_locale: true } },
     },
@@ -145,6 +147,7 @@ const storeSelect = {
   id: true,
   name: true,
   slug: true,
+  custom_domain: true,
   creator_id: true,
   store_type: true,
 } satisfies Prisma.StoreSelect;
@@ -923,6 +926,7 @@ export class AbExperimentsService {
       // For the admin form: the label of a store it did not pick itself.
       store_name: store.name,
       store_slug: store.slug,
+      store_public_host: await this.publicHostOf(store),
       app: { available: row.available, enabled: row.enabled },
       settings: normalizeAbTestingSettings(row.settings),
     };
@@ -1291,9 +1295,13 @@ export class AbExperimentsService {
     row: DetailRow,
     withPreviewToken: boolean,
   ): Promise<AbExperimentDetail> {
-    const [visitors, app] = await Promise.all([
+    const [visitors, app, publicHost] = await Promise.all([
       this.visitorsOf([row.id]),
       this.appRow(row.store_id),
+      this.publicHostOf({
+        id: row.store_id,
+        custom_domain: row.store.custom_domain,
+      }),
     ]);
     const locale = row.store.language_config?.primary_locale ?? 'en';
     const check = validateAbCode(row.css, row.js);
@@ -1306,6 +1314,7 @@ export class AbExperimentsService {
     }
     return {
       ...this.toSummary(row, visitors.get(row.id)),
+      store_public_host: publicHost,
       notes: row.notes,
       css: row.css,
       js: row.js,
@@ -1326,6 +1335,17 @@ export class AbExperimentsService {
   }
 
   // -- Helpers ---------------------------------------------------------------
+
+  /** Real public host of the store (same rule as emails / Kustom), else null. */
+  private publicHostOf(store: {
+    id: string;
+    custom_domain: string | null;
+  }): Promise<string | null> {
+    return loadPublicHost(
+      { prisma: this.prisma, storeApps: this.storeApps },
+      store,
+    );
+  }
 
   private async storeById(storeId: string): Promise<StoreRow> {
     const store = await this.prisma.store.findUnique({

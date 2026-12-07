@@ -66,6 +66,8 @@ export interface AbExperimentSummary {
 }
 
 export interface AbExperimentDetail extends AbExperimentSummary {
+  /** Real public host (no scheme) or null = platform subdomain. */
+  store_public_host: string | null;
   notes: string | null;
   css: string;
   js: string;

@@ -77,6 +77,7 @@ export function seedWorld(): FakeDb {
       {
         id: IDS.storeA,
         slug: 'alpha',
+        custom_domain: 'Alpha.Example.com',
         name: 'Alpha Store',
         creator_id: IDS.creatorA,
         store_type: 'INDEPENDENT',

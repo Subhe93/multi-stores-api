@@ -24,6 +24,7 @@ describe('AbExperimentsService: create', () => {
       store_id: IDS.storeA,
       store_name: 'Alpha Store',
       store_slug: 'alpha',
+      store_public_host: 'alpha.example.com',
       name: 'Buy button colour',
       status: 'DRAFT',
       split_b: 50,
@@ -861,6 +862,7 @@ describe('AbExperimentsService: store helpers', () => {
       store_id: IDS.storeB,
       store_name: 'Beta Store',
       store_slug: 'beta',
+      store_public_host: null,
       app: { available: false, enabled: false },
       settings: { require_consent: false },
     });
@@ -874,6 +876,7 @@ describe('AbExperimentsService: store helpers', () => {
       store_id: IDS.storeA,
       store_name: 'Alpha Store',
       store_slug: 'alpha',
+      store_public_host: 'alpha.example.com',
       app: { available: true, enabled: true },
       settings: { require_consent: true },
     });

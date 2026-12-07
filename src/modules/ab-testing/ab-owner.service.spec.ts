@@ -304,6 +304,7 @@ describe('AbOwnerService: the owner of an INDEPENDENT store manages A/B testing 
       store_id: IDS.storeA,
       store_name: 'Alpha Store',
       store_slug: 'alpha',
+      store_public_host: 'alpha.example.com',
       store_type: 'INDEPENDENT',
       can_manage: true,
       manage_blocked_reason: null,
