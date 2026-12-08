@@ -1,11 +1,18 @@
 import {
   ForbiddenException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
+import {
+  LISTING_INDEX_PORT,
+  SUPPLIER_SYNC_APP_KEY,
+  type ListingIndexAnswer,
+  type ListingIndexPort,
+} from '../../common/ports/listing-index.port';
 import { rewritePageMenuItems } from '../menus/page-menu-links';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -730,7 +737,30 @@ interface ListContext {
    * Off = the documented payload, byte for byte.
    */
   card: boolean;
+  /**
+   * `card=2` of a store with the supplier_sync app: trimmed cards (no
+   * variant list, `card_summary` instead). Absent or false for every other
+   * store, whatever `card` value it sends.
+   */
+  lean?: boolean;
 }
+
+/**
+ * What a trimmed card (`card=2`) reads of a product: the list include
+ * without `variants` and `category`, with only the translation columns the
+ * card and its option labels need.
+ */
+const LIST_OWN_INCLUDE_LEAN = {
+  translations: {
+    select: {
+      locale: true,
+      title: true,
+      slug: true,
+      variant_option_labels: true,
+    },
+  },
+  images: LIST_OWN_INCLUDE_CARD.images,
+} satisfies Prisma.ProductInclude;
 
 /** A linked collection row as the product queries include it (M6). */
 export type PublicCollectionRow = Prisma.CreatorCategoryGetPayload<{
@@ -787,6 +817,8 @@ export function publicBadgePromotionWhere(
 @Injectable()
 export class StorefrontService {
   private readonly logger = new Logger(StorefrontService.name);
+  /** Stores this process answered through the listing index (see getProducts). */
+  private readonly indexedStores = new Set<string>();
 
   constructor(
     private prisma: PrismaService,
@@ -806,6 +838,11 @@ export class StorefrontService {
     // M161 B6: product shipping rates for JSON-LD; optional and trailing.
     // Absent = the shipping-rates route returns no rates.
     @Optional() private readonly shipping?: ShippingService,
+    // supplier_sync app: listing index (optional and trailing). Absent, or a
+    // store without the app = the product list below, unchanged.
+    @Optional()
+    @Inject(LISTING_INDEX_PORT)
+    private readonly listingIndex?: ListingIndexPort,
   ) {}
 
   /**
@@ -1608,6 +1645,28 @@ export class StorefrontService {
 
     const market = await this.resolveMarket(store.id, marketKey, preview);
 
+    // supplier_sync app (listing index). No query and no await: a field
+    // test, a comparison on the loaded row and one lookup in the app rows
+    // that resolveMarket has just read into the StoreApps cache. False for
+    // every store without the app, and every branch below starts with it.
+    const indexed =
+      this.listingIndex !== undefined &&
+      store.store_type === StoreType.INDEPENDENT &&
+      this.storeApps.peekEnabled(store.id, SUPPLIER_SYNC_APP_KEY);
+    // Visibility of a gate that flips off (app switched off, or its cached
+    // rows dropped between the read and the peek): such a store is back on
+    // the unbounded in-memory list. In-process set, empty unless a store
+    // was served through the index; no query, no await.
+    if (indexed) this.indexedStores.add(store.id);
+    else if (
+      this.indexedStores.size > 0 &&
+      this.indexedStores.delete(store.id)
+    ) {
+      this.logger.warn(
+        `Product list of store ${store.id}: the supplier_sync gate is off for this request (app off or app rows not cached); the list is answered by the in-memory path`,
+      );
+    }
+
     // Resolve the requested collection (by id or slug) up front so the same
     // filter applies to both the own-products and custom-products queries.
     const requested = Boolean(
@@ -1710,10 +1769,14 @@ export class StorefrontService {
       creatorCategory,
       locale: filters.locale,
       card: filters.card === '1',
+      ...(indexed && filters.card === '2' ? { lean: true } : {}),
     };
     // Shopper filters / facet counts: a separate path, taken only when one
     // of its parameters is present.
     const facetQuery = normalizeFacetQuery(filters);
+    // Store with the supplier_sync app: filters, counts and order from the
+    // listing index, and a capped unpaged list.
+    if (indexed) return this.listIndexedStore(query, ctx, facetQuery, filters);
     if (facetQuery.engaged) {
       return this.listProductsFaceted(query, ctx, facetQuery);
     }
@@ -2376,8 +2439,171 @@ export class StorefrontService {
     }));
   }
 
+  /**
+   * Product list of a store with the supplier_sync app (the only caller is
+   * the `indexed` branch of getProducts).
+   *
+   * - The unpaged list (no `page`, no `limit`) answers its first N items
+   *   (the store's cap), still a plain array in the same order.
+   * - With filters or `facets=1` the listing index answers total, page ids
+   *   and facet counts in SQL; the page is then hydrated live like every
+   *   other list. When the index cannot answer (not built / not READY) the
+   *   in-memory path runs, as for a store without the app.
+   */
+  private async listIndexedStore(
+    query: ReturnType<typeof normalizeListQuery>,
+    ctx: ListContext,
+    fq: FacetQuery,
+    filters: { category_id?: unknown; search?: unknown },
+  ) {
+    const port = this.listingIndex!;
+    const q: WindowQuery =
+      query.mode === 'all'
+        ? {
+            mode: 'limit',
+            offset: 0,
+            limit: await port.unpagedCap(ctx.store.id),
+          }
+        : query;
+    if (!fq.engaged) return this.listProductsWindow(q, ctx);
+    const answer = await port.list({
+      storeId: ctx.store.id,
+      creatorId: ctx.store.creator.id,
+      market: ctx.market,
+      baseCollection: ctx.creatorCategory,
+      categoryId: filters.category_id,
+      search: filters.search,
+      locale: ctx.locale,
+      query: q,
+      facetQuery: fq,
+    });
+    if (!answer) return this.listProductsFaceted(q, ctx, fq);
+    return this.finishIndexedList(q, ctx, answer);
+  }
+
+  /** The tail of listProductsFaceted on the index's answer. */
+  private async finishIndexedList(
+    q: WindowQuery,
+    ctx: ListContext,
+    answer: ListingIndexAnswer,
+  ) {
+    const window: ListKey[] = answer.ids.map((id) => ({
+      kind: 'p',
+      id,
+      // Only kind and id are read when a window is hydrated.
+      created_at: new Date(0),
+      price: 0,
+    }));
+    // A product unpublished or deleted since the index was built is
+    // dropped here, never replaced (same rule as the windowed modes).
+    const items = window.length
+      ? await this.hydrateListWindow(window, ctx)
+      : [];
+    if (q.mode !== 'paged') return items;
+    return {
+      ...toProductsPage(q, items, answer.total),
+      ...(answer.facets ? { facets: answer.facets } : {}),
+    };
+  }
+
+  /**
+   * Trimmed cards of a window (`card=2`, supplier_sync stores only): live
+   * product rows without their variants, shaped by the shared pipeline
+   * (promotions, market price, b2b tax rate, no cost / feed fields), then
+   * reduced to the card contract plus `card_summary`, which the listing
+   * port aggregates in the database.
+   */
+  private async hydrateLeanWindow(window: ListKey[], ctx: ListContext) {
+    const ids = window.filter((k) => k.kind === 'p').map((k) => k.id);
+    if (!ids.length) return [];
+    const rows = await this.prisma.product.findMany({
+      where: { AND: [ctx.ownWhere, { id: { in: ids } }] },
+      include: LIST_OWN_INCLUDE_LEAN,
+    });
+    const storedBase = new Map(rows.map((r) => [r.id, Number(r.base_price)]));
+    // Option labels of the request locale, read before the shared pipeline
+    // trims the rows.
+    const labelsOf = new Map(
+      rows.map((r) => [r.id, labelsForLocale(r.translations, ctx.locale)]),
+    );
+    const shaped = await this.shapeListedProducts(
+      ctx.store,
+      ctx.market,
+      // The pipeline reads `variants` and `category` of a row; a trimmed
+      // card has neither.
+      rows.map((r) => ({
+        ...r,
+        variants: [],
+        category: null,
+      })) as unknown as ListedOwnRow[],
+      [],
+      true,
+      ctx.locale,
+    );
+    const summaries = await this.listingIndex!.cardSummaries({
+      storeId: ctx.store.id,
+      market: ctx.market,
+      products: shaped.map((p) => ({
+        id: p.id,
+        base_price: p.base_price,
+        stored_base_price: storedBase.get(p.id) ?? p.base_price,
+        track_inventory: p.track_inventory,
+        stock_quantity: p.stock_quantity,
+        variant_option_config:
+          'variant_option_config' in p ? p.variant_option_config : null,
+        labels: labelsOf.get(p.id) ?? null,
+      })),
+    });
+    const byId = new Map(shaped.map((p) => [p.id, p]));
+    return ids.flatMap((id) => {
+      const p = byId.get(id);
+      const summary = summaries.get(id);
+      if (!p || !summary) return [];
+      const row = p as typeof p & {
+        created_at?: Date;
+        requires_shipping?: boolean;
+        compare_at_price?: number;
+        tax_rate_bp?: number;
+      };
+      return [
+        {
+          id: row.id,
+          base_price: row.base_price,
+          ...(row.compare_at_price !== undefined
+            ? { compare_at_price: row.compare_at_price }
+            : {}),
+          created_at: row.created_at,
+          requires_shipping: row.requires_shipping,
+          translations: (
+            row.translations as {
+              locale: string;
+              title: string;
+              slug: string;
+            }[]
+          ).map((t) => ({ locale: t.locale, title: t.title, slug: t.slug })),
+          images: (
+            row.images as { url: string; alt_text: string | null }[]
+          ).map((i) => ({ url: i.url, alt_text: i.alt_text })),
+          promotions: row.promotions,
+          ...(row.tax_rate_bp !== undefined
+            ? { tax_rate_bp: row.tax_rate_bp }
+            : {}),
+          card_summary: summary,
+        },
+      ];
+    });
+  }
+
   /** Full rows of a window, shaped, in window order. */
   private async hydrateListWindow(window: ListKey[], ctx: ListContext) {
+    // Trimmed cards (supplier_sync stores, `card=2`): a different read. The
+    // callers only pass the items on, so their static type stays the full
+    // row; the payload is the trimmed card contract.
+    if (ctx.lean) {
+      return (await this.hydrateLeanWindow(window, ctx)) as unknown as Awaited<
+        ReturnType<typeof this.shapeListedProducts>
+      >;
+    }
     const ownIds = window.filter((k) => k.kind === 'p').map((k) => k.id);
     const customIds = window.filter((k) => k.kind === 'cp').map((k) => k.id);
     const [ownRows, customRows] = await Promise.all([

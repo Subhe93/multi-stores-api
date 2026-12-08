@@ -128,6 +128,8 @@ const STORE_NOT_FOUND = {
 const ADMIN_ONLY_SETTINGS_APPS: ReadonlySet<StoreAppKey> = new Set([
   // M181: the owner is read-only on A/B experiments (require_consent).
   'ab_testing',
+  // The cap of the unpaged product list is a platform decision.
+  'supplier_sync',
 ]);
 const STORE_APP_NOT_AVAILABLE = {
   code: 'STORE_APP_NOT_AVAILABLE',
@@ -182,6 +184,17 @@ export class StoreAppsService implements OnModuleInit, OnModuleDestroy {
   async isEnabled(storeId: string, key: StoreAppKey): Promise<boolean> {
     const rows = await this.rowsOf(storeId);
     const row = rows?.get(key);
+    return row ? isStoreAppRowActive(row) : false;
+  }
+
+  /**
+   * Whether `key` is in effect according to the rows ALREADY cached for the
+   * store. No query, no await; false when nothing is cached. Only meaningful
+   * right after an awaited read of the same store in the same request: it
+   * then answers what that read saw.
+   */
+  peekEnabled(storeId: string, key: StoreAppKey): boolean {
+    const row = this.cache.get(storeId)?.rows.get(key);
     return row ? isStoreAppRowActive(row) : false;
   }
 

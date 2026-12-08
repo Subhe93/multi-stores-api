@@ -61,6 +61,7 @@ import { OpsModule } from './modules/ops/ops.module';
 import { FeedsModule } from './modules/feeds/feeds.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { AbTestingModule } from './modules/ab-testing/ab-testing.module';
+import { SupplierListingModule } from './modules/supplier-sync/listing-index/supplier-listing.module';
 import { ZohoMailModule } from './modules/zoho-mail/zoho-mail.module';
 import { OverviewModule } from './modules/overview/overview.module';
 import { StoreCustomersModule } from './modules/store-customers/store-customers.module';
@@ -155,6 +156,9 @@ import { ConsentLogModule } from './modules/consent-log/consent-log.module';
     ReviewsModule,
     // M181: A/B experiments on product pages (store app ab_testing).
     AbTestingModule,
+    // supplier_sync app: listing index of a synced catalog. Global: it binds
+    // LISTING_INDEX_PORT, which StorefrontService injects optionally.
+    SupplierListingModule,
   ],
   providers: [
     // ThrottlerModule alone throttles nothing — only routes that explicitly

@@ -1,0 +1,65 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`buildListingStatement with facets: every count, and each leaves its own filter out 1`] = `
+"WITH base AS MATERIALIZED (
+  SELECT i.product_id, i.product_created_at AS created_at, i.category_id, i.in_stock,
+         i.link_ids, i.color_keys, i.size_keys, i.pair_keys,
+         i.color_keys_in, i.size_keys_in, i.pair_keys_in,
+         pr.price,
+         true AS p_coll,
+         true AS p_type,
+         true AS p_price,
+         true AS o_full,
+         i.in_stock AS o_stock
+  FROM "SupplierListingItem" i
+  JOIN "SupplierListingPrice" pr
+    ON pr.product_id = i.product_id AND pr.market_key = $1 AND NOT pr.hidden
+  WHERE i.store_id = $2
+),
+matched AS (
+  SELECT product_id, price, created_at FROM base
+  WHERE p_coll AND p_type AND p_price AND o_full
+)
+SELECT jsonb_build_object(
+  'state', (SELECT jsonb_build_object('status', s.status, 'markets', s.markets, 'locales', s.locales) FROM "SupplierListingState" s WHERE s.store_id = $3),
+  'total', (SELECT count(*) FROM matched),
+  'ids', (SELECT to_jsonb(ARRAY(SELECT m.product_id FROM matched m  ORDER BY m.created_at DESC, m.product_id COLLATE "C" ASC LIMIT $4 OFFSET $5))),
+  'links', (SELECT jsonb_object_agg(s.k, jsonb_build_array(s.nb, s.n)) FROM (SELECT k, count(*) AS nb, count(*) FILTER (WHERE p_type AND p_price AND o_full) AS n FROM base, unnest(link_ids) k GROUP BY k) s),
+  'tags', '[]'::jsonb,
+  'types', (SELECT jsonb_object_agg(s.category_id, jsonb_build_array(s.nb, s.n)) FROM (SELECT category_id, count(*) AS nb, count(*) FILTER (WHERE p_coll AND p_price AND o_full) AS n FROM base WHERE category_id IS NOT NULL GROUP BY category_id) s),
+  'color_all', (SELECT to_jsonb(ARRAY(SELECT DISTINCT k FROM base, unnest(color_keys) k ORDER BY k))),
+  'colors', (SELECT jsonb_object_agg(s.k, s.n) FROM (SELECT k, count(*) AS n FROM base, unnest(color_keys) k WHERE p_coll AND p_type AND p_price GROUP BY k) s),
+  'size_all', (SELECT to_jsonb(ARRAY(SELECT DISTINCT k FROM base, unnest(size_keys) k ORDER BY k))),
+  'sizes', (SELECT jsonb_object_agg(s.k, s.n) FROM (SELECT k, count(*) AS n FROM base, unnest(size_keys) k WHERE p_coll AND p_type AND p_price GROUP BY k) s),
+  'price', (SELECT jsonb_build_array(min(price), max(price)) FROM base WHERE p_coll AND p_type AND o_full),
+  'in_stock', (SELECT count(*) FROM base WHERE p_coll AND p_type AND p_price AND o_stock),
+  'labels', (SELECT jsonb_agg(jsonb_build_array(f.dim, f.key, f.locale, f.label, f.swatch, f.swatch2)) FROM "SupplierListingFacetValue" f WHERE f.store_id = $6 AND f.locale = ANY($7::text[]))
+) AS answer"
+`;
+
+exports[`buildListingStatement without filters: state, total and page ids only; every flag is true 1`] = `
+"WITH base AS MATERIALIZED (
+  SELECT i.product_id, i.product_created_at AS created_at, i.category_id, i.in_stock,
+         i.link_ids, i.color_keys, i.size_keys, i.pair_keys,
+         i.color_keys_in, i.size_keys_in, i.pair_keys_in,
+         pr.price,
+         true AS p_coll,
+         true AS p_type,
+         true AS p_price,
+         true AS o_full,
+         i.in_stock AS o_stock
+  FROM "SupplierListingItem" i
+  JOIN "SupplierListingPrice" pr
+    ON pr.product_id = i.product_id AND pr.market_key = $1 AND NOT pr.hidden
+  WHERE i.store_id = $2
+),
+matched AS (
+  SELECT product_id, price, created_at FROM base
+  WHERE p_coll AND p_type AND p_price AND o_full
+)
+SELECT jsonb_build_object(
+  'state', (SELECT jsonb_build_object('status', s.status, 'markets', s.markets, 'locales', s.locales) FROM "SupplierListingState" s WHERE s.store_id = $3),
+  'total', (SELECT count(*) FROM matched),
+  'ids', (SELECT to_jsonb(ARRAY(SELECT m.product_id FROM matched m  ORDER BY m.created_at DESC, m.product_id COLLATE "C" ASC LIMIT $4 OFFSET $5)))
+) AS answer"
+`;

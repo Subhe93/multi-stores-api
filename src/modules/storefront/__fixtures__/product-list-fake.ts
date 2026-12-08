@@ -8,6 +8,7 @@ import type { MarketContext } from '../../markets/market-context';
 import { TaxService } from '../../taxes/tax.service';
 import type { PersonalizationService } from '../../personalization/personalization.service';
 import type { StorefrontGateService } from '../storefront-gate.service';
+import type { ListingIndexPort } from '../../../common/ports/listing-index.port';
 
 /**
  * A small in-memory Prisma for the storefront product list. It honours what
@@ -416,7 +417,30 @@ export interface ListFixture {
     value: number;
     product_ids?: string[];
   }[];
+  /**
+   * Bound to LISTING_INDEX_PORT (supplier_sync listing index). Undefined =
+   * no port, the service as every spec built it before the port existed.
+   */
+  listingPort?: unknown;
+  /** The store's cached supplier_sync row says "in effect". */
+  supplierSync?: boolean;
 }
+
+/**
+ * A listing port whose every method throws: bound to prove that a store
+ * without the supplier_sync app never reaches it.
+ */
+export const THROWING_LISTING_PORT = {
+  list: () => {
+    throw new Error('listing port reached: list');
+  },
+  cardSummaries: () => {
+    throw new Error('listing port reached: cardSummaries');
+  },
+  unpagedCap: () => {
+    throw new Error('listing port reached: unpagedCap');
+  },
+};
 
 export function buildList(fx: ListFixture) {
   const store = {
@@ -526,6 +550,11 @@ export function buildList(fx: ListFixture) {
     isEnabled: jest.fn((_s: string, key: string) =>
       Promise.resolve(key === 'b2b' ? fx.b2b === true : false),
     ),
+    // Synchronous look at the cached rows (the supplier_sync gate).
+    peekEnabled: jest.fn(
+      (_s: string, key: string) =>
+        key === 'supplier_sync' && fx.supplierSync === true,
+    ),
   };
   const taxService = {
     contextFor: jest.fn(() =>
@@ -599,6 +628,14 @@ export function buildList(fx: ListFixture) {
     personalization,
     undefined,
     gate as unknown as StorefrontGateService,
+    undefined,
+    // LISTING_PORT_THROWING=1 binds the throwing port in EVERY spec that
+    // builds its list here: the whole product-list suite then proves that a
+    // store without the app never calls the port.
+    (fx.listingPort ??
+      (process.env.LISTING_PORT_THROWING === '1'
+        ? THROWING_LISTING_PORT
+        : undefined)) as ListingIndexPort | undefined,
   );
   return { service, prisma, storeApps, taxService };
 }

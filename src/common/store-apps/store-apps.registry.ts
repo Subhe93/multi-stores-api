@@ -19,6 +19,7 @@ export const STORE_APP_KEYS = [
   'reviews',
   'product_content',
   'ab_testing',
+  'supplier_sync',
 ] as const;
 
 export type StoreAppKey = (typeof STORE_APP_KEYS)[number];
@@ -202,6 +203,21 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
     name_key: 'ab_testing.name',
     description_key: 'ab_testing.description',
     requires_independent: false,
+    depends_on: [],
+    expose_settings_to_storefront: false,
+  },
+  // Namez Business (plans/namez-business): supplier catalog sync. In this
+  // version only the listing index of a synced catalog: filter, facet counts
+  // and sorting of the storefront product list answered from index tables,
+  // the trimmed product card and a cap on the unpaged list. Independent-only.
+  // Off and unavailable by default: the admin makes it available per store.
+  // The only setting (listing_unpaged_cap) is written by the admin and never
+  // reaches the storefront payload.
+  supplier_sync: {
+    key: 'supplier_sync',
+    name_key: 'supplier_sync.name',
+    description_key: 'supplier_sync.description',
+    requires_independent: true,
     depends_on: [],
     expose_settings_to_storefront: false,
   },

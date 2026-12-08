@@ -3775,3 +3775,120 @@ model AbOrderAttribution {
   @@index([kustom_session_id])
   @@index([counted_at, created_at])
 }
+
+// -- supplier_sync app: listing index ----------------------------------------
+// (plans/namez-business/LISTING-FIX-DESIGN.md) Filter, facet counts and
+// sorting of the storefront product list of a store with the supplier_sync
+// app are answered from these tables in SQL. They are written only by
+// ListingIndexRebuildService (sync time or an explicit rebuild) and read only
+// by ListingIndexService. No relation to Product / Store / Market on purpose:
+// no lock on those tables at migration time and no referential check on any
+// store's product deletes. Stale rows are dropped when the page is hydrated
+// and swept by the next full rebuild.
+
+// One row per PUBLISHED product of the store.
+model SupplierListingItem {
+  product_id         String   @id
+  store_id           String
+  // Copy of Product.created_at (sort key and tie-break).
+  product_created_at DateTime
+  // Platform category: the `type` facet and the `category_id` parameter.
+  category_id        String?
+  // facetKey(category.slug): the `type` filter value.
+  category_key       String?
+  has_variants       Boolean  @default(false)
+  // FacetRow.in_stock, as product-list-facets.ts computes it.
+  in_stock           Boolean  @default(true)
+  // Every ProductCreatorCategory link of the product (public and internal).
+  link_ids           String[]
+  // Distinct facet keys of the colour / size option over active variants,
+  // and the distinct "colour U+001F size" pairs of those variants.
+  color_keys         String[]
+  size_keys          String[]
+  pair_keys          String[]
+  // The same three over active variants that can be bought.
+  color_keys_in      String[]
+  size_keys_in       String[]
+  pair_keys_in       String[]
+  // Run that last wrote the row (sweep of a full rebuild).
+  build_id           String
+  // Product.updated_at at build time.
+  source_updated_at  DateTime
+  indexed_at         DateTime @default(now())
+
+  prices SupplierListingPrice[]
+  titles SupplierListingTitle[]
+
+  @@index([store_id])
+}
+
+// Listed price of a product per market. market_key is 'base' (request
+// without a market context) or Market.id.
+model SupplierListingPrice {
+  product_id String
+  market_key String
+  store_id   String
+  price      Decimal  @db.Decimal(14, 3)
+  // Switched off in the market, or not priceable there (fixed rule without
+  // a rate and without an override).
+  hidden     Boolean  @default(false)
+  indexed_at DateTime @default(now())
+
+  item SupplierListingItem @relation(fields: [product_id], references: [product_id], onDelete: Cascade)
+
+  @@id([product_id, market_key])
+  @@index([store_id, market_key])
+}
+
+// Title of a product per locale: search and `sort=name`.
+model SupplierListingTitle {
+  product_id String
+  locale     String @db.VarChar(10)
+  store_id   String
+  // The product's own title in the locale; null without a translation there.
+  title      String?
+  // titleFor(translations, locale): the locale's title, else the one of the
+  // smallest locale code.
+  sort_title String @default("")
+  // Position among the store's listed products under compareName(locale);
+  // null until the ranks are refreshed.
+  name_rank  Int?
+
+  item SupplierListingItem @relation(fields: [product_id], references: [product_id], onDelete: Cascade)
+
+  @@id([product_id, locale])
+  @@index([store_id, locale])
+}
+
+// Label and swatch of a colour / size value of the store. locale '' = the
+// value as typed; a locale = its translated option label (M159).
+model SupplierListingFacetValue {
+  store_id String
+  // 'color' | 'size'
+  dim      String  @db.VarChar(8)
+  key      String
+  locale   String  @default("") @db.VarChar(10)
+  label    String
+  swatch   String?
+  swatch2  String?
+
+  @@id([store_id, dim, key, locale])
+}
+
+// Build state of a store's index. The index answers only when READY.
+model SupplierListingState {
+  store_id      String    @id
+  // 'BUILDING' | 'READY'
+  status        String    @db.VarChar(16)
+  build_id      String?
+  product_count Int       @default(0)
+  built_at      DateTime?
+  // Name ranks are older than the newest title write.
+  ranks_dirty   Boolean   @default(false)
+  // Locales that have name ranks.
+  locales       String[]
+  // Per market_key: { fp: "<currency>|<rate>|<rounding>", built_at }.
+  markets       Json      @default("{}")
+  last_error    String?
+  updated_at    DateTime  @updatedAt
+}
