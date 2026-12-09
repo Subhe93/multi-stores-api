@@ -101,6 +101,7 @@ describe('global Prisma omit', () => {
       order: { tracking_context: true },
       productTranslation: { email_note: true },
       productImage: { alt_translations: true },
+      supplierConnection: { credentials_enc: true },
     });
   });
 });

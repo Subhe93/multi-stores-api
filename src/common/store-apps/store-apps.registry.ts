@@ -213,6 +213,9 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
   // Off and unavailable by default: the admin makes it available per store.
   // The only setting (listing_unpaged_cap) is written by the admin and never
   // reaches the storefront payload.
+  // Phase 1 (plans/namez-business/PHASE1-DESIGN.md): the app also holds the
+  // supplier connection (encrypted write-only login) and the dry run, in its
+  // own tables and routes (modules/supplier-sync); nothing of it is a setting.
   supplier_sync: {
     key: 'supplier_sync',
     name_key: 'supplier_sync.name',

@@ -236,7 +236,9 @@ describeDb('product list of a store without supplier_sync (isolation)', () => {
         requests += 1;
         recorded[key] = { cold, warm };
         for (const shot of [cold, warm]) {
-          const touched = shot.sql.filter((q) => q.includes('SupplierListing'));
+          // Every table of the supplier_sync app: the listing index and the
+          // phase-1 ledger (SupplierConnection, SupplierModel, ...).
+          const touched = shot.sql.filter((q) => q.includes('"Supplier'));
           if (touched.length) problems.push(`${key}: reads the index tables`);
         }
         if (RECORD) continue;

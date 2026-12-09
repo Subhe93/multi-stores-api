@@ -1,0 +1,1124 @@
+{
+ "products": [
+  {
+   "PRODUCT": "SYN000101S",
+   "STOCK": 0
+  },
+  {
+   "PRODUCT": "SYN000101M",
+   "STOCK": 7
+  },
+  {
+   "PRODUCT": "SYN000101L",
+   "STOCK": 14
+  },
+  {
+   "PRODUCT": "SYN000102S",
+   "STOCK": 21
+  },
+  {
+   "PRODUCT": "SYN000102M",
+   "STOCK": 28
+  },
+  {
+   "PRODUCT": "SYN000102L",
+   "STOCK": 35
+  },
+  {
+   "PRODUCT": "SYN000201S",
+   "STOCK": 42
+  },
+  {
+   "PRODUCT": "SYN000201M",
+   "STOCK": 49
+  },
+  {
+   "PRODUCT": "SYN000201L",
+   "STOCK": 56
+  },
+  {
+   "PRODUCT": "SYN000202S",
+   "STOCK": 63
+  },
+  {
+   "PRODUCT": "SYN000202M",
+   "STOCK": 70
+  },
+  {
+   "PRODUCT": "SYN000202L",
+   "STOCK": 77
+  },
+  {
+   "PRODUCT": "SYN000301S",
+   "STOCK": 84
+  },
+  {
+   "PRODUCT": "SYN000301M",
+   "STOCK": 91
+  },
+  {
+   "PRODUCT": "SYN000301L",
+   "STOCK": 98
+  },
+  {
+   "PRODUCT": "SYN000302S",
+   "STOCK": 105
+  },
+  {
+   "PRODUCT": "SYN000302M",
+   "STOCK": 112
+  },
+  {
+   "PRODUCT": "SYN000302L",
+   "STOCK": 119
+  },
+  {
+   "PRODUCT": "SYN000401S",
+   "STOCK": 126
+  },
+  {
+   "PRODUCT": "SYN000401M",
+   "STOCK": 133
+  },
+  {
+   "PRODUCT": "SYN000401L",
+   "STOCK": 140
+  },
+  {
+   "PRODUCT": "SYN000402S",
+   "STOCK": 147
+  },
+  {
+   "PRODUCT": "SYN000402M",
+   "STOCK": 154
+  },
+  {
+   "PRODUCT": "SYN000402L",
+   "STOCK": 161
+  },
+  {
+   "PRODUCT": "SYN000501S",
+   "STOCK": 168
+  },
+  {
+   "PRODUCT": "SYN000501M",
+   "STOCK": 175
+  },
+  {
+   "PRODUCT": "SYN000501L",
+   "STOCK": 182
+  },
+  {
+   "PRODUCT": "SYN000502S",
+   "STOCK": 189
+  },
+  {
+   "PRODUCT": "SYN000502M",
+   "STOCK": 196
+  },
+  {
+   "PRODUCT": "SYN000502L",
+   "STOCK": 203
+  },
+  {
+   "PRODUCT": "SYN000601S",
+   "STOCK": 210
+  },
+  {
+   "PRODUCT": "SYN000601M",
+   "STOCK": 217
+  },
+  {
+   "PRODUCT": "SYN000601L",
+   "STOCK": 224
+  },
+  {
+   "PRODUCT": "SYN000602S",
+   "STOCK": 231
+  },
+  {
+   "PRODUCT": "SYN000602M",
+   "STOCK": 238
+  },
+  {
+   "PRODUCT": "SYN000602L",
+   "STOCK": 245
+  },
+  {
+   "PRODUCT": "SYN000701S",
+   "STOCK": 2
+  },
+  {
+   "PRODUCT": "SYN000701M",
+   "STOCK": 9
+  },
+  {
+   "PRODUCT": "SYN000701L",
+   "STOCK": 16
+  },
+  {
+   "PRODUCT": "SYN000702S",
+   "STOCK": 23
+  },
+  {
+   "PRODUCT": "SYN000702M",
+   "STOCK": 30
+  },
+  {
+   "PRODUCT": "SYN000702L",
+   "STOCK": 37
+  },
+  {
+   "PRODUCT": "SYN000801S",
+   "STOCK": 44
+  },
+  {
+   "PRODUCT": "SYN000801M",
+   "STOCK": 51
+  },
+  {
+   "PRODUCT": "SYN000801L",
+   "STOCK": 58
+  },
+  {
+   "PRODUCT": "SYN000802S",
+   "STOCK": 65
+  },
+  {
+   "PRODUCT": "SYN000802M",
+   "STOCK": 72
+  },
+  {
+   "PRODUCT": "SYN000802L",
+   "STOCK": 79
+  },
+  {
+   "PRODUCT": "SYN000901S",
+   "STOCK": 86
+  },
+  {
+   "PRODUCT": "SYN000901M",
+   "STOCK": 93
+  },
+  {
+   "PRODUCT": "SYN000901L",
+   "STOCK": 100
+  },
+  {
+   "PRODUCT": "SYN000902S",
+   "STOCK": 107
+  },
+  {
+   "PRODUCT": "SYN000902M",
+   "STOCK": 114
+  },
+  {
+   "PRODUCT": "SYN000902L",
+   "STOCK": 121
+  },
+  {
+   "PRODUCT": "SYN001001S",
+   "STOCK": 128
+  },
+  {
+   "PRODUCT": "SYN001001M",
+   "STOCK": 135
+  },
+  {
+   "PRODUCT": "SYN001001L",
+   "STOCK": 142
+  },
+  {
+   "PRODUCT": "SYN001002S",
+   "STOCK": 149
+  },
+  {
+   "PRODUCT": "SYN001002M",
+   "STOCK": 156
+  },
+  {
+   "PRODUCT": "SYN001002L",
+   "STOCK": 163
+  },
+  {
+   "PRODUCT": "SYN001099S",
+   "STOCK": 170
+  },
+  {
+   "PRODUCT": "SYN001099M",
+   "STOCK": 177
+  },
+  {
+   "PRODUCT": "SYN001099L",
+   "STOCK": 184
+  },
+  {
+   "PRODUCT": "SYN001101S",
+   "STOCK": 191
+  },
+  {
+   "PRODUCT": "SYN001101M",
+   "STOCK": 198
+  },
+  {
+   "PRODUCT": "SYN001101L",
+   "STOCK": 205
+  },
+  {
+   "PRODUCT": "SYN001102S",
+   "STOCK": 212
+  },
+  {
+   "PRODUCT": "SYN001102M",
+   "STOCK": 219
+  },
+  {
+   "PRODUCT": "SYN001102L",
+   "STOCK": 226
+  },
+  {
+   "PRODUCT": "SYN001201S",
+   "STOCK": 233
+  },
+  {
+   "PRODUCT": "SYN001201M",
+   "STOCK": 240
+  },
+  {
+   "PRODUCT": "SYN001201L",
+   "STOCK": 247
+  },
+  {
+   "PRODUCT": "SYN001202S",
+   "STOCK": 4
+  },
+  {
+   "PRODUCT": "SYN001202M",
+   "STOCK": 11
+  },
+  {
+   "PRODUCT": "SYN001202L",
+   "STOCK": 18
+  },
+  {
+   "PRODUCT": "SYN001203S",
+   "STOCK": 25
+  },
+  {
+   "PRODUCT": "SYN001203M",
+   "STOCK": 32
+  },
+  {
+   "PRODUCT": "SYN001203L",
+   "STOCK": 39
+  },
+  {
+   "PRODUCT": "SYN001204S",
+   "STOCK": 46
+  },
+  {
+   "PRODUCT": "SYN001204M",
+   "STOCK": 53
+  },
+  {
+   "PRODUCT": "SYN001204L",
+   "STOCK": 60
+  },
+  {
+   "PRODUCT": "SYN001301M",
+   "STOCK": 67
+  },
+  {
+   "PRODUCT": "SYN001401S",
+   "STOCK": 74
+  },
+  {
+   "PRODUCT": "SYN001401M",
+   "STOCK": 81
+  },
+  {
+   "PRODUCT": "SYN001401L",
+   "STOCK": 88
+  },
+  {
+   "PRODUCT": "SYN001402S",
+   "STOCK": 95
+  },
+  {
+   "PRODUCT": "SYN001402M",
+   "STOCK": 102
+  },
+  {
+   "PRODUCT": "SYN001402L",
+   "STOCK": 109
+  },
+  {
+   "PRODUCT": "SYN001501S",
+   "STOCK": 116
+  },
+  {
+   "PRODUCT": "SYN001501M",
+   "STOCK": 123
+  },
+  {
+   "PRODUCT": "SYN001501L",
+   "STOCK": 130
+  },
+  {
+   "PRODUCT": "SYN001502S",
+   "STOCK": 137
+  },
+  {
+   "PRODUCT": "SYN001502M",
+   "STOCK": 144
+  },
+  {
+   "PRODUCT": "SYN001502L",
+   "STOCK": 151
+  },
+  {
+   "PRODUCT": "SYN001601S",
+   "STOCK": 158
+  },
+  {
+   "PRODUCT": "SYN001601M",
+   "STOCK": 165
+  },
+  {
+   "PRODUCT": "SYN001601L",
+   "STOCK": 172
+  },
+  {
+   "PRODUCT": "SYN001602S",
+   "STOCK": 179
+  },
+  {
+   "PRODUCT": "SYN001602M",
+   "STOCK": 186
+  },
+  {
+   "PRODUCT": "SYN001602L",
+   "STOCK": 193
+  },
+  {
+   "PRODUCT": "SYN001701S",
+   "STOCK": 200
+  },
+  {
+   "PRODUCT": "SYN001701M",
+   "STOCK": 207
+  },
+  {
+   "PRODUCT": "SYN001701L",
+   "STOCK": 214
+  },
+  {
+   "PRODUCT": "SYN001702S",
+   "STOCK": 221
+  },
+  {
+   "PRODUCT": "SYN001702M",
+   "STOCK": 228
+  },
+  {
+   "PRODUCT": "SYN001702L",
+   "STOCK": 235
+  },
+  {
+   "PRODUCT": "SYN001801S",
+   "STOCK": 242
+  },
+  {
+   "PRODUCT": "SYN001801M",
+   "STOCK": 249
+  },
+  {
+   "PRODUCT": "SYN001801L",
+   "STOCK": 6
+  },
+  {
+   "PRODUCT": "SYN001802S",
+   "STOCK": 13
+  },
+  {
+   "PRODUCT": "SYN001802M",
+   "STOCK": 20
+  },
+  {
+   "PRODUCT": "SYN001802L",
+   "STOCK": 27
+  },
+  {
+   "PRODUCT": "SYN001901S",
+   "STOCK": 34
+  },
+  {
+   "PRODUCT": "SYN001901M",
+   "STOCK": 41
+  },
+  {
+   "PRODUCT": "SYN001901L",
+   "STOCK": 48
+  },
+  {
+   "PRODUCT": "SYN001902S",
+   "STOCK": 55
+  },
+  {
+   "PRODUCT": "SYN001902M",
+   "STOCK": 62
+  },
+  {
+   "PRODUCT": "SYN001902L",
+   "STOCK": 69
+  },
+  {
+   "PRODUCT": "SYN002001S",
+   "STOCK": 76
+  },
+  {
+   "PRODUCT": "SYN002001M",
+   "STOCK": 83
+  },
+  {
+   "PRODUCT": "SYN002001L",
+   "STOCK": 90
+  },
+  {
+   "PRODUCT": "SYN002002S",
+   "STOCK": 97
+  },
+  {
+   "PRODUCT": "SYN002002M",
+   "STOCK": 104
+  },
+  {
+   "PRODUCT": "SYN002002L",
+   "STOCK": 111
+  },
+  {
+   "PRODUCT": "SYN002101S",
+   "STOCK": 118
+  },
+  {
+   "PRODUCT": "SYN002101M",
+   "STOCK": 125
+  },
+  {
+   "PRODUCT": "SYN002101L",
+   "STOCK": 132
+  },
+  {
+   "PRODUCT": "SYN002102S",
+   "STOCK": 139
+  },
+  {
+   "PRODUCT": "SYN002102M",
+   "STOCK": 146
+  },
+  {
+   "PRODUCT": "SYN002102L",
+   "STOCK": 153
+  },
+  {
+   "PRODUCT": "SYN002201S",
+   "STOCK": 160
+  },
+  {
+   "PRODUCT": "SYN002201M",
+   "STOCK": 167
+  },
+  {
+   "PRODUCT": "SYN002201L",
+   "STOCK": 174
+  },
+  {
+   "PRODUCT": "SYN002202S",
+   "STOCK": 181
+  },
+  {
+   "PRODUCT": "SYN002202M",
+   "STOCK": 188
+  },
+  {
+   "PRODUCT": "SYN002202L",
+   "STOCK": 195
+  },
+  {
+   "PRODUCT": "SYN002301S",
+   "STOCK": 202
+  },
+  {
+   "PRODUCT": "SYN002301M",
+   "STOCK": 209
+  },
+  {
+   "PRODUCT": "SYN002301L",
+   "STOCK": 216
+  },
+  {
+   "PRODUCT": "SYN002302S",
+   "STOCK": 223
+  },
+  {
+   "PRODUCT": "SYN002302M",
+   "STOCK": 230
+  },
+  {
+   "PRODUCT": "SYN002302L",
+   "STOCK": 237
+  },
+  {
+   "PRODUCT": "SYN002401S",
+   "STOCK": 244
+  },
+  {
+   "PRODUCT": "SYN002401M",
+   "STOCK": 1
+  },
+  {
+   "PRODUCT": "SYN002401L",
+   "STOCK": 8
+  },
+  {
+   "PRODUCT": "SYN002402S",
+   "STOCK": 15
+  },
+  {
+   "PRODUCT": "SYN002402M",
+   "STOCK": 22
+  },
+  {
+   "PRODUCT": "SYN002402L",
+   "STOCK": 29
+  },
+  {
+   "PRODUCT": "SYN002501S",
+   "STOCK": 36
+  },
+  {
+   "PRODUCT": "SYN002501M",
+   "STOCK": 43
+  },
+  {
+   "PRODUCT": "SYN002501L",
+   "STOCK": 50
+  },
+  {
+   "PRODUCT": "SYN002502S",
+   "STOCK": 57
+  },
+  {
+   "PRODUCT": "SYN002502M",
+   "STOCK": 64
+  },
+  {
+   "PRODUCT": "SYN002502L",
+   "STOCK": 71
+  },
+  {
+   "PRODUCT": "SYN002601S",
+   "STOCK": 78
+  },
+  {
+   "PRODUCT": "SYN002601M",
+   "STOCK": 85
+  },
+  {
+   "PRODUCT": "SYN002601L",
+   "STOCK": 92
+  },
+  {
+   "PRODUCT": "SYN002602S",
+   "STOCK": 99
+  },
+  {
+   "PRODUCT": "SYN002602M",
+   "STOCK": 106
+  },
+  {
+   "PRODUCT": "SYN002602L",
+   "STOCK": 113
+  },
+  {
+   "PRODUCT": "SYN002701S",
+   "STOCK": 120
+  },
+  {
+   "PRODUCT": "SYN002701M",
+   "STOCK": 127
+  },
+  {
+   "PRODUCT": "SYN002701L",
+   "STOCK": 134
+  },
+  {
+   "PRODUCT": "SYN002702S",
+   "STOCK": 141
+  },
+  {
+   "PRODUCT": "SYN002702M",
+   "STOCK": 148
+  },
+  {
+   "PRODUCT": "SYN002702L",
+   "STOCK": 155
+  },
+  {
+   "PRODUCT": "SYN002801S",
+   "STOCK": 162
+  },
+  {
+   "PRODUCT": "SYN002801M",
+   "STOCK": 169
+  },
+  {
+   "PRODUCT": "SYN002801L",
+   "STOCK": 176
+  },
+  {
+   "PRODUCT": "SYN002802S",
+   "STOCK": 183
+  },
+  {
+   "PRODUCT": "SYN002802M",
+   "STOCK": 190
+  },
+  {
+   "PRODUCT": "SYN002802L",
+   "STOCK": 197
+  },
+  {
+   "PRODUCT": "SYN002901S",
+   "STOCK": 204
+  },
+  {
+   "PRODUCT": "SYN002901M",
+   "STOCK": 211
+  },
+  {
+   "PRODUCT": "SYN002901L",
+   "STOCK": 218
+  },
+  {
+   "PRODUCT": "SYN002902S",
+   "STOCK": 225
+  },
+  {
+   "PRODUCT": "SYN002902M",
+   "STOCK": 232
+  },
+  {
+   "PRODUCT": "SYN002902L",
+   "STOCK": 239
+  },
+  {
+   "PRODUCT": "SYN003001S",
+   "STOCK": 246
+  },
+  {
+   "PRODUCT": "SYN003001M",
+   "STOCK": 3
+  },
+  {
+   "PRODUCT": "SYN003001L",
+   "STOCK": 10
+  },
+  {
+   "PRODUCT": "SYN003002S",
+   "STOCK": 17
+  },
+  {
+   "PRODUCT": "SYN003002M",
+   "STOCK": 24
+  },
+  {
+   "PRODUCT": "SYN003002L",
+   "STOCK": 31
+  },
+  {
+   "PRODUCT": "SYN003101S",
+   "STOCK": 38
+  },
+  {
+   "PRODUCT": "SYN003101M",
+   "STOCK": 45
+  },
+  {
+   "PRODUCT": "SYN003101L",
+   "STOCK": 52
+  },
+  {
+   "PRODUCT": "SYN003102S",
+   "STOCK": 59
+  },
+  {
+   "PRODUCT": "SYN003102M",
+   "STOCK": 66
+  },
+  {
+   "PRODUCT": "SYN003102L",
+   "STOCK": 73
+  },
+  {
+   "PRODUCT": "SYN003201S",
+   "STOCK": 80
+  },
+  {
+   "PRODUCT": "SYN003201M",
+   "STOCK": 87
+  },
+  {
+   "PRODUCT": "SYN003201L",
+   "STOCK": 94
+  },
+  {
+   "PRODUCT": "SYN003202S",
+   "STOCK": 101
+  },
+  {
+   "PRODUCT": "SYN003202M",
+   "STOCK": 108
+  },
+  {
+   "PRODUCT": "SYN003202L",
+   "STOCK": 115
+  },
+  {
+   "PRODUCT": "SYN003301S",
+   "STOCK": 122
+  },
+  {
+   "PRODUCT": "SYN003301M",
+   "STOCK": 129
+  },
+  {
+   "PRODUCT": "SYN003301L",
+   "STOCK": 136
+  },
+  {
+   "PRODUCT": "SYN003302S",
+   "STOCK": 143
+  },
+  {
+   "PRODUCT": "SYN003302M",
+   "STOCK": 150
+  },
+  {
+   "PRODUCT": "SYN003302L",
+   "STOCK": 157
+  },
+  {
+   "PRODUCT": "SYN003401S",
+   "STOCK": 164
+  },
+  {
+   "PRODUCT": "SYN003401M",
+   "STOCK": 171
+  },
+  {
+   "PRODUCT": "SYN003401L",
+   "STOCK": 178
+  },
+  {
+   "PRODUCT": "SYN003402S",
+   "STOCK": 185
+  },
+  {
+   "PRODUCT": "SYN003402M",
+   "STOCK": 192
+  },
+  {
+   "PRODUCT": "SYN003402L",
+   "STOCK": 199
+  },
+  {
+   "PRODUCT": "SYN003501S",
+   "STOCK": 206
+  },
+  {
+   "PRODUCT": "SYN003501M",
+   "STOCK": 213
+  },
+  {
+   "PRODUCT": "SYN003501L",
+   "STOCK": 220
+  },
+  {
+   "PRODUCT": "SYN003502S",
+   "STOCK": 227
+  },
+  {
+   "PRODUCT": "SYN003502M",
+   "STOCK": 234
+  },
+  {
+   "PRODUCT": "SYN003502L",
+   "STOCK": 241
+  },
+  {
+   "PRODUCT": "SYN003601S",
+   "STOCK": 248
+  },
+  {
+   "PRODUCT": "SYN003601M",
+   "STOCK": 5
+  },
+  {
+   "PRODUCT": "SYN003601L",
+   "STOCK": 12
+  },
+  {
+   "PRODUCT": "SYN003602S",
+   "STOCK": 19
+  },
+  {
+   "PRODUCT": "SYN003602M",
+   "STOCK": 26
+  },
+  {
+   "PRODUCT": "SYN003602L",
+   "STOCK": 33
+  },
+  {
+   "PRODUCT": "SYN003701S",
+   "STOCK": 40
+  },
+  {
+   "PRODUCT": "SYN003701M",
+   "STOCK": 47
+  },
+  {
+   "PRODUCT": "SYN003701L",
+   "STOCK": 54
+  },
+  {
+   "PRODUCT": "SYN003702S",
+   "STOCK": 61
+  },
+  {
+   "PRODUCT": "SYN003702M",
+   "STOCK": 68
+  },
+  {
+   "PRODUCT": "SYN003702L",
+   "STOCK": 75
+  },
+  {
+   "PRODUCT": "SYN003801S",
+   "STOCK": 82
+  },
+  {
+   "PRODUCT": "SYN003801M",
+   "STOCK": 89
+  },
+  {
+   "PRODUCT": "SYN003801L",
+   "STOCK": 96
+  },
+  {
+   "PRODUCT": "SYN003802S",
+   "STOCK": 103
+  },
+  {
+   "PRODUCT": "SYN003802M",
+   "STOCK": 110
+  },
+  {
+   "PRODUCT": "SYN003802L",
+   "STOCK": 117
+  },
+  {
+   "PRODUCT": "SYN003901S",
+   "STOCK": 124
+  },
+  {
+   "PRODUCT": "SYN003901M",
+   "STOCK": 131
+  },
+  {
+   "PRODUCT": "SYN003901L",
+   "STOCK": 138
+  },
+  {
+   "PRODUCT": "SYN003902S",
+   "STOCK": 145
+  },
+  {
+   "PRODUCT": "SYN003902M",
+   "STOCK": 152
+  },
+  {
+   "PRODUCT": "SYN003902L",
+   "STOCK": 159
+  },
+  {
+   "PRODUCT": "SYN004001S",
+   "STOCK": 166
+  },
+  {
+   "PRODUCT": "SYN004001M",
+   "STOCK": 173
+  },
+  {
+   "PRODUCT": "SYN004001L",
+   "STOCK": 180
+  },
+  {
+   "PRODUCT": "SYN004002S",
+   "STOCK": 187
+  },
+  {
+   "PRODUCT": "SYN004002M",
+   "STOCK": 194
+  },
+  {
+   "PRODUCT": "SYN004002L",
+   "STOCK": 201
+  },
+  {
+   "PRODUCT": "SYN004101S",
+   "STOCK": 208
+  },
+  {
+   "PRODUCT": "SYN004101M",
+   "STOCK": 215
+  },
+  {
+   "PRODUCT": "SYN004101L",
+   "STOCK": 222
+  },
+  {
+   "PRODUCT": "SYN004102S",
+   "STOCK": 229
+  },
+  {
+   "PRODUCT": "SYN004102M",
+   "STOCK": 236
+  },
+  {
+   "PRODUCT": "SYN004102L",
+   "STOCK": 243
+  },
+  {
+   "PRODUCT": "SYN004201S",
+   "STOCK": 0
+  },
+  {
+   "PRODUCT": "SYN004201M",
+   "STOCK": 7
+  },
+  {
+   "PRODUCT": "SYN004201L",
+   "STOCK": 14
+  },
+  {
+   "PRODUCT": "SYN004202S",
+   "STOCK": 21
+  },
+  {
+   "PRODUCT": "SYN004202M",
+   "STOCK": 28
+  },
+  {
+   "PRODUCT": "SYN004202L",
+   "STOCK": 35
+  },
+  {
+   "PRODUCT": "SYN004301S",
+   "STOCK": 42
+  },
+  {
+   "PRODUCT": "SYN004301M",
+   "STOCK": 49
+  },
+  {
+   "PRODUCT": "SYN004301L",
+   "STOCK": 56
+  },
+  {
+   "PRODUCT": "SYN004302S",
+   "STOCK": 63
+  },
+  {
+   "PRODUCT": "SYN004302M",
+   "STOCK": 70
+  },
+  {
+   "PRODUCT": "SYN004302L",
+   "STOCK": 77
+  },
+  {
+   "PRODUCT": "SYN004401S",
+   "STOCK": 84
+  },
+  {
+   "PRODUCT": "SYN004401M",
+   "STOCK": 91
+  },
+  {
+   "PRODUCT": "SYN004401L",
+   "STOCK": 98
+  },
+  {
+   "PRODUCT": "SYN004402S",
+   "STOCK": 105
+  },
+  {
+   "PRODUCT": "SYN004402M",
+   "STOCK": 112
+  },
+  {
+   "PRODUCT": "SYN004402L",
+   "STOCK": 119
+  },
+  {
+   "PRODUCT": "SYN004501S",
+   "STOCK": 126
+  },
+  {
+   "PRODUCT": "SYN004501M",
+   "STOCK": 133
+  },
+  {
+   "PRODUCT": "SYN004501L",
+   "STOCK": 140
+  },
+  {
+   "PRODUCT": "SYN004502S",
+   "STOCK": 147
+  },
+  {
+   "PRODUCT": "SYN004502M",
+   "STOCK": 154
+  },
+  {
+   "PRODUCT": "SYN004502L",
+   "STOCK": 161
+  },
+  {
+   "PRODUCT": "SYN004601S",
+   "STOCK": 168
+  },
+  {
+   "PRODUCT": "SYN004601M",
+   "STOCK": 175
+  },
+  {
+   "PRODUCT": "SYN004601L",
+   "STOCK": 182
+  },
+  {
+   "PRODUCT": "SYN004602S",
+   "STOCK": 189
+  },
+  {
+   "PRODUCT": "SYN004602M",
+   "STOCK": 196
+  },
+  {
+   "PRODUCT": "SYN004602L",
+   "STOCK": 203
+  }
+ ]
+}

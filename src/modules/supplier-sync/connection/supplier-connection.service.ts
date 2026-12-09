@@ -1,0 +1,553 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import { Prisma, StoreType } from '@prisma/client';
+import { CryptoService } from '../../../common/crypto/crypto.service';
+import type { RequestUser } from '../../../common/decorators';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { ReauthService } from '../../security/reauth.service';
+import type { RequestMeta } from '../../security/request-meta';
+import { SecurityAuditService } from '../../security/security-audit.service';
+import {
+  ConnectorRegistry,
+  defaultSupplierHttpFactory,
+  SUPPLIER_HTTP_FACTORY,
+  type SupplierHttpFactory,
+} from '../connectors/connector-registry';
+import type { SupplierConnector } from '../connectors/supplier-connector';
+import type {
+  ConnectionConfigDto,
+  SaveConnectionDto,
+} from '../dto/connection.dto';
+import {
+  ACTIVE_RUN_STATUSES,
+  CONNECTION_LEASE_MS,
+  RUNNER_SEEN_WINDOW_MS,
+  VERIFY_COOLDOWN_MS,
+  type ConnectionConfig,
+} from '../supplier-sync.constants';
+import {
+  CONNECTION_VIEW_SELECT,
+  resolveConfig,
+  RUN_VIEW_SELECT,
+  toConnectionView,
+  toConnectorView,
+  toRunView,
+  type ConnectionRow,
+  type ConnectionView,
+  type ConnectorView,
+  type RunView,
+} from '../supplier-sync.views';
+import {
+  maskUser,
+  packCredentials,
+  unpackCredentials,
+} from './credentials.util';
+
+export interface SupplierOverview {
+  connectors: ConnectorView[];
+  connection: ConnectionView | null;
+  runner: { last_seen_at: Date | null; seen_recently: boolean };
+  active_run: RunView | null;
+  last_finished_run: RunView | null;
+}
+
+interface ReauthFields {
+  current_password?: string;
+  totp_code?: string;
+}
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * The supplier connection of a store: encrypted write-only login, settings
+ * and "Verify" (design 3.4). The login is never returned and never logged;
+ * answers carry only "saved", a masked user name and the last verified time.
+ *
+ * This service does no work at load. Verify is the ONE supplier call the API
+ * process makes: a single small login call (64 KB cap, 20 s timeout).
+ */
+@Injectable()
+export class SupplierConnectionService {
+  private readonly httpFactory: SupplierHttpFactory;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly crypto: CryptoService,
+    private readonly reauth: ReauthService,
+    private readonly audit: SecurityAuditService,
+    private readonly connectors: ConnectorRegistry,
+    @Optional()
+    @Inject(SUPPLIER_HTTP_FACTORY)
+    httpFactory?: SupplierHttpFactory,
+  ) {
+    this.httpFactory = httpFactory ?? defaultSupplierHttpFactory;
+  }
+
+  // -- Guards ----------------------------------------------------------------
+
+  /** The registry already refuses the app elsewhere; this is the second lock. */
+  async assertIndependent(storeId: string): Promise<void> {
+    const store = await this.prisma.store.findUnique({
+      where: { id: storeId },
+      select: { store_type: true },
+    });
+    if (!store || store.store_type !== StoreType.INDEPENDENT) {
+      throw new ForbiddenException({
+        code: 'SUPPLIER_SYNC_INDEPENDENT_ONLY',
+        message: 'Supplier sync is available to independent stores only',
+      });
+    }
+  }
+
+  private connectorOrThrow(key: string): SupplierConnector {
+    const connector = this.connectors.find(key);
+    if (!connector) {
+      throw new BadRequestException({
+        code: 'SUPPLIER_CONNECTOR_UNKNOWN',
+        message: 'Unknown supplier connector',
+      });
+    }
+    return connector;
+  }
+
+  /** The store's connection row (phase 1: one connector, so at most one). */
+  async findRow(storeId: string): Promise<ConnectionRow | null> {
+    return this.prisma.supplierConnection.findFirst({
+      where: { store_id: storeId },
+      orderBy: { created_at: 'asc' },
+      select: CONNECTION_VIEW_SELECT,
+    });
+  }
+
+  private view(row: ConnectionRow): ConnectionView {
+    const connector = this.connectorOrThrow(row.connector_key);
+    return toConnectionView(row, connector.capabilities());
+  }
+
+  private busy(): ConflictException {
+    return new ConflictException({
+      code: 'SUPPLIER_BUSY',
+      message:
+        'Another change or a sync run is in progress. Try again in a moment.',
+    });
+  }
+
+  /**
+   * Runs `fn` while holding the row's lease (one conditional update; the
+   * lease expires on its own after 60 s).
+   */
+  private async withLease<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const now = new Date();
+    const until = new Date(now.getTime() + CONNECTION_LEASE_MS);
+    const taken = await this.prisma.supplierConnection.updateMany({
+      where: {
+        id,
+        OR: [{ lock_until: null }, { lock_until: { lt: now } }],
+      },
+      data: { lock_until: until },
+    });
+    if (taken.count !== 1) throw this.busy();
+    try {
+      return await fn();
+    } finally {
+      // Only our own lease: a holder that overran must not clear the lease
+      // the next holder took meanwhile.
+      await this.prisma.supplierConnection
+        .updateMany({
+          where: { id, lock_until: until },
+          data: { lock_until: null },
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  /** The config after merging a request into the stored one, validated. */
+  private mergeConfig(
+    connector: SupplierConnector,
+    stored: unknown,
+    patch: ConnectionConfigDto | undefined,
+  ): ConnectionConfig {
+    const caps = connector.capabilities();
+    const invalid = (field: string) =>
+      new BadRequestException({
+        code: 'SUPPLIER_CONFIG_INVALID',
+        // The field name only, never the value sent.
+        message: `Invalid supplier setting: ${field}`,
+        field,
+      });
+    if (
+      patch?.catalog !== undefined &&
+      !caps.catalogs.includes(patch.catalog)
+    ) {
+      throw invalid('catalog');
+    }
+    if (
+      patch?.detail_batch !== undefined &&
+      patch.detail_batch > caps.detailBatchSize
+    ) {
+      throw invalid('detail_batch');
+    }
+    if (
+      patch?.source_langs !== undefined &&
+      (new Set(patch.source_langs).size !== patch.source_langs.length ||
+        patch.source_langs.some((l) => !caps.languages.includes(l)))
+    ) {
+      throw invalid('source_langs');
+    }
+    const base = resolveConfig(stored, caps);
+    return {
+      catalog: patch?.catalog ?? base.catalog,
+      include_outlet: patch?.include_outlet ?? base.include_outlet,
+      source_langs: patch?.source_langs ?? base.source_langs,
+      pause_ms: patch?.pause_ms ?? base.pause_ms,
+      detail_batch: patch?.detail_batch ?? base.detail_batch,
+    };
+  }
+
+  // -- Routes ----------------------------------------------------------------
+
+  async overview(storeId: string): Promise<SupplierOverview> {
+    await this.assertIndependent(storeId);
+    const connectors = this.connectors.all().map(toConnectorView);
+    const row = await this.findRow(storeId);
+    if (!row) {
+      return {
+        connectors,
+        connection: null,
+        runner: { last_seen_at: null, seen_recently: false },
+        active_run: null,
+        last_finished_run: null,
+      };
+    }
+    const [active, finished, beat] = await Promise.all([
+      this.prisma.supplierSyncRun.findFirst({
+        where: { connection_id: row.id, status: { in: ACTIVE_RUN_STATUSES } },
+        orderBy: { created_at: 'desc' },
+        select: RUN_VIEW_SELECT,
+      }),
+      this.prisma.supplierSyncRun.findFirst({
+        where: {
+          connection_id: row.id,
+          status: { notIn: ACTIVE_RUN_STATUSES },
+        },
+        orderBy: { created_at: 'desc' },
+        select: RUN_VIEW_SELECT,
+      }),
+      this.prisma.supplierSyncRun.aggregate({
+        where: { connection_id: row.id },
+        _max: { heartbeat_at: true },
+      }),
+    ]);
+    const lastSeen = beat._max.heartbeat_at ?? null;
+    return {
+      connectors,
+      connection: this.view(row),
+      runner: {
+        last_seen_at: lastSeen,
+        seen_recently:
+          lastSeen !== null &&
+          Date.now() - lastSeen.getTime() < RUNNER_SEEN_WINDOW_MS,
+      },
+      active_run: active ? toRunView(active) : null,
+      last_finished_run: finished ? toRunView(finished) : null,
+    };
+  }
+
+  /**
+   * Saves the login (step-up first) and / or the settings. A settings-only
+   * save needs no step-up.
+   */
+  async save(
+    user: RequestUser,
+    storeId: string,
+    dto: SaveConnectionDto,
+    meta?: RequestMeta,
+  ): Promise<ConnectionView> {
+    // Cheap checks first, so a wrong form does not consume a 2FA code.
+    await this.assertIndependent(storeId);
+    const connector = this.connectorOrThrow(dto.connector_key);
+    const hasUser = dto.username !== undefined;
+    const hasPass = dto.password !== undefined;
+    if (hasUser !== hasPass) {
+      throw new BadRequestException({
+        code: 'SUPPLIER_CREDENTIALS_INCOMPLETE',
+        message: 'Send the user name and the password together',
+      });
+    }
+    const withCredentials = hasUser && hasPass;
+    if (
+      withCredentials &&
+      (CONTROL_CHARS.test(dto.username!) || dto.username!.trim() === '')
+    ) {
+      throw new BadRequestException({
+        code: 'SUPPLIER_CREDENTIALS_INVALID',
+        message: 'The user name holds characters that are not allowed',
+      });
+    }
+    const existing = await this.prisma.supplierConnection.findUnique({
+      where: {
+        store_id_connector_key: {
+          store_id: storeId,
+          connector_key: connector.key,
+        },
+      },
+      select: CONNECTION_VIEW_SELECT,
+    });
+    const config = this.mergeConfig(connector, existing?.config, dto.config);
+    if (!withCredentials && !existing && !dto.config) {
+      throw new BadRequestException({
+        code: 'SUPPLIER_CREDENTIALS_INCOMPLETE',
+        message: 'Send the user name and the password together',
+      });
+    }
+    if (withCredentials && existing) {
+      // The login of a queued or running run must not change under it.
+      const active = await this.prisma.supplierSyncRun.count({
+        where: {
+          connection_id: existing.id,
+          status: { in: ACTIVE_RUN_STATUSES },
+        },
+      });
+      if (active > 0) throw this.busy();
+    }
+
+    if (withCredentials) {
+      await this.reauth.verify(
+        user.id,
+        { current_password: dto.current_password, totp_code: dto.totp_code },
+        {
+          purpose: 'supplier_sync.credentials.updated',
+          require2fa: false,
+          meta,
+        },
+      );
+    }
+
+    const now = new Date();
+    const credentialData = withCredentials
+      ? {
+          credentials_enc: packCredentials(this.crypto, {
+            username: dto.username!.trim(),
+            password: dto.password!,
+          }),
+          credentials_hint: maskUser(dto.username!.trim()),
+          credentials_set_at: now,
+          status: 'UNVERIFIED',
+          last_verified_at: null,
+          last_error_code: null,
+          verify_info: Prisma.DbNull,
+        }
+      : {};
+    const configJson = config as unknown as Prisma.InputJsonValue;
+
+    let row: ConnectionRow;
+    if (!existing) {
+      // First save: no row to lease; the unique key settles a race.
+      try {
+        row = await this.prisma.supplierConnection.create({
+          data: {
+            store_id: storeId,
+            connector_key: connector.key,
+            config: configJson,
+            created_by: user.id,
+            updated_by: user.id,
+            ...credentialData,
+          },
+          select: CONNECTION_VIEW_SELECT,
+        });
+      } catch (e) {
+        if (
+          e instanceof Prisma.PrismaClientKnownRequestError &&
+          e.code === 'P2002'
+        ) {
+          throw this.busy();
+        }
+        throw e;
+      }
+    } else {
+      row = await this.withLease(existing.id, () =>
+        this.prisma.supplierConnection.update({
+          where: { id: existing.id },
+          data: { config: configJson, updated_by: user.id, ...credentialData },
+          select: CONNECTION_VIEW_SELECT,
+        }),
+      );
+    }
+
+    if (withCredentials) {
+      await this.audit.record({
+        actor: { id: user.id, email: user.email, role: user.role },
+        action: 'supplier_sync.credentials.updated',
+        targetType: 'store',
+        targetId: storeId,
+        targetLabel: connector.key,
+        // Field names only.
+        fields: ['username', 'password'],
+        meta,
+      });
+    }
+    return this.view(row);
+  }
+
+  /** One login call to the supplier; the outcome is in the answer's status. */
+  async verify(storeId: string): Promise<ConnectionView> {
+    await this.assertIndependent(storeId);
+    const row = await this.findRow(storeId);
+    if (!row || row.credentials_set_at === null) {
+      throw new NotFoundException({
+        code: 'SUPPLIER_NO_CREDENTIALS',
+        message: 'No supplier login is saved',
+      });
+    }
+    const connector = this.connectorOrThrow(row.connector_key);
+    // Each Verify is a real login at the supplier, and repeated failed
+    // logins can lock the account there. A login the supplier rejected is
+    // never sent again: the owner has to save the login first.
+    if (row.status === 'NEEDS_RECONNECT') {
+      throw new ConflictException({
+        code: 'SUPPLIER_NEEDS_RECONNECT',
+        message:
+          'The supplier rejected the saved login. Save the login again before verifying.',
+      });
+    }
+    // And the same saved login is not checked more often than every 30 s
+    // (a login saved after the last check may be verified at once; "after"
+    // includes the same millisecond, hence the strict comparison).
+    if (
+      row.last_check_at !== null &&
+      row.last_check_at.getTime() > row.credentials_set_at.getTime() &&
+      Date.now() - row.last_check_at.getTime() < VERIFY_COOLDOWN_MS
+    ) {
+      throw new HttpException(
+        {
+          code: 'SUPPLIER_VERIFY_COOLDOWN',
+          message: 'The login was checked a moment ago. Try again shortly.',
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    // Two tokens at once may not be allowed: never verify while a run is
+    // queued or running (a queued run can be claimed at any moment).
+    const active = await this.prisma.supplierSyncRun.count({
+      where: { connection_id: row.id, status: { in: ACTIVE_RUN_STATUSES } },
+    });
+    if (active > 0) throw this.busy();
+
+    const updated = await this.withLease(row.id, async () => {
+      // One of the two code paths that read the encrypted column.
+      const secret = await this.prisma.supplierConnection.findUnique({
+        where: { id: row.id },
+        select: { credentials_enc: true },
+      });
+      const creds = unpackCredentials(this.crypto, secret?.credentials_enc);
+      if (!creds) {
+        throw new NotFoundException({
+          code: 'SUPPLIER_NO_CREDENTIALS',
+          message: 'No supplier login is saved',
+        });
+      }
+      const result = await connector.verify(creds, this.httpFactory(connector));
+      const now = new Date();
+      const data: Prisma.SupplierConnectionUpdateInput = { last_check_at: now };
+      if (result.ok) {
+        data.status = 'ACTIVE';
+        data.last_verified_at = now;
+        data.last_error_code = null;
+        data.verify_info = {
+          token_ttl_s: result.tokenTtlSeconds ?? null,
+          token_type: result.tokenType ?? null,
+        };
+      } else {
+        data.last_error_code = result.code ?? 'SUPPLIER_UNAVAILABLE';
+        // Only a rejected login changes the status; anything else (network,
+        // timeout, TLS) leaves it as it was.
+        if (result.code === 'SUPPLIER_AUTH_REJECTED') {
+          data.status = 'NEEDS_RECONNECT';
+        }
+      }
+      return this.prisma.supplierConnection.update({
+        where: { id: row.id },
+        data,
+        select: CONNECTION_VIEW_SELECT,
+      });
+    });
+    return this.view(updated);
+  }
+
+  /** Removes the login (step-up). The ledger and the run history stay. */
+  async removeCredentials(
+    user: RequestUser,
+    storeId: string,
+    input: ReauthFields,
+    meta?: RequestMeta,
+  ): Promise<ConnectionView> {
+    await this.assertIndependent(storeId);
+    const row = await this.findRow(storeId);
+    if (!row) {
+      throw new NotFoundException({
+        code: 'SUPPLIER_NO_CREDENTIALS',
+        message: 'No supplier login is saved',
+      });
+    }
+    await this.reauth.verify(
+      user.id,
+      { current_password: input.current_password, totp_code: input.totp_code },
+      { purpose: 'supplier_sync.credentials.removed', require2fa: false, meta },
+    );
+    const now = new Date();
+    const updated = await this.withLease(row.id, async () => {
+      // Removing a login is always possible: a queued run is cancelled and
+      // a running one is asked to stop.
+      await this.prisma.supplierSyncRun.updateMany({
+        where: { connection_id: row.id, status: 'QUEUED' },
+        data: {
+          status: 'CANCELLED',
+          cancel_requested_at: now,
+          finished_at: now,
+        },
+      });
+      await this.prisma.supplierSyncRun.updateMany({
+        where: {
+          connection_id: row.id,
+          status: 'RUNNING',
+          cancel_requested_at: null,
+        },
+        data: { cancel_requested_at: now },
+      });
+      return this.prisma.supplierConnection.update({
+        where: { id: row.id },
+        data: {
+          credentials_enc: null,
+          credentials_hint: null,
+          credentials_set_at: null,
+          status: 'DISABLED',
+          last_verified_at: null,
+          last_error_code: null,
+          verify_info: Prisma.DbNull,
+          updated_by: user.id,
+        },
+        select: CONNECTION_VIEW_SELECT,
+      });
+    });
+    await this.audit.record({
+      actor: { id: user.id, email: user.email, role: user.role },
+      action: 'supplier_sync.credentials.removed',
+      targetType: 'store',
+      targetId: storeId,
+      targetLabel: row.connector_key,
+      fields: ['username', 'password'],
+      meta,
+    });
+    return this.view(updated);
+  }
+}

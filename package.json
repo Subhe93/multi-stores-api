@@ -24,7 +24,8 @@
     "db:seed": "npx ts-node prisma/seed.ts",
     "db:studio": "npx prisma studio",
     "docker:up": "docker compose up -d",
-    "docker:down": "docker compose down"
+    "docker:down": "docker compose down",
+    "supplier:runner": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"

@@ -54,6 +54,10 @@ export const SECURITY_ACTIONS = [
   'ab_experiment.ended',
   'ab_experiment.deleted',
   'ab_testing.settings_updated',
+  // supplier_sync app: the store owner saved / replaced or removed the
+  // supplier login (field names only, never a value).
+  'supplier_sync.credentials.updated',
+  'supplier_sync.credentials.removed',
 ] as const;
 export type SecurityAction = (typeof SECURITY_ACTIONS)[number];
 

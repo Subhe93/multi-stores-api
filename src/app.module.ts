@@ -62,6 +62,7 @@ import { FeedsModule } from './modules/feeds/feeds.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
 import { AbTestingModule } from './modules/ab-testing/ab-testing.module';
 import { SupplierListingModule } from './modules/supplier-sync/listing-index/supplier-listing.module';
+import { SupplierSyncModule } from './modules/supplier-sync/supplier-sync.module';
 import { ZohoMailModule } from './modules/zoho-mail/zoho-mail.module';
 import { OverviewModule } from './modules/overview/overview.module';
 import { StoreCustomersModule } from './modules/store-customers/store-customers.module';
@@ -159,6 +160,11 @@ import { ConsentLogModule } from './modules/consent-log/consent-log.module';
     // supplier_sync app: listing index of a synced catalog. Global: it binds
     // LISTING_INDEX_PORT, which StorefrontService injects optionally.
     SupplierListingModule,
+    // supplier_sync app, phase 1: supplier connection and dry-run routes under
+    // stores/my/supplier-sync (behind RequireAppGuard). Queue and read only:
+    // no executor, no timer, no work at load. Runs are executed by the
+    // separate runner process (runner/supplier-runner.main.ts).
+    SupplierSyncModule,
   ],
   providers: [
     // ThrottlerModule alone throttles nothing — only routes that explicitly

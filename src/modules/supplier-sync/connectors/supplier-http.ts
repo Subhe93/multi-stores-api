@@ -1,0 +1,532 @@
+import { promises as dns } from 'dns';
+import * as https from 'https';
+import { isIP } from 'net';
+import { pipeline, Readable } from 'stream';
+import { createGunzip } from 'zlib';
+// The address policy of the importer's SSRF-safe fetcher: a pure function,
+// imported and not edited.
+import { isDisallowedAddress } from '../../importer/media/ip-policy';
+import { SupplierError } from './supplier-errors';
+
+/**
+ * SSRF-safe HTTP client of the supplier connectors (design 2.2). Rules,
+ * checked before a request is built and again per call:
+ *  1. https only, port 443, no user info, no query string;
+ *  2. the host must equal an entry of the connector's host list (no alias,
+ *     no suffix match);
+ *  3. method + path must be in the connector's call list;
+ *  4. every DNS answer is vetted (any private / reserved address rejects);
+ *     the connection is pinned to the vetted address (custom `lookup`, SNI =
+ *     host); IPv4 answers are tried first;
+ *  5. TLS verification is Node's default and cannot be switched off here;
+ *     the client refuses to work when NODE_TLS_REJECT_UNAUTHORIZED=0;
+ *  6. redirects are never followed (a token must never travel elsewhere);
+ *  7. the Authorization header is attached only by the client, only on a
+ *     call that is not the login call; no cookies;
+ *  8. timeouts: connect, headers, idle and a total per call;
+ *  9. the decoded body is capped per call; gzip is decoded as a stream;
+ * 10. `transport` and `lookup` are constructor dependencies. Private
+ *     addresses are allowed only with `allowPrivate: true`, which only test
+ *     code passes. There is NO environment switch.
+ */
+
+export const SUPPLIER_USER_AGENT = 'ShopsDoorSupplierSync/1.0';
+const CONNECT_TIMEOUT_MS = 10_000;
+const IDLE_TIMEOUT_MS = 30_000;
+/** Upper bound kept of a non-2xx body (it is never stored). */
+const ERROR_BODY_MAX = 64 * 1024;
+
+export interface CallSpec {
+  /** Report key, e.g. 'POST token'. */
+  key: string;
+  method: 'GET' | 'POST';
+  /** Exact path, e.g. '/api/token'. */
+  path: string;
+  /** Cap of the decoded body. */
+  maxBytes: number;
+  totalTimeoutMs: number;
+  headersTimeoutMs: number;
+  /** The login call: an Authorization header is never attached to it. */
+  isToken?: boolean;
+}
+
+export interface SupplierHttpPolicy {
+  /** API hosts (the only hosts that may receive the token). */
+  allowedHosts: string[];
+  calls: CallSpec[];
+}
+
+export interface ResolvedAddress {
+  address: string;
+  family: number;
+}
+export type SupplierDnsLookup = (host: string) => Promise<ResolvedAddress[]>;
+
+export interface SupplierTransportRequest {
+  method: 'GET' | 'POST';
+  url: URL;
+  address: string;
+  family: number;
+  headers: Record<string, string>;
+  body?: string;
+  signal: AbortSignal;
+  timeouts: { connectMs: number; headersMs: number; idleMs: number };
+}
+
+export interface SupplierTransportResponse {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: AsyncIterable<Buffer | string>;
+  destroy(): void;
+}
+
+export type SupplierTransport = (
+  req: SupplierTransportRequest,
+) => Promise<SupplierTransportResponse>;
+
+export interface SupplierHttpDeps {
+  lookup?: SupplierDnsLookup;
+  transport?: SupplierTransport;
+  /** Test code only. There is no env switch for this. */
+  allowPrivate?: boolean;
+  timeouts?: { connectMs?: number; idleMs?: number };
+}
+
+export interface SupplierRequest {
+  method: 'GET' | 'POST';
+  url: string;
+  /** Extra headers (lang, catalog, Content-Type). Never auth or cookies. */
+  headers?: Record<string, string>;
+  body?: string;
+  /** Sent as `Authorization: Bearer ...` (refused on the login call). */
+  bearer?: string;
+  /** Cancel / shutdown of the run. */
+  signal?: AbortSignal;
+  /**
+   * When set, the decoded chunks of a 2xx answer go here instead of being
+   * buffered (the model list is parsed as a stream).
+   */
+  sink?: (chunk: Buffer) => void;
+}
+
+export interface SupplierResponse {
+  /** CallSpec.key of the call made. */
+  call: string;
+  status: number;
+  headers: Record<string, string>;
+  /** Decoded body; empty when a sink consumed it. Truncated for non-2xx. */
+  body: Buffer;
+  /** Decoded bytes read. */
+  bytes: number;
+  ms: number;
+}
+
+const defaultLookup: SupplierDnsLookup = async (host) =>
+  (await dns.lookup(host, { all: true, verbatim: true })).map((a) => ({
+    address: a.address,
+    family: a.family,
+  }));
+
+/**
+ * Options of the pinned `https.request`. Exported so a spec can assert them
+ * without connecting. There is deliberately no `rejectUnauthorized` key:
+ * Node's default certificate verification applies.
+ */
+export function buildHttpsRequestOptions(
+  req: SupplierTransportRequest,
+): https.RequestOptions {
+  const { address, family } = req;
+  return {
+    protocol: 'https:',
+    host: req.url.hostname,
+    servername: req.url.hostname,
+    port: 443,
+    method: req.method,
+    path: req.url.pathname,
+    headers: req.headers,
+    agent: false,
+    signal: req.signal,
+    lookup: ((
+      _host: string,
+      opts: { all?: boolean },
+      cb: (...args: unknown[]) => void,
+    ) => {
+      if (opts?.all) cb(null, [{ address, family }]);
+      else cb(null, address, family);
+    }) as never,
+  };
+}
+
+/** `https.request` pinned to the vetted address (no agent reuse, no cookies). */
+export const supplierHttpsTransport: SupplierTransport = (req) =>
+  new Promise<SupplierTransportResponse>((resolve, reject) => {
+    const { timeouts } = req;
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(connectTimer);
+      clearTimeout(headersTimer);
+      reject(err);
+    };
+    const r = https.request(buildHttpsRequestOptions(req));
+    const connectTimer = setTimeout(
+      () => r.destroy(new Error('connect timeout')),
+      timeouts.connectMs,
+    );
+    const headersTimer = setTimeout(
+      () => r.destroy(new Error('headers timeout')),
+      timeouts.headersMs,
+    );
+    r.on('socket', (socket) => {
+      socket.once('secureConnect', () => clearTimeout(connectTimer));
+    });
+    r.setTimeout(timeouts.idleMs, () => r.destroy(new Error('idle timeout')));
+    r.on('error', fail);
+    r.on('response', (res) => {
+      clearTimeout(connectTimer);
+      clearTimeout(headersTimer);
+      if (settled) {
+        res.destroy();
+        return;
+      }
+      settled = true;
+      res.setTimeout(timeouts.idleMs, () =>
+        res.destroy(new Error('idle timeout')),
+      );
+      resolve({
+        status: res.statusCode ?? 0,
+        headers: res.headers,
+        body: res,
+        destroy: () => res.destroy(),
+      });
+    });
+    r.end(req.body);
+  });
+
+function headerValue(v: string | string[] | undefined): string | undefined {
+  return Array.isArray(v) ? v[0] : v;
+}
+
+const TLS_CODE =
+  /^(CERT_|ERR_TLS|ERR_SSL|UNABLE_TO_|DEPTH_ZERO|SELF_SIGNED|EPROTO|HOSTNAME_MISMATCH)/;
+
+/** A network failure as a coded error. Only the error code / class is kept. */
+export function mapNetworkError(where: string, e: unknown): SupplierError {
+  if (e instanceof SupplierError) return e;
+  const err = e as { name?: string; code?: string; message?: string } & {
+    cause?: { code?: string };
+  };
+  const code = String(err?.code ?? err?.cause?.code ?? '');
+  if (TLS_CODE.test(code)) {
+    return new SupplierError(
+      'SUPPLIER_TLS',
+      `${where}: TLS verification failed (${code})`,
+    );
+  }
+  if (/timeout/i.test(String(err?.message ?? '')) || code === 'ETIMEDOUT') {
+    return new SupplierError('SUPPLIER_TIMEOUT', `${where}: timed out`, {
+      retryable: true,
+    });
+  }
+  const label = (code || String(err?.name ?? 'Error')).replace(
+    /[^A-Za-z0-9_]/g,
+    '',
+  );
+  return new SupplierError(
+    'SUPPLIER_UNAVAILABLE',
+    `${where}: network error (${label.slice(0, 40)})`,
+    { retryable: true },
+  );
+}
+
+export class SupplierHttp {
+  private readonly hosts: Set<string>;
+  private readonly calls: Map<string, CallSpec>;
+  private readonly lookup: SupplierDnsLookup;
+  private readonly transport: SupplierTransport;
+  private readonly allowPrivate: boolean;
+  private readonly connectMs: number;
+  private readonly idleMs: number;
+
+  constructor(policy: SupplierHttpPolicy, deps: SupplierHttpDeps = {}) {
+    this.hosts = new Set(policy.allowedHosts.map((h) => h.toLowerCase()));
+    this.calls = new Map(
+      policy.calls.map((c) => [`${c.method} ${c.path}`, c] as const),
+    );
+    this.lookup = deps.lookup ?? defaultLookup;
+    this.transport = deps.transport ?? supplierHttpsTransport;
+    this.allowPrivate = deps.allowPrivate === true;
+    this.connectMs = deps.timeouts?.connectMs ?? CONNECT_TIMEOUT_MS;
+    this.idleMs = deps.timeouts?.idleMs ?? IDLE_TIMEOUT_MS;
+  }
+
+  /** Rules 1 to 3: the URL and call this client may make, or a coded error. */
+  vet(method: string, raw: string): { url: URL; spec: CallSpec } {
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      throw new SupplierError('SUPPLIER_HOST_NOT_ALLOWED', 'invalid URL');
+    }
+    if (url.protocol !== 'https:') {
+      throw new SupplierError(
+        'SUPPLIER_HOST_NOT_ALLOWED',
+        'only https is allowed',
+      );
+    }
+    if (url.port !== '' && url.port !== '443') {
+      throw new SupplierError('SUPPLIER_HOST_NOT_ALLOWED', 'port not allowed');
+    }
+    if (url.username || url.password) {
+      throw new SupplierError(
+        'SUPPLIER_HOST_NOT_ALLOWED',
+        'user info in the URL is not allowed',
+      );
+    }
+    const host = url.hostname.toLowerCase();
+    if (!this.hosts.has(host)) {
+      throw new SupplierError('SUPPLIER_HOST_NOT_ALLOWED', 'host not allowed');
+    }
+    if (url.search || url.hash) {
+      throw new SupplierError(
+        'SUPPLIER_CALL_NOT_ALLOWED',
+        'query string not expected',
+      );
+    }
+    const spec = this.calls.get(`${method} ${url.pathname}`);
+    if (!spec) {
+      throw new SupplierError(
+        'SUPPLIER_CALL_NOT_ALLOWED',
+        'call not on the allow-list',
+      );
+    }
+    return { url: new URL(`https://${host}${url.pathname}`), spec };
+  }
+
+  /** Rule 4: the vetted address the connection is pinned to. */
+  async resolve(host: string): Promise<ResolvedAddress> {
+    const literal = host.replace(/^\[|\]$/g, '');
+    let addrs: ResolvedAddress[];
+    if (isIP(literal)) addrs = [{ address: literal, family: isIP(literal) }];
+    else {
+      try {
+        addrs = await this.lookup(host);
+      } catch (e) {
+        throw mapNetworkError('DNS lookup', e);
+      }
+    }
+    if (!addrs.length) {
+      throw new SupplierError('SUPPLIER_UNAVAILABLE', 'no DNS answer', {
+        retryable: true,
+      });
+    }
+    if (
+      !this.allowPrivate &&
+      addrs.some((a) => isDisallowedAddress(a.address))
+    ) {
+      throw new SupplierError(
+        'SUPPLIER_PRIVATE_ADDRESS',
+        'the host resolves to a disallowed address',
+      );
+    }
+    // IPv4 first (the supplier's own plugin forces IPv4).
+    return [...addrs].sort((a, b) => a.family - b.family)[0];
+  }
+
+  async request(req: SupplierRequest): Promise<SupplierResponse> {
+    // Rule 5: never run with certificate checks switched off process-wide.
+    if (process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+      throw new SupplierError(
+        'SUPPLIER_TLS',
+        'TLS checks are switched off in this process (NODE_TLS_REJECT_UNAUTHORIZED=0)',
+      );
+    }
+    const { url, spec } = this.vet(req.method, req.url);
+    const headers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(req.headers ?? {})) {
+      if (/^(authorization|cookie|proxy-authorization|host)$/i.test(k)) {
+        throw new SupplierError(
+          'SUPPLIER_CALL_NOT_ALLOWED',
+          'header not allowed',
+        );
+      }
+      headers[k] = v;
+    }
+    headers['User-Agent'] = SUPPLIER_USER_AGENT;
+    headers.Accept = 'application/json';
+    headers['Accept-Encoding'] = 'gzip';
+    if (req.bearer !== undefined) {
+      if (spec.isToken) {
+        throw new SupplierError(
+          'SUPPLIER_CALL_NOT_ALLOWED',
+          'no Authorization header on the login call',
+        );
+      }
+      headers.Authorization = `Bearer ${req.bearer}`;
+    }
+    if (req.body !== undefined) {
+      headers['Content-Length'] = String(Buffer.byteLength(req.body));
+    }
+
+    const started = Date.now();
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error('total timeout'));
+    }, spec.totalTimeoutMs);
+    const outer = req.signal;
+    const onOuterAbort = () => controller.abort(new Error('cancelled'));
+    const cancelled = () =>
+      new SupplierError('SUPPLIER_CANCELLED', 'the run was stopped', {
+        shutdown: outer?.reason === 'shutdown',
+      });
+    if (outer?.aborted) {
+      clearTimeout(timer);
+      throw cancelled();
+    }
+    outer?.addEventListener('abort', onOuterAbort, { once: true });
+    const fail = (e: unknown): SupplierError => {
+      if (e instanceof SupplierError) return e;
+      if (outer?.aborted) return cancelled();
+      if (timedOut) {
+        return new SupplierError('SUPPLIER_TIMEOUT', `${spec.key}: timed out`, {
+          retryable: true,
+        });
+      }
+      return mapNetworkError(spec.key, e);
+    };
+
+    let res: SupplierTransportResponse | null = null;
+    try {
+      const addr = await this.resolve(url.hostname);
+      res = await this.abortable(
+        this.transport({
+          method: spec.method,
+          url,
+          address: addr.address,
+          family: addr.family,
+          headers,
+          body: req.body,
+          signal: controller.signal,
+          timeouts: {
+            connectMs: this.connectMs,
+            headersMs: spec.headersTimeoutMs,
+            idleMs: this.idleMs,
+          },
+        }),
+        controller.signal,
+      );
+      const flat: Record<string, string> = {};
+      for (const [k, v] of Object.entries(res.headers)) {
+        const s = headerValue(v);
+        if (s !== undefined) flat[k.toLowerCase()] = s;
+      }
+      // Rule 6.
+      if (res.status >= 300 && res.status < 400) {
+        throw new SupplierError(
+          'SUPPLIER_REDIRECT',
+          `${spec.key} answered ${res.status}: redirects are never followed`,
+          { status: res.status },
+        );
+      }
+      const ok = res.status >= 200 && res.status < 300;
+      const cap = ok ? spec.maxBytes : ERROR_BODY_MAX;
+      const declared = Number(flat['content-length']);
+      if (ok && Number.isFinite(declared) && declared > cap) {
+        throw new SupplierError(
+          'SUPPLIER_TOO_LARGE',
+          `${spec.key}: Content-Length ${declared} exceeds ${cap}`,
+        );
+      }
+      const encoding = (flat['content-encoding'] ?? 'identity').toLowerCase();
+      let source: AsyncIterable<Buffer | string> = res.body;
+      if (encoding === 'gzip' || encoding === 'x-gzip') {
+        const gunzip = createGunzip();
+        pipeline(Readable.from(res.body), gunzip, () => undefined);
+        source = gunzip;
+      } else if (encoding !== 'identity') {
+        throw new SupplierError(
+          'SUPPLIER_NOT_JSON',
+          `${spec.key}: unsupported content encoding`,
+        );
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      const sink = ok ? req.sink : undefined;
+      for await (const chunk of this.iterate(source, controller.signal)) {
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+        total += buf.length;
+        if (total > cap) {
+          if (!ok) {
+            // An error body is never stored; the rest is not read.
+            total = cap;
+            break;
+          }
+          throw new SupplierError(
+            'SUPPLIER_TOO_LARGE',
+            `${spec.key}: body exceeds ${cap} bytes`,
+          );
+        }
+        if (sink) sink(buf);
+        else chunks.push(buf);
+      }
+      return {
+        call: spec.key,
+        status: res.status,
+        headers: flat,
+        body: Buffer.concat(chunks),
+        bytes: total,
+        ms: Date.now() - started,
+      };
+    } catch (e) {
+      throw fail(e);
+    } finally {
+      clearTimeout(timer);
+      outer?.removeEventListener('abort', onOuterAbort);
+      try {
+        res?.destroy();
+      } catch {
+        // Nothing to do: the socket is already gone.
+      }
+    }
+  }
+
+  /** Rejects as soon as `signal` aborts, whatever the transport does. */
+  private abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+    if (signal.aborted) return Promise.reject(new Error('aborted'));
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(new Error('aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+      p.then(
+        (v) => {
+          signal.removeEventListener('abort', onAbort);
+          resolve(v);
+        },
+        (e: unknown) => {
+          signal.removeEventListener('abort', onAbort);
+          reject(e instanceof Error ? e : new Error(String(e)));
+        },
+      );
+    });
+  }
+
+  /** The body, chunk by chunk; ends with an error when `signal` aborts. */
+  private async *iterate(
+    source: AsyncIterable<Buffer | string>,
+    signal: AbortSignal,
+  ): AsyncGenerator<Buffer | string> {
+    const it = source[Symbol.asyncIterator]();
+    try {
+      for (;;) {
+        const next = await this.abortable(it.next(), signal);
+        if (next.done) return;
+        yield next.value;
+      }
+    } finally {
+      // Not awaited: a stalled source must not hold the caller.
+      void Promise.resolve(it.return?.()).catch(() => undefined);
+    }
+  }
+}

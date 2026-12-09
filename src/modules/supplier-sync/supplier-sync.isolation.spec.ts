@@ -1,0 +1,626 @@
+import 'reflect-metadata';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { Global, Module } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { Test } from '@nestjs/testing';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { CryptoService } from '../../common/crypto/crypto.service';
+import { PrismaService } from '../../prisma/prisma.service';
+import { ReauthService } from '../security/reauth.service';
+import { SecurityAuditService } from '../security/security-audit.service';
+import { StoreAppsService } from '../store-apps/store-apps.service';
+import { SupplierConnectionService } from './connection/supplier-connection.service';
+import { ConnectorRegistry } from './connectors/connector-registry';
+import { SupplierRunnerModule } from './runner/supplier-runner.module';
+import { DryRunExecutor } from './runs/dry-run.executor';
+import { LedgerWriter } from './runs/ledger-writer';
+import { RunClaimService } from './runs/run-claim.service';
+import { SupplierRunsService } from './runs/supplier-runs.service';
+import { SupplierSyncController } from './supplier-sync.controller';
+import { SupplierSyncModule } from './supplier-sync.module';
+import { SupplierRunner } from './runner/supplier-runner';
+
+/*
+ * Isolation of phase 1 (design section 6), checked on the source itself:
+ * what the live API loads, what the runner loads, which tables are written,
+ * and who may import whom. These checks are static on purpose: they fail in
+ * review, before anything runs.
+ */
+
+const SRC = resolve(__dirname, '..', '..');
+const HERE = __dirname;
+const API_ROOT = resolve(SRC, '..');
+const rel = (file: string) => relative(SRC, file).replace(/\\/g, '/');
+
+function walk(dir: string, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) walk(full, out);
+    else if (full.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
+/** Source text without comments (they may name what the code must not do). */
+function code(file: string): string {
+  return readFileSync(file, 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|[^:'"`\\])\/\/.*$/gm, '$1');
+}
+
+const isTestFile = (f: string) => /\.(spec|mockspec)\.ts$/.test(f);
+
+/** Relative imports of a file (static, dynamic and require), resolved. */
+function importsOf(file: string): { local: string[]; packages: string[] } {
+  const text = readFileSync(file, 'utf8');
+  const local: string[] = [];
+  const packages: string[] = [];
+  const re =
+    /(?:from\s+|import\s*\(\s*|require\s*\(\s*|^\s*import\s+)['"]([^'"]+)['"]/gm;
+  for (const m of text.matchAll(re)) {
+    const spec = m[1];
+    if (!spec.startsWith('.')) {
+      packages.push(spec);
+      continue;
+    }
+    const base = resolve(dirname(file), spec);
+    const hit = [`${base}.ts`, join(base, 'index.ts')].find((p) =>
+      existsSync(p),
+    );
+    // Not a TypeScript source of this tree (a script, a JSON file): ignored.
+    if (hit) local.push(hit);
+  }
+  return { local, packages };
+}
+
+/** Every source file reachable from `entry` through relative imports. */
+function graph(
+  entry: string,
+  stopAt: (f: string) => boolean = () => false,
+): Set<string> {
+  const seen = new Set<string>();
+  const todo = [entry];
+  while (todo.length) {
+    const file = todo.pop()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (stopAt(file)) continue;
+    todo.push(...importsOf(file).local);
+  }
+  return seen;
+}
+
+// The phase-1 files: everything of the module except the phase-0 listing
+// index and the phase-0 settings file.
+const PHASE1 = walk(HERE).filter(
+  (f) =>
+    !rel(f).startsWith('modules/supplier-sync/listing-index/') &&
+    !/supplier-sync-settings(\.spec)?\.ts$/.test(f),
+);
+const PHASE1_SOURCES = PHASE1.filter((f) => !isTestFile(f));
+const inPhase1 = (f: string) => PHASE1.includes(f);
+
+const SUPPLIER_DELEGATES = [
+  'supplierConnection',
+  'supplierSyncRun',
+  'supplierSyncIssue',
+  'supplierModel',
+  'supplierVariant',
+  'supplierCategoryMap',
+];
+const SUPPLIER_TABLES = [
+  'SupplierConnection',
+  'SupplierSyncRun',
+  'SupplierSyncIssue',
+  'SupplierModel',
+  'SupplierVariant',
+  'SupplierCategoryMap',
+];
+
+describe('supplier_sync phase 1 isolation', () => {
+  it('has the files this spec reasons about', () => {
+    expect(PHASE1_SOURCES.length).toBeGreaterThan(20);
+    expect(PHASE1_SOURCES.map(rel)).toContain(
+      'modules/supplier-sync/runs/dry-run.executor.ts',
+    );
+  });
+
+  describe('M1: what the live API loads', () => {
+    const apiGraph = graph(join(HERE, 'supplier-sync.module.ts'));
+
+    it('provides the registry and the two services, and nothing that executes a run', () => {
+      expect(Reflect.getMetadata('controllers', SupplierSyncModule)).toEqual([
+        SupplierSyncController,
+      ]);
+      expect(Reflect.getMetadata('providers', SupplierSyncModule)).toEqual([
+        ConnectorRegistry,
+        SupplierConnectionService,
+        SupplierRunsService,
+      ]);
+      expect(Reflect.getMetadata('imports', SupplierSyncModule) ?? []).toEqual(
+        [],
+      );
+      expect(Reflect.getMetadata('exports', SupplierSyncModule) ?? []).toEqual(
+        [],
+      );
+    });
+
+    it('does not even import the executor, the claim service, the ledger writer or the runner', () => {
+      const files = [...apiGraph].map(rel);
+      for (const forbidden of [
+        'modules/supplier-sync/runs/dry-run.executor.ts',
+        'modules/supplier-sync/runs/run-claim.service.ts',
+        'modules/supplier-sync/runs/ledger-writer.ts',
+        'modules/supplier-sync/runs/run-report.ts',
+        'modules/supplier-sync/runner/supplier-runner.ts',
+        'modules/supplier-sync/runner/supplier-runner.module.ts',
+        'modules/supplier-sync/runner/supplier-runner.main.ts',
+      ]) {
+        expect(files).not.toContain(forbidden);
+      }
+    });
+
+    it('only the runner folder and the executor specs import the executor', () => {
+      const importers = walk(SRC)
+        .filter((f) => !isTestFile(f))
+        .filter((f) =>
+          importsOf(f).local.some(
+            (i) => rel(i) === 'modules/supplier-sync/runs/dry-run.executor.ts',
+          ),
+        )
+        .map(rel);
+      expect(importers.sort()).toEqual([
+        'modules/supplier-sync/runner/supplier-runner.module.ts',
+        'modules/supplier-sync/runner/supplier-runner.ts',
+      ]);
+    });
+
+    it('has no timer, no schedule and no work at load in the API-side files', () => {
+      const own = [...apiGraph].filter(inPhase1);
+      expect(own.length).toBeGreaterThan(8);
+      for (const file of own) {
+        const text = code(file);
+        expect([rel(file), /setInterval\s*\(/.test(text)]).toEqual([
+          rel(file),
+          false,
+        ]);
+        expect([
+          rel(file),
+          /onModuleInit|onApplicationBootstrap|OnModuleInit|OnApplicationBootstrap/.test(
+            text,
+          ),
+        ]).toEqual([rel(file), false]);
+        expect([
+          rel(file),
+          /@Cron\(|@Interval\(|@Timeout\(|@nestjs\/schedule/.test(text),
+        ]).toEqual([rel(file), false]);
+        expect([rel(file), /child_process|worker_threads/.test(text)]).toEqual([
+          rel(file),
+          false,
+        ]);
+      }
+    });
+
+    it('starts without touching the database, the supplier or the clock', async () => {
+      const touched: string[] = [];
+      const throwing = (name: string) =>
+        new Proxy(
+          {},
+          {
+            get(_t, prop) {
+              if (typeof prop === 'symbol' || prop === 'then') return undefined;
+              // Nest probes lifecycle hooks on every provider.
+              if (/^on[A-Z]|^before[A-Z]/.test(prop)) return undefined;
+              touched.push(`${name}.${prop}`);
+              throw new Error(`${name}.${prop} was used at load`);
+            },
+          },
+        );
+
+      @Global()
+      @Module({
+        providers: [
+          { provide: PrismaService, useValue: throwing('prisma') },
+          { provide: CryptoService, useValue: throwing('crypto') },
+          { provide: ReauthService, useValue: throwing('reauth') },
+          { provide: SecurityAuditService, useValue: throwing('audit') },
+          { provide: StoreAppsService, useValue: throwing('storeApps') },
+          Reflector,
+        ],
+        exports: [
+          PrismaService,
+          CryptoService,
+          ReauthService,
+          SecurityAuditService,
+          StoreAppsService,
+        ],
+      })
+      class GlobalsModule {}
+
+      jest.useFakeTimers();
+      try {
+        const moduleRef = await Test.createTestingModule({
+          imports: [
+            ThrottlerModule.forRoot([{ ttl: 60000, limit: 100 }]),
+            GlobalsModule,
+            SupplierSyncModule,
+          ],
+        }).compile();
+        await moduleRef.init();
+        expect(moduleRef.get(SupplierRunsService)).toBeInstanceOf(
+          SupplierRunsService,
+        );
+        for (const runnerOnly of [
+          DryRunExecutor,
+          RunClaimService,
+          LedgerWriter,
+          SupplierRunner,
+        ]) {
+          expect(() => moduleRef.get(runnerOnly, { strict: false })).toThrow();
+        }
+        expect(jest.getTimerCount()).toBe(0);
+        await moduleRef.close();
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(touched).toEqual([]);
+    });
+
+    it('is registered in the application module once', () => {
+      const app = code(join(SRC, 'app.module.ts'));
+      expect(app.match(/^\s+SupplierSyncModule,$/gm)).toHaveLength(1);
+      expect(app).not.toMatch(/SupplierRunnerModule|supplier-runner/);
+    });
+  });
+
+  describe('S6: what the runner process loads', () => {
+    const runnerGraph = graph(join(HERE, 'runner', 'supplier-runner.main.ts'));
+    const files = [...runnerGraph].map(rel);
+
+    it('never loads the application module', () => {
+      expect(files).not.toContain('app.module.ts');
+      expect(
+        files.some(
+          (f) =>
+            f.endsWith('.module.ts') && !f.startsWith('modules/supplier-sync/'),
+        ),
+      ).toBe(
+        files.some(
+          (f) =>
+            f === 'prisma/prisma.module.ts' ||
+            f === 'common/crypto/crypto.module.ts',
+        ),
+      );
+      const modules = files.filter((f) => f.endsWith('.module.ts')).sort();
+      expect(modules).toEqual([
+        'common/crypto/crypto.module.ts',
+        'modules/supplier-sync/runner/supplier-runner.module.ts',
+        'prisma/prisma.module.ts',
+      ]);
+    });
+
+    it('reaches no other feature module of the platform', () => {
+      const foreign = files.filter(
+        (f) =>
+          f.startsWith('modules/') && !f.startsWith('modules/supplier-sync/'),
+      );
+      // The shared address policy of the SSRF guard (pure functions, no Nest).
+      expect(foreign).toEqual(['modules/importer/media/ip-policy.ts']);
+      expect(files.filter((f) => f.includes('listing-index'))).toEqual([]);
+      for (const f of files) {
+        expect(f).not.toMatch(
+          /retention|backup|designer|importer\/(?!media\/ip-policy)|storefront|orders|payments|cart/,
+        );
+      }
+    });
+
+    it('declares only its own providers', () => {
+      expect(Reflect.getMetadata('providers', SupplierRunnerModule)).toEqual([
+        ConnectorRegistry,
+        LedgerWriter,
+        RunClaimService,
+        DryRunExecutor,
+        SupplierRunner,
+      ]);
+      expect(
+        Reflect.getMetadata('controllers', SupplierRunnerModule) ?? [],
+      ).toEqual([]);
+    });
+
+    it('resolves on its own and does nothing until runOnce is called', async () => {
+      const touched: string[] = [];
+      const prisma = new Proxy(
+        {},
+        {
+          get(_t, prop) {
+            if (typeof prop === 'symbol' || prop === 'then') return undefined;
+            // Nest probes (and calls) the lifecycle hooks of PrismaService.
+            if (/^on[A-Z]|^before[A-Z]/.test(prop)) return undefined;
+            touched.push(prop);
+            throw new Error(`prisma.${prop} was used at load`);
+          },
+        },
+      );
+      jest.useFakeTimers();
+      try {
+        const moduleRef = await Test.createTestingModule({
+          imports: [SupplierRunnerModule],
+        })
+          .overrideProvider(PrismaService)
+          .useValue(prisma)
+          .overrideProvider(CryptoService)
+          .useValue({})
+          .compile();
+        await moduleRef.init();
+        expect(moduleRef.get(SupplierRunner)).toBeInstanceOf(SupplierRunner);
+        expect(moduleRef.get(DryRunExecutor)).toBeInstanceOf(DryRunExecutor);
+        expect(jest.getTimerCount()).toBe(0);
+        await moduleRef.close();
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(touched).toEqual([]);
+    });
+
+    it('opens no HTTP port and runs one pass', () => {
+      const main = readFileSync(
+        join(HERE, 'runner', 'supplier-runner.main.ts'),
+        'utf8',
+      );
+      expect(main).toMatch(/createApplicationContext\(SupplierRunnerModule/);
+      expect(main).not.toMatch(/NestFactory\.create\(|\.listen\(/);
+      expect(main).not.toMatch(/setInterval|while\s*\(true\)/);
+      const pkg = JSON.parse(
+        readFileSync(join(API_ROOT, 'package.json'), 'utf8'),
+      ) as {
+        scripts: Record<string, string>;
+      };
+      expect(pkg.scripts['supplier:runner']).toBe(
+        'node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js',
+      );
+      // No other script starts it (not part of start, build or deploy).
+      const others = Object.entries(pkg.scripts).filter(
+        ([name, cmd]) =>
+          name !== 'supplier:runner' &&
+          /supplier-runner|supplier:runner/.test(cmd),
+      );
+      expect(others).toEqual([]);
+    });
+  });
+
+  describe('imports across the boundary', () => {
+    it('nothing outside the module imports a phase-1 file, except app.module', () => {
+      const importers = walk(SRC)
+        .filter((f) => !inPhase1(f))
+        .filter((f) => importsOf(f).local.some(inPhase1))
+        .map(rel);
+      expect(importers).toEqual(['app.module.ts']);
+    });
+
+    it('phase 1 imports only this short list from the rest of the platform', () => {
+      const outside = new Set<string>();
+      for (const file of PHASE1_SOURCES) {
+        for (const i of importsOf(file).local)
+          if (!inPhase1(i)) outside.add(rel(i));
+      }
+      expect([...outside].sort()).toEqual([
+        'common/crypto/crypto.module.ts',
+        'common/crypto/crypto.service.ts',
+        'common/decorators/index.ts',
+        'common/guards/require-app.guard.ts',
+        'common/guards/roles.guard.ts',
+        'common/guards/user-throttler.guard.ts',
+        'common/guards/verified-account.guard.ts',
+        'common/ops/job-log.ts',
+        'modules/importer/media/ip-policy.ts',
+        'modules/security/dto/security.dto.ts',
+        'modules/security/reauth.service.ts',
+        'modules/security/request-meta.ts',
+        'modules/security/security-audit.service.ts',
+        'prisma/prisma.module.ts',
+        'prisma/prisma.service.ts',
+      ]);
+    });
+
+    it('uses no HTTP client package: supplier calls go through SupplierHttp only', () => {
+      const users: string[] = [];
+      for (const file of PHASE1_SOURCES) {
+        const { packages } = importsOf(file);
+        const text = readFileSync(file, 'utf8');
+        if (
+          packages.some((p) =>
+            /^(axios|node-fetch|undici|got|superagent|http|node:http|https|node:https)$/.test(
+              p,
+            ),
+          ) ||
+          /\bfetch\s*\(/.test(text)
+        ) {
+          users.push(rel(file));
+        }
+      }
+      expect(users).toEqual([
+        'modules/supplier-sync/connectors/supplier-http.ts',
+      ]);
+    });
+
+    it('reads no environment switch for hosts, TLS or private addresses', () => {
+      for (const file of PHASE1_SOURCES) {
+        const text = code(file);
+        const env = [...text.matchAll(/process\.env\.([A-Z0-9_]+)/g)].map(
+          (m) => m[1],
+        );
+        // The only read: refusing to run when TLS checks were switched off.
+        expect([
+          rel(file),
+          env.filter((e) => e !== 'NODE_TLS_REJECT_UNAUTHORIZED'),
+        ]).toEqual([rel(file), []]);
+        expect([rel(file), /rejectUnauthorized:\s*false/.test(text)]).toEqual([
+          rel(file),
+          false,
+        ]);
+      }
+    });
+  });
+
+  describe('S5: what phase 1 writes', () => {
+    const texts = PHASE1_SOURCES.map((f) => [rel(f), code(f)] as const);
+
+    it('uses only the six supplier delegates, plus reads of the store row and the app row', () => {
+      const used = new Map<string, Set<string>>();
+      for (const [, text] of texts) {
+        for (const m of text.matchAll(
+          /\b(?:prisma|tx|db|client)\s*\.\s*([a-zA-Z]+)\s*\.\s*([a-zA-Z]+)\s*\(/g,
+        )) {
+          if (!used.has(m[1])) used.set(m[1], new Set());
+          used.get(m[1])!.add(m[2]);
+        }
+      }
+      expect([...used.keys()].sort()).toEqual(
+        [...SUPPLIER_DELEGATES, 'store', 'storeApp'].sort(),
+      );
+      expect([...used.get('store')!]).toEqual(['findUnique']);
+      // The runner's own "is the app still on" check: one read, no write.
+      expect([...used.get('storeApp')!]).toEqual(['findUnique']);
+    });
+
+    it('names only supplier tables in raw SQL', () => {
+      const tables = new Set<string>();
+      let statements = 0;
+      for (const [, text] of texts) {
+        for (const m of text.matchAll(
+          /\$(?:executeRaw|queryRaw)(?:Unsafe)?\s*(?:<[^>]*>)?\s*`([^`]*)`/g,
+        )) {
+          statements += 1;
+          for (const t of m[1].matchAll(/"([A-Z][A-Za-z]+)"/g))
+            tables.add(t[1]);
+        }
+        expect(text).not.toMatch(/\$(?:executeRaw|queryRaw)Unsafe/);
+      }
+      expect(statements).toBeGreaterThanOrEqual(3);
+      expect([...tables].sort()).toEqual([
+        'SupplierCategoryMap',
+        'SupplierModel',
+        'SupplierVariant',
+      ]);
+    });
+
+    it('never names a product, order or price column of the shop', () => {
+      for (const [file, text] of texts) {
+        const hit = text.match(
+          /\bcost_price\b|\bproductVariant\b|\bProductVariant\b|\bcreatorCategory\b|\bproductImage\b|\borderItem\b/,
+        );
+        expect([file, hit?.[0] ?? null]).toEqual([file, null]);
+        // A bare `sku:` key next to a database client would be a shop column
+        // (the ledger column is `supplier_sku`). Connector files hold no client.
+        if (/\b(prisma|tx)\./.test(text)) {
+          expect([file, /(?<![_a-zA-Z.])sku\s*:\s/.test(text)]).toEqual([
+            file,
+            false,
+          ]);
+        }
+      }
+    });
+
+    it('reads the encrypted login in two places only', () => {
+      const readers = texts
+        .filter(([, text]) => /credentials_enc:\s*true/.test(text))
+        .map(([file]) => file);
+      expect(readers.sort()).toEqual([
+        'modules/supplier-sync/connection/supplier-connection.service.ts',
+        'modules/supplier-sync/runner/supplier-runner.ts',
+      ]);
+      expect(
+        readFileSync(join(SRC, 'prisma', 'prisma.service.ts'), 'utf8'),
+      ).toMatch(/supplierConnection:\s*\{\s*credentials_enc:\s*true\s*\}/);
+    });
+
+    it('never logs a request body, a credential or a header', () => {
+      for (const [file, text] of texts) {
+        for (const m of text.matchAll(
+          /(?:logger|console)\.(?:log|warn|error|debug|verbose)\(([^;]*)\);/g,
+        )) {
+          expect([
+            file,
+            /creds|password|username|token|headers|body|dto\b/i.test(m[1]),
+          ]).toEqual([file, false]);
+        }
+        expect([file, /console\.(log|warn|error|debug)\(/.test(text)]).toEqual([
+          file,
+          false,
+        ]);
+      }
+    });
+  });
+
+  describe('the migration', () => {
+    const dir = join(
+      API_ROOT,
+      'prisma',
+      'migrations',
+      '20261213120000_supplier_sync_ledger',
+    );
+    const sql = readFileSync(join(dir, 'migration.sql'), 'utf8').replace(
+      /^\s*--.*$/gm,
+      '',
+    );
+
+    it('creates the six supplier tables and nothing else', () => {
+      const created = [...sql.matchAll(/CREATE TABLE "([^"]+)"/g)].map(
+        (m) => m[1],
+      );
+      expect(created.sort()).toEqual([...SUPPLIER_TABLES].sort());
+      // Statement starts only: `ON DELETE CASCADE` of a new foreign key is fine.
+      expect(sql).not.toMatch(
+        /^\s*(DROP|TRUNCATE|UPDATE|DELETE|INSERT|CREATE TYPE|ALTER TYPE)\b/m,
+      );
+    });
+
+    it('alters and indexes only its own tables and references none of the platform', () => {
+      const touched = [
+        ...sql.matchAll(/ALTER TABLE "([^"]+)"/g),
+        ...sql.matchAll(/\bON "([^"]+)"\s*\(/g),
+        ...sql.matchAll(/REFERENCES "([^"]+)"/g),
+      ].map((m) => m[1]);
+      expect(touched.length).toBeGreaterThan(10);
+      expect(touched.filter((t) => !SUPPLIER_TABLES.includes(t))).toEqual([]);
+    });
+
+    it('allows one active run per connection and does not wait long for a lock', () => {
+      expect(sql).toMatch(
+        /CREATE UNIQUE INDEX "SupplierSyncRun_one_active_per_connection"[\s\S]*?WHERE "status" IN \('QUEUED',\s*'RUNNING'\)/,
+      );
+      expect(sql).toMatch(/SET lock_timeout = '5s'/);
+    });
+
+    it('matches the schema: no supplier column on an existing model, no relation into the platform', () => {
+      const schema = readFileSync(
+        join(API_ROOT, 'prisma', 'schema.prisma'),
+        'utf8',
+      );
+      const models = [...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)];
+      const supplier = models.filter((m) => SUPPLIER_TABLES.includes(m[1]));
+      expect(supplier).toHaveLength(6);
+      const known = new Set(models.map((m) => m[1]));
+      for (const [, name, body] of supplier) {
+        for (const line of body.split('\n')) {
+          const type = /^\s+\w+\s+(\w+)/.exec(line)?.[1];
+          if (type && known.has(type)) {
+            expect([name, SUPPLIER_TABLES.includes(type)]).toEqual([
+              name,
+              true,
+            ]);
+          }
+        }
+      }
+      for (const [, name, body] of models) {
+        if (SUPPLIER_TABLES.includes(name) || name === 'SupplierListing')
+          continue;
+        const hit = SUPPLIER_TABLES.find((t) =>
+          new RegExp(`\\b${t}\\b`).test(body),
+        );
+        expect([name, hit ?? null]).toEqual([name, null]);
+      }
+    });
+  });
+});

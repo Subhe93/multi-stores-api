@@ -19,6 +19,9 @@ import { PrismaClient } from '@prisma/client';
  *     importer, so the column is kept out of all of them; only the owner
  *     product read / update / duplicate and the storefront product page
  *     opt in.
+ *   - SupplierConnection.credentials_enc: the encrypted supplier login of
+ *     the supplier_sync app. Only the verify call and the sync runner opt
+ *     in, each with an explicit select.
  * The generated types still list these columns, so treat them as absent
  * unless the query opted in.
  */
@@ -27,6 +30,7 @@ export const PRISMA_GLOBAL_OMIT = {
   order: { tracking_context: true },
   productTranslation: { email_note: true },
   productImage: { alt_translations: true },
+  supplierConnection: { credentials_enc: true },
 } as const;
 
 @Injectable()
