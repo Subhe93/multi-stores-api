@@ -1,0 +1,294 @@
+// Settings of the `catalog_quote` store app, kept in StoreApp.settings
+// (plans/namez-business/PHASE6-DESIGN.md, section 1.2). Three pure readers,
+// like the other apps: a strict validation for the write, a lenient parse for
+// the runtime (odd values fall back to the default, never throws) and the
+// projector of the public storefront payload.
+//
+// Phase 7 adds `tiers`, `tier_scope`, `from_basis` and `stock_display` here;
+// until then the strict validator refuses them like any unknown key.
+
+export type FormPhoneMode = 'optional' | 'required' | 'hidden';
+export type QuoteMailLocale = 'sv' | 'en';
+
+export interface QuoteMailTexts {
+  owner_subject?: string;
+  owner_intro?: string;
+  customer_subject?: string;
+  customer_intro?: string;
+}
+
+export interface CatalogQuoteSettings {
+  /** Only value. Catalog mode = the app is in effect; no second switch. */
+  mode: 'catalog';
+  /** Only value in this version ('login_only' is a later step). */
+  price_visibility: 'public';
+  org_number_required: boolean;
+  form: {
+    phone: FormPhoneMode;
+    needed_by: boolean;
+    print_choice: boolean;
+  };
+  /** Link of the privacy line of the form (a path of the store). */
+  privacy_path: string;
+  /** Prefix of the request number, e.g. 'OF' in 'OF-2026-0001'. */
+  number_prefix: string;
+  /** Own subject / intro per mail language; absent = built-in text. */
+  mail: Partial<Record<QuoteMailLocale, QuoteMailTexts>>;
+}
+
+export const CATALOG_QUOTE_DEFAULTS: CatalogQuoteSettings = {
+  mode: 'catalog',
+  price_visibility: 'public',
+  org_number_required: false,
+  form: { phone: 'optional', needed_by: true, print_choice: true },
+  privacy_path: '/legal/privacy',
+  number_prefix: 'OF',
+  mail: {},
+};
+
+/** Keys of the settings that reach the public storefront payload. */
+export const CATALOG_QUOTE_PUBLIC_KEYS = [
+  'mode',
+  'price_visibility',
+  'org_number_required',
+  'form',
+  'privacy_path',
+] as const;
+
+export const MAIL_SUBJECT_MAX = 150;
+export const MAIL_INTRO_MAX = 1000;
+export const PRIVACY_PATH_MAX = 200;
+
+const TOP_KEYS = new Set<string>([
+  'mode',
+  'price_visibility',
+  'org_number_required',
+  'form',
+  'privacy_path',
+  'number_prefix',
+  'mail',
+]);
+const FORM_KEYS = new Set<string>(['phone', 'needed_by', 'print_choice']);
+const MAIL_LOCALES = new Set<string>(['sv', 'en']);
+const MAIL_TEXT_KEYS = [
+  'owner_subject',
+  'owner_intro',
+  'customer_subject',
+  'customer_intro',
+] as const;
+const PHONE_MODES = new Set<string>(['optional', 'required', 'hidden']);
+const PLACEHOLDER = /\{([^{}]*)\}/g;
+const OWNER_PLACEHOLDERS = new Set(['number', 'store', 'company']);
+// The customer mail goes to an address the visitor typed: no text typed by
+// the visitor ({company}) may be placed into it.
+const CUSTOMER_PLACEHOLDERS = new Set(['number', 'store']);
+
+const isCustomerText = (key: string): boolean => key.startsWith('customer_');
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+const isPrefix = (v: unknown): v is string =>
+  typeof v === 'string' && /^[A-Z]{1,6}$/.test(v);
+
+/**
+ * A path of the store: one leading slash, no scheme, no protocol-relative
+ * form, no backslash, no whitespace or control character.
+ */
+function isPrivacyPath(v: unknown): v is string {
+  return (
+    typeof v === 'string' &&
+    v.length <= PRIVACY_PATH_MAX &&
+    /^\/(?!\/)[^\s\\]*$/.test(v) &&
+    // No control character (code below 0x20, or DEL).
+    ![...v].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)
+  );
+}
+
+function subjectProblem(v: unknown, customer: boolean): string | null {
+  if (typeof v !== 'string') return 'must be text.';
+  if (v.length > MAIL_SUBJECT_MAX)
+    return `must be at most ${MAIL_SUBJECT_MAX} characters.`;
+  if (/[<>\r\n]/.test(v)) return 'must not contain <, > or a line break.';
+  return placeholderProblem(v, customer);
+}
+
+function introProblem(v: unknown, customer: boolean): string | null {
+  if (typeof v !== 'string') return 'must be text.';
+  if (v.length > MAIL_INTRO_MAX)
+    return `must be at most ${MAIL_INTRO_MAX} characters.`;
+  return placeholderProblem(v, customer);
+}
+
+function placeholderProblem(v: string, customer: boolean): string | null {
+  const known = customer ? CUSTOMER_PLACEHOLDERS : OWNER_PLACEHOLDERS;
+  for (const m of v.matchAll(PLACEHOLDER)) {
+    if (!known.has(m[1])) {
+      return customer
+        ? 'may only use the placeholders {number} and {store}.'
+        : 'may only use the placeholders {number}, {store} and {company}.';
+    }
+  }
+  return null;
+}
+
+/** Strict validation of a settings write. Unknown keys are refused. */
+export function validateCatalogQuoteSettings(raw: unknown): {
+  ok: boolean;
+  errors: string[];
+} {
+  if (!isRecord(raw)) {
+    return { ok: false, errors: ['settings must be an object.'] };
+  }
+  const errors: string[] = [];
+  for (const key of Object.keys(raw)) {
+    if (!TOP_KEYS.has(key)) errors.push(`Unknown setting "${key}".`);
+  }
+  if ('mode' in raw && raw.mode !== 'catalog') {
+    errors.push('mode must be "catalog".');
+  }
+  if ('price_visibility' in raw && raw.price_visibility !== 'public') {
+    errors.push(
+      raw.price_visibility === 'login_only'
+        ? 'price_visibility "login_only" is not available yet.'
+        : 'price_visibility must be "public".',
+    );
+  }
+  if (
+    'org_number_required' in raw &&
+    typeof raw.org_number_required !== 'boolean'
+  ) {
+    errors.push('org_number_required must be true or false.');
+  }
+  if ('form' in raw) {
+    if (!isRecord(raw.form)) {
+      errors.push('form must be an object.');
+    } else {
+      for (const key of Object.keys(raw.form)) {
+        if (!FORM_KEYS.has(key)) errors.push(`Unknown setting "form.${key}".`);
+      }
+      const f = raw.form;
+      if (
+        'phone' in f &&
+        !(typeof f.phone === 'string' && PHONE_MODES.has(f.phone))
+      ) {
+        errors.push('form.phone must be "optional", "required" or "hidden".');
+      }
+      if ('needed_by' in f && typeof f.needed_by !== 'boolean') {
+        errors.push('form.needed_by must be true or false.');
+      }
+      if ('print_choice' in f && typeof f.print_choice !== 'boolean') {
+        errors.push('form.print_choice must be true or false.');
+      }
+    }
+  }
+  if ('privacy_path' in raw && !isPrivacyPath(raw.privacy_path)) {
+    errors.push(
+      `privacy_path must be a path that starts with "/" (at most ${PRIVACY_PATH_MAX} characters).`,
+    );
+  }
+  if ('number_prefix' in raw && !isPrefix(raw.number_prefix)) {
+    errors.push('number_prefix must be 1 to 6 capital letters (A-Z).');
+  }
+  if ('mail' in raw) {
+    if (!isRecord(raw.mail)) {
+      errors.push('mail must be an object.');
+    } else {
+      for (const [locale, texts] of Object.entries(raw.mail)) {
+        if (!MAIL_LOCALES.has(locale)) {
+          errors.push(`Unknown setting "mail.${locale}".`);
+          continue;
+        }
+        if (!isRecord(texts)) {
+          errors.push(`mail.${locale} must be an object.`);
+          continue;
+        }
+        for (const [key, value] of Object.entries(texts)) {
+          if (!(MAIL_TEXT_KEYS as readonly string[]).includes(key)) {
+            errors.push(`Unknown setting "mail.${locale}.${key}".`);
+            continue;
+          }
+          const problem = key.endsWith('_subject')
+            ? subjectProblem(value, isCustomerText(key))
+            : introProblem(value, isCustomerText(key));
+          if (problem) errors.push(`mail.${locale}.${key} ${problem}`);
+        }
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function parseMailTexts(raw: unknown): QuoteMailTexts | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: QuoteMailTexts = {};
+  for (const key of MAIL_TEXT_KEYS) {
+    const value = raw[key];
+    const problem = key.endsWith('_subject')
+      ? subjectProblem(value, isCustomerText(key))
+      : introProblem(value, isCustomerText(key));
+    if (!problem && typeof value === 'string' && value.trim() !== '') {
+      out[key] = value;
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Lenient read: anything odd is the default. Never throws. */
+export function parseCatalogQuoteSettings(raw: unknown): CatalogQuoteSettings {
+  const r = isRecord(raw) ? raw : {};
+  const f = isRecord(r.form) ? r.form : {};
+  const d = CATALOG_QUOTE_DEFAULTS;
+  const mail: CatalogQuoteSettings['mail'] = {};
+  if (isRecord(r.mail)) {
+    for (const locale of ['sv', 'en'] as const) {
+      const texts = parseMailTexts(r.mail[locale]);
+      if (texts) mail[locale] = texts;
+    }
+  }
+  return {
+    mode: 'catalog',
+    price_visibility: 'public',
+    org_number_required:
+      typeof r.org_number_required === 'boolean'
+        ? r.org_number_required
+        : d.org_number_required,
+    form: {
+      phone:
+        typeof f.phone === 'string' && PHONE_MODES.has(f.phone)
+          ? (f.phone as FormPhoneMode)
+          : d.form.phone,
+      needed_by:
+        typeof f.needed_by === 'boolean' ? f.needed_by : d.form.needed_by,
+      print_choice:
+        typeof f.print_choice === 'boolean'
+          ? f.print_choice
+          : d.form.print_choice,
+    },
+    privacy_path: isPrivacyPath(r.privacy_path)
+      ? r.privacy_path
+      : d.privacy_path,
+    number_prefix: isPrefix(r.number_prefix)
+      ? r.number_prefix
+      : d.number_prefix,
+    mail,
+  };
+}
+
+/**
+ * Projector of the public storefront payload: the whitelisted keys, parsed
+ * leniently with defaults filled. Number prefix and mail texts never leave.
+ */
+export function catalogQuotePublicSettings(
+  picked: Record<string, unknown>,
+): Record<string, unknown> {
+  const s = parseCatalogQuoteSettings(picked);
+  return {
+    mode: s.mode,
+    price_visibility: s.price_visibility,
+    org_number_required: s.org_number_required,
+    form: { ...s.form },
+    privacy_path: s.privacy_path,
+  };
+}

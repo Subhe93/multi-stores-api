@@ -4085,3 +4085,126 @@ model SupplierCategoryMap {
 
   @@unique([connection_id, supplier_cat_id])
 }
+
+// -- catalog_quote app: quote requests ----------------------------------------
+// (plans/namez-business/PHASE6-DESIGN.md, section 2) Written only by the
+// catalog-quote module. No relation to Store / Product / ProductVariant on
+// purpose: no lock and no referential check on any existing table; a line
+// keeps its own snapshot of what was requested.
+
+model QuoteRequest {
+  id                   String    @id @default(uuid())
+  store_id             String
+  seq_year             Int
+  seq_no               Int
+  // Display number, e.g. 'OF-2026-0001'.
+  number               String    @db.VarChar(24)
+  // 'NEW' | 'IN_PROGRESS' | 'QUOTED' | 'WON' | 'LOST' | 'SPAM'
+  status               String    @default("NEW") @db.VarChar(16)
+  name                 String    @db.VarChar(120)
+  company              String    @db.VarChar(160)
+  org_number           String?   @db.VarChar(32)
+  email                String    @db.VarChar(254)
+  phone                String?   @db.VarChar(40)
+  // At most 4000 characters (checked by the DTO).
+  message              String?
+  needed_by            DateTime? @db.Date
+  // 'NONE' | 'PRINT' | 'EMBROIDERY' | 'UNSURE'
+  print_choice         String?   @db.VarChar(16)
+  locale               String    @db.VarChar(8)
+  host                 String?   @db.VarChar(253)
+  market_id            String?
+  currency             String    @db.VarChar(3)
+  total_pieces         Int
+  estimated_total      Decimal   @db.Decimal(14, 2)
+  // {v, band} of the price function: {v: 1, band: 'none'} in phase 6.
+  pricing              Json      @default("{}")
+  // HMAC of day + client address with the store's salt. Never the address.
+  ip_hash              String?   @db.VarChar(64)
+  idempotency_key      String    @db.VarChar(64)
+  // sha256 of the canonical request body, to tell a replay from a reuse.
+  payload_hash         String    @db.VarChar(64)
+  // 'PENDING' | 'SENT' | 'FAILED'
+  mail_owner_status    String    @default("PENDING") @db.VarChar(12)
+  mail_owner_at        DateTime?
+  mail_customer_status String    @default("PENDING") @db.VarChar(12)
+  mail_customer_at     DateTime?
+  internal_note        String?
+  created_at           DateTime  @default(now())
+  updated_at           DateTime  @updatedAt
+
+  lines  QuoteRequestLine[]
+  events QuoteRequestEvent[]
+
+  @@unique([store_id, idempotency_key])
+  @@unique([store_id, seq_year, seq_no])
+  @@index([store_id, status, created_at])
+  @@index([store_id, created_at])
+  @@index([store_id, ip_hash, created_at])
+  @@index([created_at])
+}
+
+model QuoteRequestLine {
+  id              String  @id @default(uuid())
+  request_id      String
+  store_id        String
+  position        Int
+  // Plain ids, no foreign key: the snapshot below is what the request keeps.
+  product_id      String
+  variant_id      String?
+  title           String  @db.VarChar(300)
+  product_slug    String? @db.VarChar(300)
+  // Article number: supplier sku from ProductVariant.external_ref
+  // ('sup:<connector>:variant:<sku>'), else the variant sku.
+  supplier_ref    String? @db.VarChar(96)
+  // Model code: Product.mpn, else Product.sku.
+  model_ref       String? @db.VarChar(96)
+  colour          String? @db.VarChar(120)
+  size            String? @db.VarChar(120)
+  // Labelled option map as shown at submit time.
+  options         Json?
+  image_url       String? @db.VarChar(1024)
+  quantity        Int
+  // Listed unit price before any band.
+  list_unit_price Decimal @db.Decimal(12, 2)
+  // Unit price after the band (equal to the listed price in phase 6).
+  unit_price      Decimal @db.Decimal(12, 2)
+  tier_label      String? @db.VarChar(40)
+  tier_pct        Decimal @default(0) @db.Decimal(5, 2)
+  line_total      Decimal @db.Decimal(14, 2)
+
+  request QuoteRequest @relation(fields: [request_id], references: [id], onDelete: Cascade)
+
+  @@index([request_id, position])
+}
+
+model QuoteRequestEvent {
+  id         String   @id @default(uuid())
+  request_id String
+  store_id   String
+  actor_id   String?
+  // 'SYSTEM' | 'OWNER' | 'ADMIN'
+  actor_role String   @default("SYSTEM") @db.VarChar(8)
+  // 'CREATED' | 'STATUS' | 'NOTE' | 'MAIL_OWNER' | 'MAIL_CUSTOMER' | 'RESEND'
+  type       String   @db.VarChar(16)
+  // Small facts only: {from, to}, {ok}, {target}. Never contact data, never the note text.
+  data       Json?
+  created_at DateTime @default(now())
+
+  request QuoteRequest @relation(fields: [request_id], references: [id], onDelete: Cascade)
+
+  @@index([request_id, created_at])
+}
+
+// Number sequence per store and year, plus the store's salt for ip_hash.
+model QuoteCounter {
+  id         String   @id @default(uuid())
+  store_id   String
+  year       Int
+  last_no    Int      @default(0)
+  ip_salt    String   @db.VarChar(64)
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  @@unique([store_id, year])
+}

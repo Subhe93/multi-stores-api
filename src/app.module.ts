@@ -63,6 +63,7 @@ import { ReviewsModule } from './modules/reviews/reviews.module';
 import { AbTestingModule } from './modules/ab-testing/ab-testing.module';
 import { SupplierListingModule } from './modules/supplier-sync/listing-index/supplier-listing.module';
 import { SupplierSyncModule } from './modules/supplier-sync/supplier-sync.module';
+import { CatalogQuoteModule } from './modules/catalog-quote/catalog-quote.module';
 import { ZohoMailModule } from './modules/zoho-mail/zoho-mail.module';
 import { OverviewModule } from './modules/overview/overview.module';
 import { StoreCustomersModule } from './modules/store-customers/store-customers.module';
@@ -165,6 +166,10 @@ import { ConsentLogModule } from './modules/consent-log/consent-log.module';
     // no executor, no timer, no work at load. Runs are executed by the
     // separate runner process (runner/supplier-runner.main.ts).
     SupplierSyncModule,
+    // catalog_quote app (Namez Business phase 6): quote requests and catalog
+    // mode. Global: it binds CATALOG_MODE_PORT, which OrdersService injects
+    // optionally. No work at load.
+    CatalogQuoteModule,
   ],
   providers: [
     // ThrottlerModule alone throttles nothing — only routes that explicitly

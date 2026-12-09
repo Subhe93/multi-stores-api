@@ -20,6 +20,7 @@ export const STORE_APP_KEYS = [
   'product_content',
   'ab_testing',
   'supplier_sync',
+  'catalog_quote',
 ] as const;
 
 export type StoreAppKey = (typeof STORE_APP_KEYS)[number];
@@ -223,6 +224,28 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
     requires_independent: true,
     depends_on: [],
     expose_settings_to_storefront: false,
+  },
+  // Namez Business phase 6 (plans/namez-business/PHASE6-DESIGN.md): catalog
+  // mode and quote requests. A store with this app in effect takes no orders
+  // (one server refusal on the order path) and collects quote requests
+  // instead: request basket, form, two mails, list in the dashboard.
+  // Independent-only. Off and unavailable by default: the admin makes it
+  // available per store, then the owner enables it. Only the listed keys
+  // reach the storefront payload; number prefix and mail texts stay private.
+  catalog_quote: {
+    key: 'catalog_quote',
+    name_key: 'catalog_quote.name',
+    description_key: 'catalog_quote.description',
+    requires_independent: true,
+    depends_on: [],
+    expose_settings_to_storefront: true,
+    public_settings_keys: [
+      'mode',
+      'price_visibility',
+      'org_number_required',
+      'form',
+      'privacy_path',
+    ],
   },
 };
 

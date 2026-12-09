@@ -213,6 +213,10 @@ import {
   type AbAttributionPort,
 } from '../../common/ports/ab-attribution.port';
 import {
+  CATALOG_MODE_PORT,
+  type CatalogModePort,
+} from '../../common/ports/catalog-mode.port';
+import {
   customerVatEvidence,
   decideTaxExemption,
   type ExemptionInputs,
@@ -841,6 +845,11 @@ export class OrdersService implements OnModuleInit {
     @Optional()
     @Inject(AB_ATTRIBUTION_PORT)
     private readonly abAttribution?: AbAttributionPort,
+    // catalog_quote app (Namez Business phase 6): optional and trailing for
+    // the same reason. Absent = no store is ever refused for catalog mode.
+    @Optional()
+    @Inject(CATALOG_MODE_PORT)
+    private readonly catalogMode?: CatalogModePort,
   ) {}
 
   /**
@@ -1380,6 +1389,10 @@ export class OrdersService implements OnModuleInit {
     // b2b app: PERSON unless the request asked for COMPANY and the store
     // accepts it (D1); the flag decides whether the `b2b` block is emitted.
     const b2bEnabled = await this.b2b.isEnabled(orderStore.id);
+    // catalog_quote app: a store in catalog mode takes no orders (409
+    // STORE_CATALOG_MODE). Synchronous peek at the app rows the line above
+    // has just loaded: no query, no await; nothing happens without the app.
+    this.catalogMode?.assertOrderable(orderStore.id);
     const resolvedBuyerType = b2bEnabled
       ? await this.b2b.resolveBuyerType(orderStore.id, buyerType)
       : 'PERSON';
