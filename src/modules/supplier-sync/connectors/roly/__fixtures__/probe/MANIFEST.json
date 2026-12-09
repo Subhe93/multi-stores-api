@@ -1,0 +1,25 @@
+{
+ "source": "probe",
+ "notice": "REAL SUPPLIER DATA, TRIMMED. Taken from the read-only probe on the production account of 2026-12-09 (plans/namez-business/PROBE-FINDINGS.md). Public catalogue data only: no login, no token, no price value, no stock quantity, no personal data.",
+ "probe_runs": [
+  "2026-12-09T20-12-59",
+  "2026-12-09T20-16-00"
+ ],
+ "files": {
+  "catalog.en-GB.probe.json": "The 3 catalogue rows the probe kept (one Stamina model, NE2035), getcatalog v2.4, en-GB, in the real envelope { item: [...] }.",
+  "tree.roly.en-GB.probe.json": "The 2 top-level nodes the probe kept of the Roly category tree, en-GB (root array, as sent; branchorder ends with a carriage return).",
+  "shapes.probe.json": "Field names and JSON types per call, reduced from both probe.json files (no counts, no values)."
+ },
+ "trimmed": {
+  "description": "The probe clipped it to 80 characters; the fixture keeps those 80 characters.",
+  "detailsimages": "The probe clipped the list after its first address; the fixture keeps the first, complete address only. The separator ',' is known from the probe summary.",
+  "categorytree": "The probe cut the third level to a marker; the fixture ends the branch with an empty list."
+ },
+ "not_in_this_set": {
+  "sv-SE rows": "The probe compared them with en-GB (6 of 7 rows differ) but stored none.",
+  "price rows": "Shape only (shapes.probe.json, call pricelist). One Stamina model, range list. No Roly model was priced.",
+  "stock rows": "Shape only (shapes.probe.json, call getuserstock).",
+  "model ids": "Shape only (an array of strings)."
+ },
+ "date": "2026-12-09"
+}

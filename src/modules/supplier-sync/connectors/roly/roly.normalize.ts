@@ -253,6 +253,46 @@ function rowTreeIds(v: unknown, out: string[], depth = 0): void {
   }
 }
 
+/** An amount with an optional unit word: '0,0625 kg', '12.50 kg', '0.150'. */
+const AMOUNT_WITH_UNIT = /^(\d{1,9}(?:[.,]\d{1,8})?)\s*([A-Za-z]{1,8})?$/;
+/** A unit word alone: 'kg' (the documented reading of `weightunit`). */
+const UNIT_WORD = /^[A-Za-z]{1,8}$/;
+
+interface Weight {
+  weight: string | null;
+  weight_unit: string | null;
+  box_weight: string | null;
+}
+
+/**
+ * The two weight fields. Swagger reads `weightunit` as the unit of
+ * `weight`; the probe (2026-12-09) showed `weight` = gross weight of a full
+ * box ('12.50 kg') and `weightunit` = weight of one piece with a decimal
+ * comma ('0,0625 kg' = 12.50 / 200 box units). When `weightunit` holds an
+ * amount, it is the piece weight and `weight` is kept as the box weight;
+ * when it holds a unit word only, the documented reading stays.
+ */
+export function normalizeWeight(weightRaw: unknown, unitRaw: unknown): Weight {
+  const weightText = cleanText(weightRaw, 32);
+  const unitText = cleanText(unitRaw, 32);
+  const piece = unitText === null ? null : AMOUNT_WITH_UNIT.exec(unitText);
+  if (piece) {
+    return {
+      weight: piece[1].replace(',', '.'),
+      weight_unit: piece[2] ?? null,
+      box_weight: weightText,
+    };
+  }
+  const gross = weightText === null ? null : AMOUNT_WITH_UNIT.exec(weightText);
+  const unitWord =
+    unitText !== null && UNIT_WORD.test(unitText) ? unitText : null;
+  return {
+    weight: gross ? gross[1].replace(',', '.') : weightText,
+    weight_unit: unitWord ?? gross?.[2] ?? null,
+    box_weight: null,
+  };
+}
+
 export function normalizeCatalogRow(
   row: Row,
   opts: { mediaHostSuffixes: readonly string[] },
@@ -287,6 +327,7 @@ export function normalizeCatalogRow(
   const imageRaw = productImages[0] ?? null;
   const imageOk = imageRaw !== null && isAllowedMediaUrl(imageRaw, media);
   const color = normalizeColorData(row[F.colorData], media);
+  const weight = normalizeWeight(row[F.weight], row[F.weightUnit]);
   const outlet = flag(FLAG_FIELDS.outlet);
   const uncatalog = flag(FLAG_FIELDS.uncatalog);
   const children = flag(FLAG_FIELDS.children);
@@ -353,8 +394,9 @@ export function normalizeCatalogRow(
       step_qty: normalizeQty(row[F.stepQty]),
       pack_units: normalizeQty(row[F.packUnits]),
       box_units: normalizeQty(row[F.boxUnits]),
-      weight: cleanText(row[F.weight], 32),
-      weight_unit: cleanText(row[F.weightUnit], 16),
+      weight: weight.weight,
+      weight_unit: weight.weight_unit,
+      box_weight: weight.box_weight,
       box_size: cleanText(row[F.boxSize], 64),
       volume: cleanText(row[F.volume], 32),
       width: cleanText(row[F.width], 32),
@@ -621,7 +663,10 @@ export function normalizeCategoryTree(
  * One row of the price list. Amounts stay decimal strings (never floats).
  * The result is private data: see NormalizedPrice.
  */
-export function normalizePriceRow(row: Row): NormalizedPrice | null {
+export function normalizePriceRow(
+  row: Row,
+  opts: { assumedCurrency?: string } = {},
+): NormalizedPrice | null {
   const F = ROLY_FIELDS.price;
   const sku = keyCode(row[F.sku]);
   if (sku === null) return null;
@@ -670,10 +715,22 @@ export function normalizePriceRow(row: Row): NormalizedPrice | null {
   );
   const currencyText = cleanText(row[F.currency], 8);
   const currency = currencyText?.toUpperCase() ?? null;
+  // The probe saw `currency` null on every row; the manual says the lists
+  // are in EUR. An absent currency is the expected one (counted by the
+  // connector); a present but unreadable one stays null.
+  const assumed =
+    currencyText === null && opts.assumedCurrency !== undefined
+      ? opts.assumedCurrency
+      : null;
   return {
     sku,
     currency:
-      currency !== null && /^[A-Z]{3}$/.test(currency) ? currency : null,
+      assumed !== null
+        ? assumed
+        : currency !== null && /^[A-Z]{3}$/.test(currency)
+          ? currency
+          : null,
+    currency_assumed: assumed !== null,
     kind:
       customer.ranges.length > 0 || conf.ranges.length > 0 ? 'range' : 'fixed',
     customer,

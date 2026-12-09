@@ -305,8 +305,15 @@ export interface NormalizedVariant {
   step_qty: number | null;
   pack_units: number | null;
   box_units: number | null;
+  /** Weight of one piece as a decimal string with a point ('0.0625'). */
   weight: string | null;
+  /** Unit of `weight` ('kg'). */
   weight_unit: string | null;
+  /**
+   * Gross weight of a full box as sent ('12.50 kg'); null when the row
+   * carries no separate piece weight (the documented reading).
+   */
+  box_weight: string | null;
   box_size: string | null;
   volume: string | null;
   width: string | null;
@@ -338,8 +345,14 @@ export interface PriceTiers {
  */
 export interface NormalizedPrice {
   sku: string;
-  /** Three capital letters, else null. */
+  /**
+   * Three capital letters, else null. A row without any currency (the
+   * probe saw null on every row) carries the connector's expected currency
+   * and `currency_assumed`.
+   */
   currency: string | null;
+  /** The row named no currency; `currency` is the assumed one. */
+  currency_assumed: boolean;
   /** 'range' when any range price is present, else 'fixed'. */
   kind: 'fixed' | 'range';
   customer: PriceTiers;

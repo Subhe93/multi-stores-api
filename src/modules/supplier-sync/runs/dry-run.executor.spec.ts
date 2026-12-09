@@ -326,8 +326,8 @@ describe('dry run on the WSCLIENTS connector (in memory)', () => {
       expect(report.shape.fatal).toBeNull();
       expect(report.shape.unknown_fields).toEqual([]);
       expect(report.shape.envelopes).toEqual([
-        { key: 'POST pricelist', values: { root_array: 1 } },
-        { key: 'POST stock', values: { root_array: 1 } },
+        { key: 'POST pricelist', values: { 'key:pricelist': 1 } },
+        { key: 'POST stock', values: { 'key:stock': 1 } },
       ]);
       expect(report.shape.flag_vocab.map((f: Json) => f.key)).toEqual([
         'isforchildren',

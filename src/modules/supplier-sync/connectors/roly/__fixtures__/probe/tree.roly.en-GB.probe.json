@@ -1,0 +1,127 @@
+[
+ {
+  "category": "T-shirts and polo shirts",
+  "id": "cam_po",
+  "models": "69",
+  "parentCategory": "",
+  "parentId": "",
+  "brand": "roly",
+  "branchorder": "0\r",
+  "subcategories": [
+   {
+    "category": "T-shirts",
+    "id": "t_shirts",
+    "models": "50",
+    "parentCategory": "T-shirts and polo shirts",
+    "parentId": "cam_po",
+    "brand": "roly",
+    "branchorder": "0\r",
+    "subcategories": [
+     {
+      "category": "T-shirts",
+      "id": "cat",
+      "models": "8",
+      "parentCategory": "T-shirts",
+      "parentId": "t_shirts",
+      "brand": "roly",
+      "branchorder": "0\r",
+      "subcategories": []
+     },
+     {
+      "category": "Short sleeve T-shirts",
+      "id": "cam",
+      "models": "34",
+      "parentCategory": "T-shirts",
+      "parentId": "t_shirts",
+      "brand": "roly",
+      "branchorder": "1\r",
+      "subcategories": []
+     },
+     {
+      "category": "Long sleeve T-shirts",
+      "id": "cam_w",
+      "models": "7",
+      "parentCategory": "T-shirts",
+      "parentId": "t_shirts",
+      "brand": "roly",
+      "branchorder": "2\r",
+      "subcategories": []
+     }
+    ]
+   },
+   {
+    "category": "Polo shirts",
+    "id": "pol_s",
+    "models": "19",
+    "parentCategory": "T-shirts and polo shirts",
+    "parentId": "cam_po",
+    "brand": "roly",
+    "branchorder": "1\r",
+    "subcategories": [
+     {
+      "category": "Short sleeve polo shirts",
+      "id": "pmc",
+      "models": "15",
+      "parentCategory": "Polo shirts",
+      "parentId": "pol_s",
+      "brand": "roly",
+      "branchorder": "0\r",
+      "subcategories": []
+     },
+     {
+      "category": "Long sleeve polo shirts",
+      "id": "pol_w",
+      "models": "4",
+      "parentCategory": "Polo shirts",
+      "parentId": "pol_s",
+      "brand": "roly",
+      "branchorder": "1\r",
+      "subcategories": []
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "category": "Sweaters and Jackets",
+  "id": "sud_cha",
+  "models": "20",
+  "parentCategory": "",
+  "parentId": "",
+  "brand": "roly",
+  "branchorder": "1\r",
+  "subcategories": [
+   {
+    "category": "Sweater",
+    "id": "swe",
+    "models": "20",
+    "parentCategory": "Sweaters and Jackets",
+    "parentId": "sud_cha",
+    "brand": "roly",
+    "branchorder": "0\r",
+    "subcategories": [
+     {
+      "category": "Jumpers",
+      "id": "swe_sh",
+      "models": "10",
+      "parentCategory": "Sweater",
+      "parentId": "swe",
+      "brand": "roly",
+      "branchorder": "0\r",
+      "subcategories": []
+     },
+     {
+      "category": "Hoodies",
+      "id": "swe_h",
+      "models": "10",
+      "parentCategory": "Sweater",
+      "parentId": "swe",
+      "brand": "roly",
+      "branchorder": "1\r",
+      "subcategories": []
+     }
+    ]
+   }
+  ]
+ }
+]

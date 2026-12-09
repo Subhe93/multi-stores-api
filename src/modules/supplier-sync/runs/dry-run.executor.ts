@@ -1010,6 +1010,9 @@ export class DryRunExecutor {
         box_units: v.box_units,
         weight: v.weight,
         weight_unit: v.weight_unit,
+        // Only when the row carries a separate piece weight (probe shape):
+        // the hash of a row in the documented shape does not move.
+        ...(v.box_weight !== null ? { box_weight: v.box_weight } : {}),
         box_size: v.box_size,
         volume: v.volume,
         width: v.width,

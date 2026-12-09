@@ -1,5 +1,5 @@
 import { Readable } from 'stream';
-import { gzipSync } from 'zlib';
+import { brotliCompressSync, gzipSync } from 'zlib';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { installNetworkGuard } from '../testing/fake-roly-server.mockspec';
@@ -374,7 +374,7 @@ describe('SupplierHttp', () => {
         catalog: 'roly',
         'User-Agent': SUPPLIER_USER_AGENT,
         Accept: 'application/json',
-        'Accept-Encoding': 'gzip',
+        'Accept-Encoding': 'gzip, br',
         Authorization: 'Bearer tok-123',
       });
     });
@@ -532,8 +532,25 @@ describe('SupplierHttp', () => {
       );
     });
 
+    it('decodes Brotli (what the supplier sent the probe) with the cap on the decoded size', async () => {
+      const small = client({
+        headers: { 'content-encoding': 'br' },
+        body: [brotliCompressSync(Buffer.from('{"stock":[]}'))],
+      });
+      const res = await get(small.http, `https://${HOST}/api/model`);
+      expect(res.body.toString()).toBe('{"stock":[]}');
+      expect(res.bytes).toBe(12);
+      const bomb = client({
+        headers: { 'content-encoding': 'br' },
+        body: [brotliCompressSync(Buffer.alloc(50_000, 0x20))],
+      });
+      expect(await codeOf(get(bomb.http, `https://${HOST}/api/model`))).toBe(
+        'SUPPLIER_TOO_LARGE',
+      );
+    });
+
     it('refuses an encoding it does not decode', async () => {
-      const { http } = client({ headers: { 'content-encoding': 'br' } });
+      const { http } = client({ headers: { 'content-encoding': 'deflate' } });
       expect(await codeOf(get(http, `https://${HOST}/api/model`))).toBe(
         'SUPPLIER_NOT_JSON',
       );

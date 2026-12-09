@@ -13,6 +13,7 @@ import { CATALOG_VERSION, ROLY_CALLS } from './roly.calls';
 import {
   CATALOG_V2_4_FIELDS,
   ROLY_ENVELOPES,
+  ROLY_SHAPES_BY_PART,
   ROLY_FIELDS,
   ROLY_SHAPES,
   ROLY_SHAPES_SOURCE,
@@ -78,10 +79,11 @@ describe('Roly shape table (WSCLIENTS)', () => {
     const extract = readFixture<SwaggerExtract>('swagger-extract.json');
     const S = extract.schemas;
 
-    it('says its shapes are documented, not verified', () => {
+    it('stays documented while the Roly price tiers are not probed', () => {
+      expect(ROLY_SHAPES_BY_PART.price_roly_tiers).toBe('documented');
       expect(ROLY_SHAPES_SOURCE).toBe('documented');
       const src = readFileSync(join(__dirname, 'roly.shapes.ts'), 'utf8');
-      expect(src).toMatch(/!! DOCUMENTED, NOT VERIFIED !!/);
+      expect(src).toMatch(/!! PARTLY VERIFIED: PRICES OF ROLY NOT PROBED !!/);
     });
 
     it('holds every field of DataArticulosV1_5 with its type, and no other', () => {
@@ -545,7 +547,11 @@ describe('Roly shape table (WSCLIENTS)', () => {
       expect(required(ROLY_SHAPES.tree)).toEqual(['id']);
       expect(required(ROLY_SHAPES.price)).toEqual(['productcode']);
       expect(required(ROLY_SHAPES.stock)).toEqual(['sku']);
-      expect(ROLY_ENVELOPES).toEqual({ catalog: { arrayKey: 'item' } });
+      expect(ROLY_ENVELOPES).toEqual({
+        catalog: { arrayKey: 'item' },
+        price: { arrayKey: 'pricelist' },
+        stock: { arrayKey: 'stock' },
+      });
     });
   });
 });

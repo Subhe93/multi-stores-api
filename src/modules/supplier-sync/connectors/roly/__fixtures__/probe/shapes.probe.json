@@ -1,0 +1,871 @@
+{
+ "login": {
+  "status": 200,
+  "contentEncoding": "br",
+  "shape": {
+   "type": "object",
+   "fields": {
+    "token": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ "getmodelsidlist": {
+  "status": 200,
+  "contentEncoding": "br",
+  "shape": {
+   "type": "array",
+   "itemTypes": [
+    "string"
+   ]
+  }
+ },
+ "categories/tree": {
+  "status": 200,
+  "contentEncoding": "br",
+  "shape": {
+   "type": "array",
+   "rows": {
+    "category": {
+     "types": [
+      "string"
+     ]
+    },
+    "id": {
+     "types": [
+      "string"
+     ]
+    },
+    "models": {
+     "types": [
+      "string"
+     ]
+    },
+    "parentCategory": {
+     "types": [
+      "string"
+     ]
+    },
+    "parentId": {
+     "types": [
+      "string"
+     ]
+    },
+    "brand": {
+     "types": [
+      "string"
+     ]
+    },
+    "branchorder": {
+     "types": [
+      "string"
+     ]
+    },
+    "subcategories": {
+     "types": [
+      "array"
+     ],
+     "nested": {
+      "type": "array",
+      "rows": {
+       "category": {
+        "types": [
+         "string"
+        ]
+       },
+       "id": {
+        "types": [
+         "string"
+        ]
+       },
+       "models": {
+        "types": [
+         "string"
+        ]
+       },
+       "parentCategory": {
+        "types": [
+         "string"
+        ]
+       },
+       "parentId": {
+        "types": [
+         "string"
+        ]
+       },
+       "brand": {
+        "types": [
+         "string"
+        ]
+       },
+       "branchorder": {
+        "types": [
+         "string"
+        ]
+       },
+       "subcategories": {
+        "types": [
+         "array"
+        ],
+        "nested": {
+         "type": "array",
+         "rows": {
+          "category": {
+           "types": [
+            "string"
+           ]
+          },
+          "id": {
+           "types": [
+            "string"
+           ]
+          },
+          "models": {
+           "types": [
+            "string"
+           ]
+          },
+          "parentCategory": {
+           "types": [
+            "string"
+           ]
+          },
+          "parentId": {
+           "types": [
+            "string"
+           ]
+          },
+          "brand": {
+           "types": [
+            "string"
+           ]
+          },
+          "branchorder": {
+           "types": [
+            "string"
+           ]
+          },
+          "subcategories": {
+           "types": [
+            "array"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "categories/tree stamina": {
+  "status": 200,
+  "contentEncoding": "br",
+  "shape": {
+   "type": "array",
+   "rows": {
+    "category": {
+     "types": [
+      "string"
+     ]
+    },
+    "id": {
+     "types": [
+      "string"
+     ]
+    },
+    "models": {
+     "types": [
+      "string"
+     ]
+    },
+    "parentCategory": {
+     "types": [
+      "string"
+     ]
+    },
+    "parentId": {
+     "types": [
+      "string"
+     ]
+    },
+    "brand": {
+     "types": [
+      "string"
+     ]
+    },
+    "branchorder": {
+     "types": [
+      "string"
+     ]
+    },
+    "subcategories": {
+     "types": [
+      "array"
+     ],
+     "nested": {
+      "type": "array",
+      "rows": {
+       "category": {
+        "types": [
+         "string"
+        ]
+       },
+       "id": {
+        "types": [
+         "string"
+        ]
+       },
+       "models": {
+        "types": [
+         "string"
+        ]
+       },
+       "parentCategory": {
+        "types": [
+         "string"
+        ]
+       },
+       "parentId": {
+        "types": [
+         "string"
+        ]
+       },
+       "brand": {
+        "types": [
+         "string"
+        ]
+       },
+       "branchorder": {
+        "types": [
+         "string"
+        ]
+       },
+       "subcategories": {
+        "types": [
+         "array"
+        ],
+        "nested": {
+         "type": "array",
+         "rows": {
+          "category": {
+           "types": [
+            "string"
+           ]
+          },
+          "id": {
+           "types": [
+            "string"
+           ]
+          },
+          "models": {
+           "types": [
+            "string"
+           ]
+          },
+          "parentCategory": {
+           "types": [
+            "string"
+           ]
+          },
+          "parentId": {
+           "types": [
+            "string"
+           ]
+          },
+          "brand": {
+           "types": [
+            "string"
+           ]
+          },
+          "branchorder": {
+           "types": [
+            "string"
+           ]
+          },
+          "subcategories": {
+           "types": [
+            "array"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "getcatalog en-GB": {
+  "status": 200,
+  "contentEncoding": "br",
+  "shape": {
+   "type": "object",
+   "fields": {
+    "item": {
+     "type": "array",
+     "rows": {
+      "itemcode": {
+       "types": [
+        "string"
+       ]
+      },
+      "itemname": {
+       "types": [
+        "string"
+       ]
+      },
+      "eancode": {
+       "types": [
+        "string"
+       ]
+      },
+      "eanpack": {
+       "types": [
+        "string"
+       ]
+      },
+      "eanbox": {
+       "types": [
+        "string"
+       ]
+      },
+      "measures": {
+       "types": [
+        "string"
+       ]
+      },
+      "modelcode": {
+       "types": [
+        "string"
+       ]
+      },
+      "modelid": {
+       "types": [
+        "string"
+       ]
+      },
+      "modelname": {
+       "types": [
+        "string"
+       ]
+      },
+      "description": {
+       "types": [
+        "string"
+       ]
+      },
+      "composition": {
+       "types": [
+        "string"
+       ]
+      },
+      "observations": {
+       "types": [
+        "string"
+       ]
+      },
+      "moq": {
+       "types": [
+        "string"
+       ]
+      },
+      "stepqty": {
+       "types": [
+        "string"
+       ]
+      },
+      "packunits": {
+       "types": [
+        "string"
+       ]
+      },
+      "boxunits": {
+       "types": [
+        "string"
+       ]
+      },
+      "familycode": {
+       "types": [
+        "string"
+       ]
+      },
+      "family": {
+       "types": [
+        "string"
+       ]
+      },
+      "gendercode": {
+       "types": [
+        "string"
+       ]
+      },
+      "gender": {
+       "types": [
+        "string"
+       ]
+      },
+      "sizecode": {
+       "types": [
+        "string"
+       ]
+      },
+      "sizename": {
+       "types": [
+        "string"
+       ]
+      },
+      "colorcode": {
+       "types": [
+        "string"
+       ]
+      },
+      "colorname": {
+       "types": [
+        "string"
+       ]
+      },
+      "collections": {
+       "types": [
+        "string"
+       ]
+      },
+      "productimage": {
+       "types": [
+        "string"
+       ]
+      },
+      "modelimage": {
+       "types": [
+        "string"
+       ]
+      },
+      "childimage": {
+       "types": [
+        "string"
+       ]
+      },
+      "detailsimages": {
+       "types": [
+        "string"
+       ]
+      },
+      "viewsimages": {
+       "types": [
+        "string"
+       ]
+      },
+      "otherimages": {
+       "types": [
+        "string"
+       ]
+      },
+      "isforchildren": {
+       "types": [
+        "string"
+       ]
+      },
+      "isnovelty": {
+       "types": [
+        "string"
+       ]
+      },
+      "isoutlet": {
+       "types": [
+        "string"
+       ]
+      },
+      "uncatalog": {
+       "types": [
+        "string"
+       ]
+      },
+      "packincr": {
+       "types": [
+        "string"
+       ]
+      },
+      "unitsincr": {
+       "types": [
+        "string"
+       ]
+      },
+      "boxsize": {
+       "types": [
+        "string"
+       ]
+      },
+      "weight": {
+       "types": [
+        "string"
+       ]
+      },
+      "weightunit": {
+       "types": [
+        "string"
+       ]
+      },
+      "volume": {
+       "types": [
+        "string"
+       ]
+      },
+      "width": {
+       "types": [
+        "string"
+       ]
+      },
+      "height": {
+       "types": [
+        "string"
+       ]
+      },
+      "length": {
+       "types": [
+        "string"
+       ]
+      },
+      "taric": {
+       "types": [
+        "string"
+       ]
+      },
+      "madein": {
+       "types": [
+        "string"
+       ]
+      },
+      "canondigital": {
+       "types": [
+        "string"
+       ]
+      },
+      "brand": {
+       "types": [
+        "string"
+       ]
+      },
+      "originalbrand": {
+       "types": [
+        "string"
+       ]
+      },
+      "categories": {
+       "types": [
+        "string"
+       ]
+      },
+      "categoriesids": {
+       "types": [
+        "string"
+       ]
+      },
+      "categorytree": {
+       "types": [
+        "array"
+       ],
+       "nested": {
+        "type": "array",
+        "rows": {
+         "id": {
+          "types": [
+           "string"
+          ]
+         },
+         "category": {
+          "types": [
+           "string"
+          ]
+         },
+         "subcategory": {
+          "types": [
+           "array"
+          ],
+          "nested": {
+           "type": "array",
+           "rows": {
+            "id": {
+             "types": [
+              "string"
+             ]
+            },
+            "category": {
+             "types": [
+              "string"
+             ]
+            },
+            "subcategory": {
+             "types": [
+              "array"
+             ],
+             "nested": {
+              "type": "array"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      },
+      "colordata": {
+       "types": [
+        "object"
+       ],
+       "nested": {
+        "type": "object",
+        "fields": {
+         "hexcode": {
+          "type": "string"
+         },
+         "comphexcode": {
+          "type": "string"
+         },
+         "url": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "getuserstock": {
+  "status": 200,
+  "contentEncoding": "br",
+  "shape": {
+   "type": "object",
+   "fields": {
+    "stock": {
+     "type": "array",
+     "rows": {
+      "sku": {
+       "types": [
+        "string"
+       ]
+      },
+      "description": {
+       "types": [
+        "string"
+       ]
+      },
+      "onhand": {
+       "types": [
+        "string"
+       ]
+      },
+      "incoming": {
+       "types": [
+        "string"
+       ]
+      },
+      "state": {
+       "types": [
+        "string"
+       ]
+      },
+      "canteco": {
+       "types": [
+        "string"
+       ]
+      },
+      "brand": {
+       "types": [
+        "string"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ "pricelist": {
+  "status": 200,
+  "contentEncoding": "br",
+  "shape": {
+   "type": "object",
+   "fields": {
+    "pricelist": {
+     "type": "array",
+     "rows": {
+      "productcode": {
+       "types": [
+        "string"
+       ]
+      },
+      "model": {
+       "types": [
+        "string"
+       ]
+      },
+      "size": {
+       "types": [
+        "string"
+       ]
+      },
+      "color": {
+       "types": [
+        "string"
+       ]
+      },
+      "outlet": {
+       "types": [
+        "number"
+       ]
+      },
+      "shop": {
+       "types": [
+        "string"
+       ]
+      },
+      "currency": {
+       "types": [
+        "null"
+       ]
+      },
+      "type": {
+       "types": [
+        "string"
+       ]
+      },
+      "packincr": {
+       "types": [
+        "null"
+       ]
+      },
+      "unitsincr": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_box": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_pack": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_unit": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_box_conf": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_pack_conf": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_unit_conf": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_box_pvp": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_pack_pvp": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_unit_pvp": {
+       "types": [
+        "null"
+       ]
+      },
+      "price_1": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_2": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_3": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_4": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_1_conf": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_2_conf": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_3_conf": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_4_conf": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_1_pvp": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_2_pvp": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_3_pvp": {
+       "types": [
+        "number"
+       ]
+      },
+      "price_4_pvp": {
+       "types": [
+        "number"
+       ]
+      },
+      "limit_1": {
+       "types": [
+        "string"
+       ]
+      },
+      "limit_2": {
+       "types": [
+        "string"
+       ]
+      },
+      "limit_3": {
+       "types": [
+        "string"
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}

@@ -2,7 +2,7 @@ import { promises as dns } from 'dns';
 import * as https from 'https';
 import { isIP } from 'net';
 import { pipeline, Readable } from 'stream';
-import { createGunzip } from 'zlib';
+import { createBrotliDecompress, createGunzip } from 'zlib';
 // The address policy of the importer's SSRF-safe fetcher: a pure function,
 // imported and not edited.
 import { isDisallowedAddress } from '../../importer/media/ip-policy';
@@ -430,7 +430,9 @@ export class SupplierHttp {
     }
     headers['User-Agent'] = SUPPLIER_USER_AGENT;
     headers.Accept = 'application/json';
-    headers['Accept-Encoding'] = 'gzip';
+    // The probe of 2026-12-09 got Brotli from the supplier when it offered
+    // it; gzip is kept for servers that have no Brotli.
+    headers['Accept-Encoding'] = 'gzip, br';
     if (req.bearer !== undefined) {
       if (spec.isToken) {
         throw new SupplierError(
@@ -520,15 +522,16 @@ export class SupplierHttp {
       }
       const encoding = (flat['content-encoding'] ?? 'identity').toLowerCase();
       let source: AsyncIterable<Buffer | string> = res.body;
-      if (encoding === 'gzip' || encoding === 'x-gzip') {
-        const gunzip = createGunzip();
+      if (encoding === 'gzip' || encoding === 'x-gzip' || encoding === 'br') {
+        const decoder =
+          encoding === 'br' ? createBrotliDecompress() : createGunzip();
         // A reader that stops early (a size cap, a stopped run, a sink that
         // throws) destroys the response under the pipeline: the error that
         // follows reaches the loop below while it still reads, and must not
         // become an unhandled 'error' event of the process once it does not.
-        gunzip.on('error', () => undefined);
-        pipeline(Readable.from(res.body), gunzip, () => undefined);
-        source = gunzip;
+        decoder.on('error', () => undefined);
+        pipeline(Readable.from(res.body), decoder, () => undefined);
+        source = decoder;
       } else if (encoding !== 'identity') {
         throw new SupplierError(
           'SUPPLIER_NOT_JSON',

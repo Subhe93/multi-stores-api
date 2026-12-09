@@ -504,7 +504,8 @@ export class FakeRoly {
           const patch = this.priceOverride.get(String(p.Productcode));
           return patch ? { ...p, ...patch } : p;
         });
-      json(200, rows, gzip);
+      // The envelope the probe of 2026-12-09 saw.
+      json(200, { pricelist: rows }, gzip);
       return;
     }
     if (key === ROLY_CALLS.stock.key) {
@@ -514,11 +515,16 @@ export class FakeRoly {
       }
       json(
         200,
-        readFixture<Row[]>(`stock.${form.whscode}.documented.json`).filter(
-          (r) =>
-            this.brandMatches(form.brand, String(r.brand)) &&
-            !this.stockMissing.has(String(r.sku)),
-        ),
+        // The envelope the probe of 2026-12-09 saw.
+        {
+          stock: readFixture<Row[]>(
+            `stock.${form.whscode}.documented.json`,
+          ).filter(
+            (r) =>
+              this.brandMatches(form.brand, String(r.brand)) &&
+              !this.stockMissing.has(String(r.sku)),
+          ),
+        },
         gzip,
       );
       return;

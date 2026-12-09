@@ -43,6 +43,8 @@ export const ISSUE_CODES = [
   'FLAG_UNPARSED',
   // A price row in another currency than the expected one.
   'CURRENCY_UNEXPECTED',
+  // Price rows that name no currency; the expected one is assumed.
+  'CURRENCY_ASSUMED',
   // The recommended retail price is not twice the confidential price.
   'PVP_MISMATCH',
   // The same category id in two brand trees with another parent or name.

@@ -91,10 +91,10 @@ describe('RolyConnector on the fake supplier (documented fixtures)', () => {
     expect(caps.defaultWarehouses).toEqual(['2010']);
     expect(caps.stockMode).toBe('warehouse');
     expect(caps.hasPriceList).toBe(true);
-    expect(caps.languages).toHaveLength(21);
+    expect(caps.languages).toHaveLength(22);
     expect(caps.languages).toContain('nb-NO');
-    // Swedish is added only after the probe shows a Swedish answer.
-    expect(caps.languages).not.toContain('sv-SE');
+    // The probe of 2026-12-09 got Swedish text that differs from English.
+    expect(caps.languages).toContain('sv-SE');
     expect(caps.defaultLanguage).toBe('en-GB');
     expect(caps.priceCurrency).toBe('EUR');
     expect(caps.detailBatchSize).toBe(25);
@@ -992,7 +992,7 @@ describe('RolyConnector on the fake supplier (documented fixtures)', () => {
             kind: 'fact',
             topic: 'envelopes',
             key: 'POST pricelist',
-            value: 'root_array',
+            value: 'key:pricelist',
           },
           {
             kind: 'fact',
@@ -1028,33 +1028,51 @@ describe('RolyConnector on the fake supplier (documented fixtures)', () => {
       );
     });
 
-    it('accepts an object with exactly one array and names the key', async () => {
-      const body = readFixture<Row[]>('pricelist.documented.json').slice(0, 3);
+    it('assumes the expected currency for rows that name none, with one finding for the read', async () => {
+      // The probe of 2026-12-09 saw `currency: null` on every row.
       fake.script('POST pricelist', {
-        body: JSON.stringify({ status: 'ok', prices: body }),
+        body: JSON.stringify({
+          pricelist: [
+            { productcode: 'CA64240101', currency: null, price_1: 1.5 },
+            { productcode: 'CA64240201', currency: null, price_1: 1.5 },
+            { productcode: 'CA64240301', currency: 'EUR', price_1: 1.5 },
+          ],
+        }),
       });
       const { t, rows } = await collect({ includeOutlet: true });
-      expect(rows).toHaveLength(3);
-      expect(t.observations).toContainEqual({
-        kind: 'fact',
-        topic: 'envelopes',
-        key: 'POST pricelist',
-        value: 'key:prices',
-      });
+      expect(rows.map((r) => [r.currency, r.currency_assumed])).toEqual([
+        ['EUR', true],
+        ['EUR', true],
+        ['EUR', false],
+      ]);
+      expect(t.issues).toEqual([
+        {
+          level: 'INFO',
+          code: 'CURRENCY_ASSUMED',
+          ref: 'POST pricelist:currency',
+          message:
+            "POST pricelist: 2 price row(s) name no currency; EUR is assumed (the manual's currency of the lists).",
+        },
+      ]);
     });
 
     it.each([
-      ['two arrays', '{"a":[],"b":[]}', /an object with 2 arrays/],
+      ['a root array', '[]', /a root array/],
+      ['another key', '{"status":"ok","prices":[]}', /another key/],
+      ['two arrays', '{"pricelist":[],"b":[]}', /an object with 2 arrays/],
       ['no array', '{"status":"ok"}', /an object without an array/],
-    ])('refuses an object with %s', async (_n, body, actual) => {
-      fake.script('POST pricelist', { body });
-      const t = buildTestContext(fake);
-      const err = await errorOf(
-        t.connector.fetchPrices(t.ctx, { includeOutlet: true }, () => {}),
-      );
-      expect(err).toBeInstanceOf(SupplierShapeError);
-      expect((err as SupplierShapeError).detail.actual).toMatch(actual);
-    });
+    ])(
+      'refuses %s: the probe saw { pricelist: [...] }',
+      async (_n, body, actual) => {
+        fake.script('POST pricelist', { body });
+        const t = buildTestContext(fake);
+        const err = await errorOf(
+          t.connector.fetchPrices(t.ctx, { includeOutlet: true }, () => {}),
+        );
+        expect(err).toBeInstanceOf(SupplierShapeError);
+        expect((err as SupplierShapeError).detail.actual).toMatch(actual);
+      },
+    );
 
     it('drops the rows of a failed attempt and never puts an amount in a finding', async () => {
       const first = readFixture<Row[]>('pricelist.documented.json').slice(0, 2);
@@ -1077,11 +1095,13 @@ describe('RolyConnector on the fake supplier (documented fixtures)', () => {
 
     it('leaves out a row without a usable item code and says how many', async () => {
       fake.script('POST pricelist', {
-        body: JSON.stringify([
-          { Productcode: 'CA64240101', Currency: 'EUR', price_box: 1 },
-          { Productcode: 'X'.repeat(70), price_box: 1 },
-          { Productcode: '', price_box: 1 },
-        ]),
+        body: JSON.stringify({
+          pricelist: [
+            { Productcode: 'CA64240101', Currency: 'EUR', price_box: 1 },
+            { Productcode: 'X'.repeat(70), price_box: 1 },
+            { Productcode: '', price_box: 1 },
+          ],
+        }),
       });
       const { t, rows } = await collect({ includeOutlet: true });
       expect(rows.map((r) => r.sku)).toEqual(['CA64240101']);
@@ -1128,7 +1148,7 @@ describe('RolyConnector on the fake supplier (documented fixtures)', () => {
         kind: 'fact',
         topic: 'envelopes',
         key: 'POST stock',
-        value: 'root_array',
+        value: 'key:stock',
       });
     });
 

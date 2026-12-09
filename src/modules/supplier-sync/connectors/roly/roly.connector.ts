@@ -66,9 +66,10 @@ import {
  * Roly / Stamina (Gorfactory) connector, read side, on the supplier's
  * official client API "WSCLIENTS" (plans/namez-business/
  * WSCLIENTS-CONNECTOR-DESIGN.md). Six read calls on the one host of the
- * connection's environment. The payload shapes are DOCUMENTED, not yet
- * verified against a real answer (see roly.shapes.ts); every answer is
- * checked against the table.
+ * connection's environment. The payload shapes were compared with the
+ * read-only probe of 2026-12-09 except the Roly price tiers (see
+ * roly.shapes.ts, ROLY_SHAPES_BY_PART); every answer is checked against the
+ * table.
  *
  * The login is the supplier's Extranet user and its token could reach order
  * and document calls: none of them is in the call list, so the HTTP client
@@ -76,10 +77,12 @@ import {
  */
 
 // The language list of the supplier's older plugin API. WSCLIENTS documents
-// the format (xx-XX) but no list, so these are unverified here; Swedish is
-// added only after the probe shows a Swedish answer.
+// the format (xx-XX) but no list, so these are unverified here, except
+// en-GB and sv-SE: the probe of 2026-12-09 got a Swedish answer whose text
+// differs from the English one for the same models.
 export const ROLY_LANGUAGES = [
   'en-GB',
+  'sv-SE',
   'es-ES',
   'ca-ES',
   'cs-CZ',
@@ -863,9 +866,10 @@ export class RolyConnector implements SupplierConnector {
   }
 
   /**
-   * A form call whose answer is one array of rows with an undocumented
-   * envelope: the document itself, or the one array-valued key of an object.
-   * Parsed as a stream; the rows of a failed attempt are dropped.
+   * A form call whose answer is one array of rows under the key `arrayKey`
+   * of an object (the envelope the probe saw). Any other envelope (a root
+   * array, another key, several arrays) is a shape error. Parsed as a
+   * stream; the rows of a failed attempt are dropped.
    */
   private async rowsOf<T>(
     ctx: ConnectorContext,
@@ -873,6 +877,7 @@ export class RolyConnector implements SupplierConnector {
     form: Record<string, string>,
     shape: LevelShape,
     refField: string,
+    arrayKey: string,
     normalize: (row: Record<string, unknown>) => T | null,
   ): Promise<T[]> {
     const result = await this.authed(ctx, spec, async (token) => {
@@ -910,14 +915,22 @@ export class RolyConnector implements SupplierConnector {
         throw notJson(spec.key);
       }
       if (!scan.complete || badJson) throw notJson(spec.key);
-      if (!scan.found || scan.arrayKeys.length > 1) {
+      if (
+        !scan.found ||
+        scan.arrayKeys.length > 1 ||
+        scan.foundKey !== arrayKey
+      ) {
         throw new SupplierShapeError({
           where: spec.key,
           path: '$',
-          expected: 'an array, or an object with exactly one array',
-          actual: scan.found
-            ? `an object with ${scan.arrayKeys.length} arrays`
-            : 'an object without an array',
+          expected: `an object with exactly one array, under the key ${arrayKey}`,
+          actual: !scan.found
+            ? `an ${scan.rootType ?? 'answer'} without an array`
+            : scan.foundKey === null
+              ? 'a root array'
+              : scan.arrayKeys.length > 1
+                ? `an object with ${scan.arrayKeys.length} arrays`
+                : 'an array under another key',
           keys_found: scan.keys,
         });
       }
@@ -958,9 +971,27 @@ export class RolyConnector implements SupplierConnector {
       { brand: ctx.brand, includeoutlet: opts.includeOutlet ? '1' : '0' },
       ROLY_SHAPES.price,
       ROLY_FIELDS.price.sku,
-      normalizePriceRow,
+      ROLY_ENVELOPES.price.arrayKey,
+      // The probe saw no currency on any row; the manual says EUR.
+      (row) =>
+        normalizePriceRow(row, {
+          assumedCurrency: CAPABILITIES.priceCurrency,
+        }),
     );
-    for (const row of rows) onRow(row);
+    let assumed = 0;
+    for (const row of rows) {
+      if (row.currency_assumed) assumed += 1;
+      onRow(row);
+    }
+    if (assumed > 0) {
+      // One finding per read, not one per row: a count, never an amount.
+      ctx.issue({
+        level: 'INFO',
+        code: 'CURRENCY_ASSUMED',
+        ref: `${ROLY_CALLS.pricelist.key}:currency`,
+        message: `${ROLY_CALLS.pricelist.key}: ${assumed} price row(s) name no currency; ${CAPABILITIES.priceCurrency} is assumed (the manual's currency of the lists).`,
+      });
+    }
     return { rows: rows.length };
   }
 
@@ -981,6 +1012,7 @@ export class RolyConnector implements SupplierConnector {
       { whscode: warehouse, brand: ctx.brand },
       ROLY_SHAPES.stock,
       ROLY_FIELDS.stock.sku,
+      ROLY_ENVELOPES.stock.arrayKey,
       normalizeStockRow,
     );
     for (const row of rows) onRow(row);

@@ -1,0 +1,232 @@
+{
+ "item": [
+  {
+   "itemcode": "NE2035S101",
+   "itemname": "NECESSER CRAVIT WHITE",
+   "eancode": "8434344519133",
+   "eanpack": "8434344522300",
+   "eanbox": "8434344519140",
+   "measures": "[18cm/31cm]",
+   "modelcode": "NE2035",
+   "modelid": "2035",
+   "modelname": "CRAVIT",
+   "description": "Waterproof toiletry bag made from water repellent Ripstop 210T fabric, with a wa",
+   "composition": "210T Polyester Ripstop",
+   "observations": "Carrying handle length: 20 cm",
+   "moq": "1",
+   "stepqty": "1",
+   "packunits": "10",
+   "boxunits": "200",
+   "familycode": "NE",
+   "family": "TOILET BAGS",
+   "gendercode": "UN",
+   "gender": "Unisex",
+   "sizecode": "S1",
+   "sizename": "ONE SIZE ADULT",
+   "colorcode": "01",
+   "colorname": "WHITE",
+   "collections": "",
+   "productimage": "https://static.gorfactory.es/images/models/2035/model/large/2035_01_2_1.jpg",
+   "modelimage": "https://static.gorfactory.es/images/models/2035/model/large/2035_05_1_1.jpg",
+   "childimage": "",
+   "detailsimages": "https://static.gorfactory.es/images/models/2035/model/large/2035_05_3_1.jpg",
+   "viewsimages": "",
+   "otherimages": "",
+   "isforchildren": "False",
+   "isnovelty": "True",
+   "isoutlet": "0",
+   "uncatalog": "0",
+   "packincr": "0.00",
+   "unitsincr": "0.00",
+   "boxsize": "35.00 cm x 45.00 cm x 30.00 cm",
+   "weight": "12.50 kg",
+   "weightunit": "0,0625 kg",
+   "volume": "0.24",
+   "width": "0 cm",
+   "height": "31 cm",
+   "length": "18 cm",
+   "taric": "42022290",
+   "madein": "China",
+   "canondigital": "0.00",
+   "brand": "stamina",
+   "originalbrand": "stamina",
+   "categories": "Tolietry bags,New,TRAVEL ACCESSORIES,BAGS & TRAVEL,Stamina",
+   "categoriesids": "toliet_bag,novelty,travel_accessories,bags_travel,stamina",
+   "categorytree": [
+    {
+     "id": "bags_travel",
+     "category": "BAGS & TRAVEL",
+     "subcategory": [
+      {
+       "id": "travel_accessories",
+       "category": "TRAVEL ACCESSORIES",
+       "subcategory": []
+      }
+     ]
+    },
+    {
+     "id": "novelty",
+     "category": "New",
+     "subcategory": []
+    }
+   ],
+   "colordata": {
+    "hexcode": "#FFFFFF",
+    "comphexcode": "",
+    "url": ""
+   }
+  },
+  {
+   "itemcode": "NE2035S102",
+   "itemname": "NECESSER CRAVIT BLACK",
+   "eancode": "8434344519119",
+   "eanpack": "8434344522287",
+   "eanbox": "8434344519126",
+   "measures": "[18cm/31cm]",
+   "modelcode": "NE2035",
+   "modelid": "2035",
+   "modelname": "CRAVIT",
+   "description": "Waterproof toiletry bag made from water repellent Ripstop 210T fabric, with a wa",
+   "composition": "210T Polyester Ripstop",
+   "observations": "Carrying handle length: 20 cm",
+   "moq": "1",
+   "stepqty": "1",
+   "packunits": "10",
+   "boxunits": "200",
+   "familycode": "NE",
+   "family": "TOILET BAGS",
+   "gendercode": "UN",
+   "gender": "Unisex",
+   "sizecode": "S1",
+   "sizename": "ONE SIZE ADULT",
+   "colorcode": "02",
+   "colorname": "BLACK",
+   "collections": "",
+   "productimage": "https://static.gorfactory.es/images/models/2035/model/large/2035_02_2_1.jpg",
+   "modelimage": "https://static.gorfactory.es/images/models/2035/model/large/2035_05_1_1.jpg",
+   "childimage": "",
+   "detailsimages": "https://static.gorfactory.es/images/models/2035/model/large/2035_05_3_1.jpg",
+   "viewsimages": "",
+   "otherimages": "",
+   "isforchildren": "False",
+   "isnovelty": "True",
+   "isoutlet": "0",
+   "uncatalog": "0",
+   "packincr": "0.00",
+   "unitsincr": "0.00",
+   "boxsize": "35.00 cm x 45.00 cm x 30.00 cm",
+   "weight": "12.50 kg",
+   "weightunit": "0,0625 kg",
+   "volume": "0.24",
+   "width": "0 cm",
+   "height": "31 cm",
+   "length": "18 cm",
+   "taric": "42022290",
+   "madein": "China",
+   "canondigital": "0.00",
+   "brand": "stamina",
+   "originalbrand": "stamina",
+   "categories": "Tolietry bags,New,TRAVEL ACCESSORIES,BAGS & TRAVEL,Stamina",
+   "categoriesids": "toliet_bag,novelty,travel_accessories,bags_travel,stamina",
+   "categorytree": [
+    {
+     "id": "bags_travel",
+     "category": "BAGS & TRAVEL",
+     "subcategory": [
+      {
+       "id": "travel_accessories",
+       "category": "TRAVEL ACCESSORIES",
+       "subcategory": []
+      }
+     ]
+    },
+    {
+     "id": "novelty",
+     "category": "New",
+     "subcategory": []
+    }
+   ],
+   "colordata": {
+    "hexcode": "#000000",
+    "comphexcode": "",
+    "url": ""
+   }
+  },
+  {
+   "itemcode": "NE2035S103",
+   "itemname": "NECESSER CRAVIT YELLOW",
+   "eancode": "8434344519072",
+   "eanpack": "8434344522263",
+   "eanbox": "8434344519089",
+   "measures": "[18cm/31cm]",
+   "modelcode": "NE2035",
+   "modelid": "2035",
+   "modelname": "CRAVIT",
+   "description": "Waterproof toiletry bag made from water repellent Ripstop 210T fabric, with a wa",
+   "composition": "210T Polyester Ripstop",
+   "observations": "Carrying handle length: 20 cm",
+   "moq": "1",
+   "stepqty": "1",
+   "packunits": "10",
+   "boxunits": "200",
+   "familycode": "NE",
+   "family": "TOILET BAGS",
+   "gendercode": "UN",
+   "gender": "Unisex",
+   "sizecode": "S1",
+   "sizename": "ONE SIZE ADULT",
+   "colorcode": "03",
+   "colorname": "YELLOW",
+   "collections": "",
+   "productimage": "https://static.gorfactory.es/images/models/2035/model/large/2035_03_2_1.jpg",
+   "modelimage": "https://static.gorfactory.es/images/models/2035/model/large/2035_05_1_1.jpg",
+   "childimage": "",
+   "detailsimages": "https://static.gorfactory.es/images/models/2035/model/large/2035_05_3_1.jpg",
+   "viewsimages": "",
+   "otherimages": "",
+   "isforchildren": "False",
+   "isnovelty": "True",
+   "isoutlet": "0",
+   "uncatalog": "0",
+   "packincr": "0.00",
+   "unitsincr": "0.00",
+   "boxsize": "35.00 cm x 45.00 cm x 30.00 cm",
+   "weight": "12.50 kg",
+   "weightunit": "0,0625 kg",
+   "volume": "0.24",
+   "width": "0 cm",
+   "height": "31 cm",
+   "length": "18 cm",
+   "taric": "42022290",
+   "madein": "China",
+   "canondigital": "0.00",
+   "brand": "stamina",
+   "originalbrand": "stamina",
+   "categories": "Tolietry bags,New,TRAVEL ACCESSORIES,BAGS & TRAVEL,Stamina",
+   "categoriesids": "toliet_bag,novelty,travel_accessories,bags_travel,stamina",
+   "categorytree": [
+    {
+     "id": "bags_travel",
+     "category": "BAGS & TRAVEL",
+     "subcategory": [
+      {
+       "id": "travel_accessories",
+       "category": "TRAVEL ACCESSORIES",
+       "subcategory": []
+      }
+     ]
+    },
+    {
+     "id": "novelty",
+     "category": "New",
+     "subcategory": []
+    }
+   ],
+   "colordata": {
+    "hexcode": "#FFE400",
+    "comphexcode": "",
+    "url": ""
+   }
+  }
+ ]
+}

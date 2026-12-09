@@ -5,23 +5,43 @@ import type { ShapesSource } from '../supplier-connector';
  * Payload shapes of the supplier's client API "WSCLIENTS" (Roly / Stamina),
  * as ONE declarative table.
  *
- * !! DOCUMENTED, NOT VERIFIED !! No real answer existed when this was
- * written. The catalogue row, the colour data and the two category trees are
- * copied from the supplier's Swagger files (schemas DataArticulosV1_5,
- * ColorData, SimpleCategoryTree, CategoryTree); the price list and the stock
- * rows have NO Swagger schema: their field names come from the manual
- * (v4.17, sections 4.3.2 and 7.1.2), their envelope is unknown and their
- * names are matched without regard to case. The connector checks every
- * answer against this table and fails loudly on a mismatch.
+ * !! PARTLY VERIFIED: PRICES OF ROLY NOT PROBED !!
+ * Written from the supplier's Swagger files (schemas DataArticulosV1_5,
+ * ColorData, SimpleCategoryTree, CategoryTree) and the manual (v4.17,
+ * sections 4.3.2 and 7.1.2), then compared with the read-only probe on the
+ * production account of 2026-12-09 (plans/namez-business/PROBE-FINDINGS.md):
+ * login, model id list, both category trees, the catalogue row (v2.4, en-GB
+ * and sv-SE), the stock of warehouse 2010 and the price list of ONE Stamina
+ * model (range list). The probe confirmed every field name and the
+ * envelopes below. Not probed: the price rows of a Roly model (box / pack /
+ * unit tiers) and the whole price list. ROLY_SHAPES_BY_PART says which part
+ * is which; the connector reports 'probe' only when every part is probed,
+ * because that switch lifts the 50-model limit of a full import and of a
+ * full reprice (SUPPLIER_SHAPES_UNVERIFIED).
  *
- * Correcting after the real probe output arrives is three edits:
- *   1. this table (field names, types, envelope keys);
- *   2. ROLY_SHAPES_SOURCE below: 'documented' -> 'probe';
- *   3. new fixtures under __fixtures__/probe-<date>/ (redacted probe output).
- * The normalizer reads fields only through ROLY_FIELDS, so a renamed field
- * is one line here.
+ * The connector checks every answer against this table and fails loudly on
+ * a mismatch. The normalizer reads fields only through ROLY_FIELDS, so a
+ * renamed field is one line here.
  */
-export const ROLY_SHAPES_SOURCE: ShapesSource = 'documented';
+export const ROLY_SHAPES_BY_PART = {
+  login: 'probe',
+  models: 'probe',
+  tree: 'probe',
+  catalog: 'probe',
+  stock: 'probe',
+  // One Stamina model: range list, lower-case names, envelope `pricelist`.
+  price_stamina_range: 'probe',
+  // The Roly tiers (price_box, price_pack, price_unit and their _conf /
+  // _pvp) were null on the Stamina rows: their real values are unprobed.
+  price_roly_tiers: 'documented',
+} as const satisfies Record<string, ShapesSource>;
+
+/** 'probe' once every part is; until then the 50-model limits stay. */
+export const ROLY_SHAPES_SOURCE: ShapesSource = (
+  Object.values(ROLY_SHAPES_BY_PART) as ShapesSource[]
+).every((part) => part === 'probe')
+  ? 'probe'
+  : 'documented';
 
 /** Fields that exist only in getcatalog v2.4 (the diff to DataArticulosV1_4). */
 export const CATALOG_V2_4_FIELDS = [
@@ -102,8 +122,8 @@ export const ROLY_FIELDS = {
     order: 'branchorder',
     children: 'subcategories',
   },
-  // Lower case here; the answer's own spelling is matched without regard to
-  // case (the manual prints `Productcode`, `Model`, ... with a capital).
+  // Lower case, as the probe saw them (the manual prints `Productcode`,
+  // `Model`, ... with a capital); still matched without regard to case.
   price: {
     sku: 'productcode',
     model: 'model',
@@ -142,15 +162,22 @@ export const ROLY_FIELDS = {
 
 /** Envelope keys: the arrays each answer must hold. */
 export const ROLY_ENVELOPES = {
-  // JSON_Catalog_v1_5: { item: [ ... ] }.
+  // JSON_Catalog_v1_5: { item: [ ... ] } (probe: confirmed).
   catalog: { arrayKey: 'item' },
-  // getmodelsidlist and categories/tree: the document is the array.
-  // pricelist and getuserstock: undocumented; a root array or exactly one
-  // array-valued top-level key is accepted and the report says which.
+  // Undocumented; the probe saw { pricelist: [ ... ] } and
+  // { stock: [ ... ] }. Any other envelope is a shape error.
+  price: { arrayKey: 'pricelist' },
+  stock: { arrayKey: 'stock' },
+  // getmodelsidlist and categories/tree: the document is the array (probe:
+  // confirmed).
 } as const;
 
 const TEXT: JsonType[] = ['string', 'null'];
-/** No schema: a value may arrive as text or as a JSON number. */
+/**
+ * No schema: a value may arrive as text or as a JSON number. The probe saw
+ * text for every stock field, numbers for the range prices and `outlet`,
+ * text for `limit_1..3`, null for `currency`, `packincr` and `unitsincr`.
+ */
 const LOOSE: JsonType[] = ['string', 'number', 'null'];
 const LOOSE_FLAG: JsonType[] = ['string', 'number', 'boolean', 'null'];
 

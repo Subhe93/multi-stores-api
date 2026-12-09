@@ -773,6 +773,7 @@ describe('Roly normalize (WSCLIENTS rows)', () => {
       expect(normalizePriceRow(fixed())).toEqual({
         sku: 'CA64240402',
         currency: 'EUR',
+        currency_assumed: false,
         kind: 'fixed',
         customer: { box: '3.06', pack: '3.213', unit: '3.213', ranges: [] },
         conf: { box: '3.4', pack: '3.57', unit: '3.57', ranges: [] },
