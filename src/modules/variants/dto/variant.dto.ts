@@ -6,13 +6,28 @@ import {
   IsInt,
   IsObject,
   Min,
+  MaxLength,
+  ValidateIf,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+
+/** Variant mpn: trimmed, '' becomes null (clears). */
+const trimMpn = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() || null : value;
 
 export class CreateVariantDto {
   @IsOptional()
   @IsString()
   sku?: string;
+
+  // Manufacturer part number of this variant (feeds prefer it over the
+  // product's mpn).
+  @IsOptional()
+  @Transform(trimMpn)
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(70)
+  mpn?: string | null;
 
   @IsOptional()
   @IsNumber()
@@ -38,6 +53,15 @@ export class UpdateVariantDto {
   @IsOptional()
   @IsString()
   sku?: string;
+
+  // Manufacturer part number of this variant (feeds prefer it over the
+  // product's mpn).
+  @IsOptional()
+  @Transform(trimMpn)
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(70)
+  mpn?: string | null;
 
   @IsOptional()
   @IsNumber()

@@ -736,6 +736,9 @@ model ProductVariant {
   options          Json // { "size": "L", "color": "black" }
   // Importer identity "woo:<site_host>:variation:<id>" (M4.4).
   external_ref     String?  @db.VarChar(191)
+  // Manufacturer part number of this variant; feeds and JSON-LD prefer it
+  // over Product.mpn.
+  mpn              String?  @db.VarChar(70)
 
   product                 Product                @relation(fields: [product_id], references: [id], onDelete: Cascade)
   images                  ProductImage[]

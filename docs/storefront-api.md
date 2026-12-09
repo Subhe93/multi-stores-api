@@ -172,7 +172,7 @@ Each own product item:
 | `variant_option_config` | object or null | Option labels/swatches (ignore for courses) |
 | `translations` | array | `{ locale, title, description (HTML), slug, short_description, meta_title, meta_desc }` per locale |
 | `images` | array | **First image only** in the list: `{ url, alt_text, sort_order, is_featured, ... }` |
-| `variants` | array | Active variants: `{ id, options: { <name>: <value> }, sku, price, compare_at_price?, stock, stock_quantity, ... }` |
+| `variants` | array | Active variants: `{ id, options: { <name>: <value> }, sku, mpn, price, compare_at_price?, stock, stock_quantity, ... }`. `mpn` (string or null): the variant's manufacturer part number (for JSON-LD `mpn`). On the product page the product-level `mpn` is served only for the store's own products (no `provider_id`) and only when set |
 | `category` | object or null | Platform category |
 | `promotions` | array | Active automatic promotions that apply: `{ id, type, value, translations }` |
 | `brand` | string (optional) | Only when set |

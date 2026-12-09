@@ -92,7 +92,10 @@ export interface FeedValidationReport {
   skipped: { excluded: number; hidden_in_market: number };
   missing_gtin: { id: string; title: string }[];
   missing_brand: { id: string; title: string }[];
-  /** Products with neither gtin nor mpn (sent as identifier_exists=no). */
+  /**
+   * Feed items with neither gtin nor mpn (sent as identifier_exists=no).
+   * Counted per item: a variant item with its own mpn is not missing.
+   */
   missing_identifier: number;
   excluded: { id: string; title: string }[];
 }
@@ -135,6 +138,7 @@ const feedProductSelect = {
     where: { is_active: true },
     select: {
       id: true,
+      mpn: true,
       price_adjustment: true,
       compare_at_price: true,
       stock_quantity: true,
@@ -403,7 +407,9 @@ export class FeedsService {
       if (!p.brand && !settings.default_brand) {
         missingBrand.push({ id: p.id, title });
       }
-      if (!p.gtin && !p.mpn) missingIdentifier++;
+    }
+    for (const item of items) {
+      if (!item.gtin && !item.mpn) missingIdentifier++;
     }
     const excludedRows = await this.prisma.product.findMany({
       where: { creator_id: store.creator_id, feed_excluded: true },
@@ -635,6 +641,9 @@ export class FeedsService {
             link: `${base.link}?variant=${v.id}`,
             id: v.id,
             item_group_id: p.id,
+            // The variant's own manufacturer part number wins (own-brand
+            // stores: mpn = variant sku); else the product's.
+            mpn: v.mpn?.trim() || p.mpn,
             ...prices(pv.price, pv.compare_at_price),
             // Checkout enforces a variant's stock whenever it has a number
             // (whatever the product's track_inventory says); none = unlimited.

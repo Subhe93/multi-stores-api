@@ -1007,8 +1007,18 @@ export class ProductsService {
         });
 
         for (const v of variants) {
+          // Variant mpn: trimmed, '' / null clears; an absent key keeps the
+          // stored value on update (a client that does not send it yet never
+          // wipes it) and is null on create.
+          const mpn =
+            v.mpn === undefined
+              ? undefined
+              : typeof v.mpn === 'string' && v.mpn.trim()
+                ? v.mpn.trim()
+                : null;
           const data = {
             sku: v.sku || null,
+            ...(mpn !== undefined ? { mpn } : {}),
             price_adjustment: v.price_adjustment ?? 0,
             compare_at_price: v.compare_at_price ?? null,
             stock_quantity: v.stock_quantity ?? null,
@@ -2785,6 +2795,9 @@ export class ProductsService {
           data: {
             product_id: created.id,
             sku: null,
+            // Variant mpn follows the SKU (own-brand stores: mpn = sku), so
+            // it is cleared with it.
+            mpn: null,
             price_adjustment: v.price_adjustment,
             compare_at_price: v.compare_at_price,
             stock_quantity: v.stock_quantity,
