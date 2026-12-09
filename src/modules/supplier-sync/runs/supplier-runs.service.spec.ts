@@ -4,10 +4,24 @@ import { ConnectorRegistry } from '../connectors/connector-registry';
 import type { StartRunDto } from '../dto/run.dto';
 import type { SupplierConnector } from '../connectors/supplier-connector';
 import {
+  CONFIRMABLE_PRICE_GUARD_CODES,
+  REPRICE_REFUSAL_CODES,
+} from '../pricing/pricing.constants';
+import type { RuleSetRow } from '../pricing/pricing.types';
+import { StoreCurrencyReader } from '../pricing/store-currency.reader';
+import {
+  defaultRules,
+  emptyPriceShop,
+  MemoryRuleSets,
+  pricePrisma,
+  type PriceShop,
+} from '../pricing/supplier-prices.fakes.mockspec';
+import {
   APPLY_REFUSAL_CODES,
   MAX_APPLY_RUNS_PER_DAY,
   MAX_DRY_RUNS_PER_DAY,
   storedQueuedSettings,
+  storedRepriceQueued,
 } from '../supplier-sync.constants';
 import { MemoryPrisma } from '../testing/memory-prisma.mockspec';
 import {
@@ -37,12 +51,30 @@ async function failure(
   throw new Error('expected a rejection');
 }
 
+/** The whole body of a refusal: code, message and the field it names. */
+async function refusal(
+  p: Promise<unknown>,
+): Promise<{ code: string; message: string; field?: string }> {
+  try {
+    await p;
+  } catch (e) {
+    return (
+      e as {
+        getResponse(): { code: string; message: string; field?: string };
+      }
+    ).getResponse();
+  }
+  throw new Error('expected a rejection');
+}
+
 describe('SupplierRunsService', () => {
   let db: MemoryPrisma;
   let shop: OwnerShop;
   let registry: ConnectorRegistry;
   let service: SupplierRunsService;
   let connections: SupplierConnectionService;
+  let ruleSets: MemoryRuleSets;
+  let priceShop: PriceShop;
 
   const addConnection = async (
     store: string,
@@ -77,10 +109,14 @@ describe('SupplierRunsService', () => {
       null as never,
       registry,
     );
+    ruleSets = new MemoryRuleSets();
+    priceShop = emptyPriceShop();
     service = new SupplierRunsService(
-      ownerPrisma(db, shop),
+      pricePrisma(ownerPrisma(db, shop), priceShop),
       connections,
       registry,
+      ruleSets,
+      new StoreCurrencyReader(pricePrisma(ownerPrisma(db, shop), priceShop)),
     );
   });
 
@@ -819,6 +855,8 @@ describe('SupplierRunsService', () => {
         ownerPrisma(db, shop),
         connections,
         { find: () => probed } as unknown as ConnectorRegistry,
+        ruleSets,
+        new StoreCurrencyReader(pricePrisma(ownerPrisma(db, shop), priceShop)),
       );
       runRow(id).options = { queued: { ...QUEUED, shapes_source: 'probe' } };
       const run = await probedService.start('u', STORE, all);
@@ -1011,6 +1049,991 @@ describe('SupplierRunsService', () => {
           code: 'SUPPLIER_SYNC_INDEPENDENT_ONLY',
         },
       );
+    });
+  });
+
+  // PHASE3-DESIGN 7.1, 7.9 (T-U7): what the API checks before it queues a
+  // price run, and that a price run is never queued as an import.
+  describe('start: reprice', () => {
+    const DAY = 24 * 3600 * 1000;
+    const CODES = ['CA6554', 'CA6627'];
+    const DIGEST = 'a'.repeat(64);
+    const PREVIEW = { kind: 'REPRICE', mode: 'DRY_RUN' } as StartRunDto;
+    const previewWith = (options: object): StartRunDto =>
+      ({ kind: 'REPRICE', mode: 'DRY_RUN', options }) as StartRunDto;
+    const applyWith = (options: object = {}): StartRunDto =>
+      ({
+        kind: 'REPRICE',
+        mode: 'APPLY',
+        options: { model_codes: CODES, confirm_digest: DIGEST, ...options },
+      }) as StartRunDto;
+    const WHOLE_READ = {
+      calls: { total: 90 },
+      listed: 30,
+      missing_sweep: 'done',
+      read: { environment: 'production', brand: 'roly_stamina' },
+    };
+    let conn: string;
+    let read: string;
+    let draft: RuleSetRow;
+
+    const runRow = (id: string) =>
+      db.supplierSyncRun.rows.find((r) => r.id === id)!;
+    const queuedRows = () =>
+      db.supplierSyncRun.rows.filter((r) => r.status === 'QUEUED');
+    const addRun = async (data: Record<string, unknown>) =>
+      (
+        await db.supplierSyncRun.create({
+          data: {
+            connection_id: conn,
+            store_id: STORE,
+            kind: 'IMPORT',
+            mode: 'DRY_RUN',
+            status: 'SUCCEEDED',
+            finished_at: new Date(),
+            ...data,
+          },
+        })
+      ).id as string;
+    const addModel = (code: string, data: Record<string, unknown> = {}) =>
+      db.supplierModel.create({
+        data: {
+          connection_id: conn,
+          store_id: STORE,
+          supplier_code: code,
+          origin: 'roly',
+          product_id: `prod-${code}`,
+          ...data,
+        },
+      });
+
+    /** The options a price preview of the pilot list is stored with. */
+    const planned = (extra: object = {}) => ({
+      rule_set_version: draft.version,
+      model_codes: CODES as string[] | null,
+      origin: null,
+      trigger: 'manual',
+      approve_held: false,
+      confirm_digest: null,
+      accept: [],
+      ...extra,
+    });
+    const queuedOf = (extra: object = {}) => ({
+      rule_set_version: draft.version,
+      rule_set_fingerprint: draft.fingerprint,
+      store_currency: 'SEK',
+      ledger_run_id: read,
+      include_outlet: false,
+      write_pause_ms: 50,
+      shapes_source: 'documented',
+      dry_run_id: null,
+      ...extra,
+    });
+    const previewBlock = (extra: object = {}) => ({
+      v: 1,
+      options: planned(),
+      rule_set: { version: draft.version, fingerprint: draft.fingerprint },
+      currency: 'SEK',
+      ledger_run_id: read,
+      guards: [],
+      blocking: false,
+      needs_accept: [] as string[],
+      digest: DIGEST,
+      ...extra,
+    });
+    /** A succeeded price preview of the pilot list, as the runner leaves it. */
+    const addPreview = async (
+      block: object = {},
+      data: Record<string, unknown> = {},
+    ) =>
+      addRun({
+        kind: 'REPRICE',
+        options: { ...planned(), queued: queuedOf() },
+        report: { v: 1, reprice_preview: previewBlock(block) },
+        ...data,
+      });
+    const required = { status: 409, code: 'PRICE_DRY_RUN_REQUIRED' };
+
+    beforeEach(async () => {
+      conn = await addConnection(STORE, 'ACTIVE', {
+        environment: 'production',
+      });
+      db.stores.set(STORE, {
+        store_type: 'INDEPENDENT',
+        currency: 'SEK',
+      } as never);
+      read = await addRun({ stats: WHOLE_READ });
+      draft = ruleSets.seed(conn, { status: 'DRAFT' });
+      await addModel('CA6554');
+      await addModel('CA6627', { origin: 'stamina' });
+    });
+
+    it('names every refusal code of the contract', () => {
+      expect([...REPRICE_REFUSAL_CODES].sort()).toEqual([
+        'PRICE_DRY_RUN_REQUIRED',
+        'PRICE_LEDGER_NOT_QUALIFIED',
+        'PRICE_NOTHING_IMPORTED',
+        'PRICE_RULE_SET_INVALID',
+        'PRICE_RULE_SET_MISSING',
+        'PRICE_STORE_CURRENCY',
+        'SUPPLIER_RUN_ACTIVE',
+        'SUPPLIER_RUN_LIMIT',
+        'SUPPLIER_RUN_OPTIONS_INVALID',
+        'SUPPLIER_SHAPES_UNVERIFIED',
+      ]);
+    });
+
+    it('queues a price preview as kind REPRICE, never as an import, and executes nothing', async () => {
+      const run = await service.start('user-1', STORE, PREVIEW);
+      expect(run).toMatchObject({
+        kind: 'REPRICE',
+        mode: 'DRY_RUN',
+        status: 'QUEUED',
+        attempt: 0,
+        has_report: false,
+        started_at: null,
+      });
+      const stored = db.supplierSyncRun.rows.find((r) => r.id === run.id)!;
+      expect(stored).toMatchObject({
+        kind: 'REPRICE',
+        mode: 'DRY_RUN',
+        connection_id: conn,
+        store_id: STORE,
+        created_by: 'user-1',
+      });
+      // The price options and the queued record: no option of an import.
+      expect(Object.keys(run.options as object).sort()).toEqual([
+        'accept',
+        'approve_held',
+        'confirm_digest',
+        'model_codes',
+        'origin',
+        'queued',
+        'rule_set_version',
+        'trigger',
+      ]);
+      expect(run.options).toEqual({
+        ...planned({ model_codes: null }),
+        queued: queuedOf(),
+      });
+      expect(storedRepriceQueued(run.options)).toEqual(queuedOf());
+      // An import cannot be executed from this row.
+      expect(storedQueuedSettings(run.options)).toBeNull();
+      // Besides the supplier tables: the store row and the platform row.
+      expect(priceShop.reads.map((r) => r.call)).toEqual([
+        'platformConfig.findFirst',
+      ]);
+      expect(shop.reads).toEqual([]);
+      expect(queuedRows()).toHaveLength(1);
+      expectNoSecrets(run);
+    });
+
+    it('freezes the rule set the run references, once the run is certain', async () => {
+      expect(draft.frozen_at).toBeNull();
+      await service.start('u', STORE, PREVIEW);
+      expect(draft.frozen_at).toBeInstanceOf(Date);
+      expect(ruleSets.calls.filter((c) => c.startsWith('freeze'))).toEqual([
+        `freeze:${conn}:${draft.version}`,
+      ]);
+      // A refused request freezes nothing.
+      const other = ruleSets.seed(conn, { status: 'APPLIED' });
+      expect(
+        await failure(
+          service.start(
+            'u',
+            STORE,
+            previewWith({ rule_set_version: other.version }),
+          ),
+        ),
+      ).toEqual({ status: 409, code: 'SUPPLIER_RUN_ACTIVE' });
+      expect(other.frozen_at).toBeNull();
+    });
+
+    it('does not queue when the rules changed between the read and the freeze', async () => {
+      ruleSets.afterFreeze = () => {
+        draft.fingerprint = 'another-fingerprint';
+      };
+      expect(await failure(service.start('u', STORE, PREVIEW))).toEqual({
+        status: 409,
+        code: 'PRICE_RULE_SET_MISSING',
+      });
+      expect(queuedRows()).toHaveLength(0);
+    });
+
+    it('takes the named version, else the draft, else the applied set', async () => {
+      const applied = ruleSets.seed(conn, { status: 'APPLIED' });
+      const byDefault = await service.start('u', STORE, PREVIEW);
+      expect(byDefault.options).toMatchObject({
+        rule_set_version: draft.version,
+        queued: { rule_set_fingerprint: draft.fingerprint },
+      });
+      runRow(byDefault.id).status = 'CANCELLED';
+      const named = await service.start(
+        'u',
+        STORE,
+        previewWith({ rule_set_version: applied.version }),
+      );
+      expect(named.options).toMatchObject({
+        rule_set_version: applied.version,
+        queued: {
+          rule_set_version: applied.version,
+          rule_set_fingerprint: applied.fingerprint,
+        },
+      });
+      runRow(named.id).status = 'CANCELLED';
+      draft.status = 'DISCARDED';
+      const withoutDraft = await service.start('u', STORE, PREVIEW);
+      expect(withoutDraft.options).toMatchObject({
+        rule_set_version: applied.version,
+      });
+    });
+
+    it('needs no login: a connection that must reconnect can still be repriced', async () => {
+      const row = db.supplierConnection.rows.find((r) => r.id === conn)!;
+      row.status = 'NEEDS_RECONNECT';
+      row.verify_info = { environment: 'development', token_ttl_s: 60 };
+      const run = await service.start('u', STORE, PREVIEW);
+      expect(run).toMatchObject({ kind: 'REPRICE', status: 'QUEUED' });
+      // An import of the same connection still needs the login.
+      runRow(run.id).status = 'CANCELLED';
+      expect(await failure(service.start('u', STORE, START))).toEqual({
+        status: 409,
+        code: 'SUPPLIER_NOT_VERIFIED',
+      });
+    });
+
+    it('needs a connection, and an independent store before anything else', async () => {
+      expect(await failure(service.start('u', OTHER, PREVIEW))).toEqual({
+        status: 409,
+        code: 'SUPPLIER_NOT_VERIFIED',
+      });
+      expect(
+        await failure(service.start('u', 'store-creator', PREVIEW)),
+      ).toEqual({ status: 403, code: 'SUPPLIER_SYNC_INDEPENDENT_ONLY' });
+    });
+
+    it('refuses every option of an import, by name and without the value', async () => {
+      const sent: Record<string, unknown> = {
+        outlet: 'include',
+        langs: ['en-GB'],
+        model_limit: 5,
+        stock_check: false,
+        source: 'ledger',
+        image_mode: 'supplier_url',
+        publish: 'when_ready',
+        refresh_text: true,
+      };
+      for (const [field, value] of Object.entries(sent)) {
+        const body = await refusal(
+          service.start('u', STORE, previewWith({ [field]: value })),
+        );
+        expect(body).toEqual({
+          code: 'SUPPLIER_RUN_OPTIONS_INVALID',
+          message: `Invalid run option: ${field}`,
+          field,
+        });
+      }
+      expect(queuedRows()).toHaveLength(0);
+    });
+
+    it('refuses a price option on an import, so neither kind can pass for the other', async () => {
+      const sent: Record<string, unknown> = {
+        rule_set_version: 1,
+        trigger: 'manual',
+        approve_held: true,
+        confirm_digest: DIGEST,
+        accept: ['GUARD_EXTREME'],
+      };
+      for (const [field, value] of Object.entries(sent)) {
+        expect(
+          await refusal(
+            service.start('u', STORE, {
+              ...START,
+              options: { [field]: value },
+            } as StartRunDto),
+          ),
+        ).toMatchObject({ code: 'SUPPLIER_RUN_OPTIONS_INVALID', field });
+      }
+      // A kind outside the list is refused, not taken for an import.
+      expect(
+        await refusal(
+          service.start('u', STORE, {
+            kind: 'PRICES',
+            mode: 'DRY_RUN',
+          } as unknown as StartRunDto),
+        ),
+      ).toMatchObject({ code: 'SUPPLIER_RUN_OPTIONS_INVALID', field: 'kind' });
+      expect(queuedRows()).toHaveLength(0);
+    });
+
+    it('refuses option values outside the lists, on a preview and on an apply', async () => {
+      const invalid = { status: 400, code: 'SUPPLIER_RUN_OPTIONS_INVALID' };
+      for (const options of [
+        { trigger: 'nightly' },
+        { origin: 'other' },
+        { rule_set_version: 0 },
+        { rule_set_version: 1.5 },
+        { approve_held: 'yes' },
+        { model_codes: [' '] },
+        { model_codes: ['A\u0007B'] },
+        // The digest and the accepted guards belong to an apply only.
+        { confirm_digest: DIGEST },
+        { accept: ['GUARD_EXTREME'] },
+      ]) {
+        expect(
+          await failure(service.start('u', STORE, previewWith(options))),
+        ).toEqual(invalid);
+      }
+      await addPreview();
+      for (const options of [
+        { confirm_digest: 'A'.repeat(64) },
+        { confirm_digest: 'abc' },
+        { accept: ['GUARD_PRICE_LOSS'] },
+        { accept: ['REPRICE_PLAN_CHANGED'] },
+        { accept: ['GUARD_EXTREME', 'GUARD_EXTREME'] },
+        { accept: 'GUARD_EXTREME' },
+      ]) {
+        expect(
+          await failure(service.start('u', STORE, applyWith(options))),
+        ).toEqual(invalid);
+      }
+      // The refusal names the option, never what was sent.
+      const body = await refusal(
+        service.start('u', STORE, applyWith({ confirm_digest: 'zz-secret' })),
+      );
+      expect(JSON.stringify(body)).not.toContain('zz-secret');
+      expect(queuedRows()).toHaveLength(0);
+    });
+
+    it('reads null as "none", like an absent option', async () => {
+      const run = await service.start(
+        'u',
+        STORE,
+        previewWith({
+          rule_set_version: null,
+          model_codes: null,
+          origin: null,
+          confirm_digest: null,
+          accept: [],
+          source: null,
+          publish: null,
+        }),
+      );
+      expect(run.options).toEqual({
+        ...planned({ model_codes: null }),
+        queued: queuedOf(),
+      });
+    });
+
+    it('accepts every confirmable guard code and no other', async () => {
+      await addPreview({
+        needs_accept: [...CONFIRMABLE_PRICE_GUARD_CODES],
+      });
+      const run = await service.start(
+        'u',
+        STORE,
+        applyWith({ accept: [...CONFIRMABLE_PRICE_GUARD_CODES].reverse() }),
+      );
+      expect((run.options as { accept: string[] }).accept).toEqual(
+        [...CONFIRMABLE_PRICE_GUARD_CODES].sort(),
+      );
+    });
+
+    describe('the rule set', () => {
+      const missing = { status: 409, code: 'PRICE_RULE_SET_MISSING' };
+
+      it('must exist', async () => {
+        ruleSets.rows = [];
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          missing,
+        );
+        expect(
+          await failure(
+            service.start('u', STORE, previewWith({ rule_set_version: 7 })),
+          ),
+        ).toEqual(missing);
+      });
+
+      it('must belong to the connection of the store', async () => {
+        const foreign = ruleSets.seed('conn-of-another-store', {
+          status: 'APPLIED',
+          version: 9,
+        });
+        expect(
+          await failure(
+            service.start(
+              'u',
+              STORE,
+              previewWith({ rule_set_version: foreign.version }),
+            ),
+          ),
+        ).toEqual(missing);
+      });
+
+      it('must be the draft or the applied set: an earlier one is copied first', async () => {
+        for (const status of ['SUPERSEDED', 'DISCARDED'] as const) {
+          const old = ruleSets.seed(conn, { status });
+          expect(
+            await failure(
+              service.start(
+                'u',
+                STORE,
+                previewWith({ rule_set_version: old.version }),
+              ),
+            ),
+          ).toEqual(missing);
+          expect(old.frozen_at).toBeNull();
+        }
+      });
+
+      it('must still validate: a broken stored set prices nothing', async () => {
+        for (const broken of [
+          null,
+          'rules',
+          {},
+          { ...defaultRules(), v: 2 },
+          { ...defaultRules(), rules: [{ currency: 'SEK' }] },
+        ]) {
+          draft.rules = broken;
+          expect(await failure(service.start('u', STORE, PREVIEW))).toEqual({
+            status: 409,
+            code: 'PRICE_RULE_SET_INVALID',
+          });
+        }
+        expect(queuedRows()).toHaveLength(0);
+        expect(draft.frozen_at).toBeNull();
+      });
+
+      it("must hold a GLOBAL rule for the store's currency", async () => {
+        const currency = { status: 409, code: 'PRICE_STORE_CURRENCY' };
+        const rules = defaultRules();
+        // Only the EUR rule is left: the store sells in SEK.
+        draft.rules = {
+          ...rules,
+          rules: rules.rules.filter((r) => r.currency === 'EUR'),
+        };
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          currency,
+        );
+        // A store without a currency of its own sells in the platform's.
+        db.stores.set(STORE, { store_type: 'INDEPENDENT' });
+        const run = await service.start('u', STORE, PREVIEW);
+        expect(run.options).toMatchObject({
+          queued: { store_currency: 'EUR' },
+        });
+        runRow(run.id).status = 'CANCELLED';
+        priceShop.platform_currency = 'SEK';
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          currency,
+        );
+      });
+    });
+
+    describe('the ledger read it prices from', () => {
+      const unqualified = { status: 409, code: 'PRICE_LEDGER_NOT_QUALIFIED' };
+
+      it('must exist, and a price run is never that read', async () => {
+        db.supplierSyncRun.rows = [];
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          unqualified,
+        );
+        // A price run that claims supplier calls still read nothing.
+        await addRun({ kind: 'REPRICE', mode: 'APPLY', stats: WHOLE_READ });
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          unqualified,
+        );
+      });
+
+      it('must be a whole, successful read of the last 48 hours', async () => {
+        runRow(read).stats = { ...WHOLE_READ, missing_sweep: 'model_limit' };
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          unqualified,
+        );
+        runRow(read).stats = WHOLE_READ;
+        runRow(read).finished_at = new Date(Date.now() - 2 * DAY - 60_000);
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          unqualified,
+        );
+        runRow(read).finished_at = new Date();
+        // A later failed read moved the ledger rows.
+        const later = await addRun({
+          status: 'FAILED',
+          stats: { calls: { total: 12 }, missing_sweep: 'pending' },
+        });
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          unqualified,
+        );
+        runRow(later).stats = { calls: { total: 0 } };
+        await expect(service.start('u', STORE, PREVIEW)).resolves.toMatchObject(
+          { options: { queued: { ledger_run_id: read } } },
+        );
+      });
+
+      it("must come from the supplier's real system", async () => {
+        runRow(read).stats = {
+          ...WHOLE_READ,
+          read: { environment: 'development' },
+        };
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          unqualified,
+        );
+        // No record of the environment at all: not qualified either.
+        runRow(read).stats = { ...WHOLE_READ, read: {} };
+        expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+          unqualified,
+        );
+      });
+
+      it('is still found behind many price runs', async () => {
+        // More price applies than the scan looks at, all newer than the read.
+        for (let i = 0; i < 40; i++) {
+          await addRun({ kind: 'REPRICE', mode: 'APPLY', stats: null });
+        }
+        await expect(service.start('u', STORE, PREVIEW)).resolves.toMatchObject(
+          { options: { queued: { ledger_run_id: read } } },
+        );
+      });
+    });
+
+    it('prices a full catalogue only once the shapes are confirmed by the probe', async () => {
+      const refused = { status: 409, code: 'SUPPLIER_SHAPES_UNVERIFIED' };
+      const many = Array.from({ length: 51 }, (_, i) => `M${i}`);
+      await addModel('M0');
+      // A preview writes nothing: it is allowed for the whole catalogue.
+      const all = await service.start('u', STORE, PREVIEW);
+      runRow(all.id).status = 'CANCELLED';
+      expect(
+        await failure(
+          service.start('u', STORE, applyWith({ model_codes: undefined })),
+        ),
+      ).toEqual(refused);
+      expect(
+        await failure(
+          service.start('u', STORE, applyWith({ model_codes: many })),
+        ),
+      ).toEqual(refused);
+      // A list of at most 50 models passes this check (and needs its preview).
+      expect(
+        await failure(
+          service.start(
+            'u',
+            STORE,
+            applyWith({ model_codes: many.slice(0, 50) }),
+          ),
+        ),
+      ).toEqual(required);
+
+      // The same full apply with confirmed shapes.
+      const real = registry.find('roly')!;
+      const probed = {
+        key: real.key,
+        capabilities: () => ({ ...real.capabilities(), shapesSource: 'probe' }),
+      } as unknown as SupplierConnector;
+      const probedService = new SupplierRunsService(
+        pricePrisma(ownerPrisma(db, shop), priceShop),
+        connections,
+        { find: () => probed } as unknown as ConnectorRegistry,
+        ruleSets,
+        new StoreCurrencyReader(pricePrisma(ownerPrisma(db, shop), priceShop)),
+      );
+      await addPreview(
+        { options: planned({ model_codes: null }) },
+        { options: { ...planned({ model_codes: null }), queued: queuedOf() } },
+      );
+      const run = await probedService.start(
+        'u',
+        STORE,
+        applyWith({ model_codes: undefined }),
+      );
+      expect(run.options).toMatchObject({
+        model_codes: null,
+        queued: { shapes_source: 'probe' },
+      });
+    });
+
+    it('needs an imported model in the selection', async () => {
+      const nothing = { status: 409, code: 'PRICE_NOTHING_IMPORTED' };
+      expect(
+        await failure(
+          service.start('u', STORE, previewWith({ model_codes: ['ZZ0001'] })),
+        ),
+      ).toEqual(nothing);
+      // A ledger model the import never wrote is not an imported model.
+      for (const r of db.supplierModel.rows) r.product_id = null;
+      expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+        nothing,
+      );
+      // Another store's or another connection's model does not count.
+      await db.supplierModel.create({
+        data: {
+          connection_id: 'conn-other',
+          store_id: OTHER,
+          supplier_code: 'CA6554',
+          product_id: 'prod-x',
+        },
+      });
+      expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(
+        nothing,
+      );
+      // One brand: only its models count.
+      db.supplierModel.rows[0].product_id = 'prod-CA6554';
+      expect(
+        await failure(
+          service.start('u', STORE, previewWith({ origin: 'stamina' })),
+        ),
+      ).toEqual(nothing);
+      await expect(
+        service.start('u', STORE, previewWith({ origin: 'roly' })),
+      ).resolves.toMatchObject({ options: { origin: 'roly' } });
+    });
+
+    it('allows one active run per connection, whatever its kind', async () => {
+      const active = { status: 409, code: 'SUPPLIER_RUN_ACTIVE' };
+      await service.start('u', STORE, PREVIEW);
+      expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(active);
+      expect(await failure(service.start('u', STORE, START))).toEqual(active);
+      // And the other way round: a queued import blocks a price run.
+      db.supplierSyncRun.rows = db.supplierSyncRun.rows.filter(
+        (r) => r.status !== 'QUEUED',
+      );
+      await service.start('u', STORE, START);
+      expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(active);
+    });
+
+    it('turns the unique-index race into the same 409', async () => {
+      await service.start('u', STORE, START);
+      // The check sees no active run, the insert meets the index.
+      const count = jest.spyOn(db.supplierSyncRun, 'count');
+      count.mockResolvedValue(0);
+      expect(await failure(service.start('u', STORE, PREVIEW))).toEqual({
+        status: 409,
+        code: 'SUPPLIER_RUN_ACTIVE',
+      });
+      count.mockRestore();
+      expect(queuedRows()).toHaveLength(1);
+    });
+
+    it(`allows at most ${MAX_DRY_RUNS_PER_DAY} price previews in 24 hours, apart from the supplier reads`, async () => {
+      const limit = { status: 429, code: 'SUPPLIER_RUN_LIMIT' };
+      for (let i = 0; i < MAX_DRY_RUNS_PER_DAY; i++) {
+        const run = await service.start('u', STORE, PREVIEW);
+        runRow(run.id).status = 'SUCCEEDED';
+      }
+      expect(await failure(service.start('u', STORE, PREVIEW))).toEqual(limit);
+      // A price preview reads no supplier: the dry runs of the import have
+      // their own allowance (one is already used by the read above).
+      for (let i = 1; i < MAX_DRY_RUNS_PER_DAY; i++) {
+        const run = await service.start('u', STORE, START);
+        runRow(run.id).status = 'FAILED';
+      }
+      expect(await failure(service.start('u', STORE, START))).toEqual(limit);
+      // A preview older than a day no longer counts. (The failed import
+      // runs made no supplier call: the read still stands.)
+      const first = db.supplierSyncRun.rows.find((r) => r.kind === 'REPRICE')!;
+      first.created_at = new Date(Date.now() - DAY - 3600 * 1000);
+      await expect(service.start('u', STORE, PREVIEW)).resolves.toMatchObject({
+        kind: 'REPRICE',
+      });
+    });
+
+    it(`counts a price apply with the ${MAX_APPLY_RUNS_PER_DAY} applies of 24 hours`, async () => {
+      await addPreview();
+      for (let i = 0; i < MAX_APPLY_RUNS_PER_DAY - 1; i++) {
+        await addRun({
+          mode: 'APPLY',
+          options: { source: 'ledger' },
+          stats: { calls: { total: 0 } },
+        });
+      }
+      const run = await service.start('u', STORE, applyWith());
+      runRow(run.id).status = 'SUCCEEDED';
+      expect(await failure(service.start('u', STORE, applyWith()))).toEqual({
+        status: 429,
+        code: 'SUPPLIER_RUN_LIMIT',
+      });
+      // Previews are counted apart.
+      await expect(service.start('u', STORE, PREVIEW)).resolves.toMatchObject({
+        mode: 'DRY_RUN',
+      });
+    });
+
+    describe('the preview that allows an apply', () => {
+      it('queues the apply of a confirmed preview, and executes nothing', async () => {
+        const dry = await addPreview();
+        const run = await service.start('user-1', STORE, applyWith());
+        expect(run).toMatchObject({
+          kind: 'REPRICE',
+          mode: 'APPLY',
+          status: 'QUEUED',
+        });
+        expect(run.options).toEqual({
+          ...planned({ confirm_digest: DIGEST }),
+          queued: queuedOf({ dry_run_id: dry }),
+        });
+        expect(shop.reads).toEqual([]);
+        expect(queuedRows()).toHaveLength(1);
+      });
+
+      it('must be named by its digest', async () => {
+        await addPreview();
+        expect(
+          await failure(
+            service.start('u', STORE, applyWith({ confirm_digest: undefined })),
+          ),
+        ).toEqual(required);
+        expect(
+          await failure(
+            service.start(
+              'u',
+              STORE,
+              applyWith({ confirm_digest: 'b'.repeat(64) }),
+            ),
+          ),
+        ).toEqual(required);
+      });
+
+      it('must exist, have succeeded and be at most 24 hours old', async () => {
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        const id = await addPreview({}, { status: 'FAILED' });
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        Object.assign(runRow(id), {
+          status: 'SUCCEEDED',
+          finished_at: new Date(Date.now() - DAY - 60_000),
+        });
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        runRow(id).finished_at = new Date(Date.now() - DAY + 60_000);
+        await expect(
+          service.start('u', STORE, applyWith()),
+        ).resolves.toMatchObject({ mode: 'APPLY' });
+      });
+
+      it('must be a price preview: the dry run of an import is none', async () => {
+        await addRun({
+          report: { v: 2, reprice_preview: previewBlock() },
+          options: { ...planned(), queued: queuedOf() },
+        });
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+      });
+
+      it('must be the latest one: an older preview does not stand in', async () => {
+        await addPreview();
+        await addPreview({ digest: 'c'.repeat(64) });
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+      });
+
+      it('must hold a readable preview without a blocking guard', async () => {
+        const id = await addPreview();
+        for (const report of [
+          null,
+          {},
+          { reprice_preview: previewBlock({ v: 2 }) },
+          { reprice_preview: previewBlock({ blocking: 'no' }) },
+          { reprice_preview: previewBlock({ digest: 'short' }) },
+          { reprice_preview: previewBlock({ needs_accept: 'none' }) },
+          { reprice_preview: previewBlock({ needs_accept: [1] }) },
+          { reprice_preview: previewBlock({ blocking: true }) },
+          // The preview block of an import is not a price preview.
+          { apply_preview: previewBlock() },
+        ]) {
+          runRow(id).report = report;
+          expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+            required,
+          );
+        }
+        expect(queuedRows()).toHaveLength(0);
+      });
+
+      it('must be of the same rule set: version and content', async () => {
+        const id = await addPreview();
+        const block = () =>
+          (runRow(id).report as { reprice_preview: Record<string, unknown> })
+            .reprice_preview;
+        block().rule_set = { version: 99, fingerprint: draft.fingerprint };
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        block().rule_set = { version: draft.version, fingerprint: 'other' };
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        // The set was edited after the preview (the draft was not frozen).
+        block().rule_set = {
+          version: draft.version,
+          fingerprint: draft.fingerprint,
+        };
+        draft.fingerprint = 'edited-after-the-preview';
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+      });
+
+      it('must have been planned with the same options', async () => {
+        await addPreview();
+        for (const options of [
+          { model_codes: ['CA6554'] },
+          { model_codes: [...CODES, 'CA7000'] },
+          { origin: 'roly' },
+          { trigger: 'rule_change' },
+          { approve_held: true },
+        ]) {
+          expect(
+            await failure(service.start('u', STORE, applyWith(options))),
+          ).toEqual(required);
+        }
+        // The order of the list is not a difference.
+        await expect(
+          service.start(
+            'u',
+            STORE,
+            applyWith({ model_codes: [...CODES].reverse() }),
+          ),
+        ).resolves.toMatchObject({ mode: 'APPLY' });
+      });
+
+      it('must have been planned from the same read, in the same currency, with the same outlet choice', async () => {
+        const id = await addPreview();
+        const block = () =>
+          (runRow(id).report as { reprice_preview: Record<string, unknown> })
+            .reprice_preview;
+        block().ledger_run_id = 'an-earlier-read';
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        block().ledger_run_id = read;
+        block().currency = 'EUR';
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        block().currency = 'SEK';
+        runRow(id).options = {
+          ...planned(),
+          queued: queuedOf({ include_outlet: true }),
+        };
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        // Without the queued record the preview cannot be compared.
+        runRow(id).options = planned();
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+      });
+
+      it('must have every guard it raised accepted', async () => {
+        await addPreview({
+          needs_accept: ['GUARD_MEDIAN_JUMP', 'GUARD_EXTREME'],
+        });
+        expect(await failure(service.start('u', STORE, applyWith()))).toEqual(
+          required,
+        );
+        expect(
+          await failure(
+            service.start('u', STORE, applyWith({ accept: ['GUARD_EXTREME'] })),
+          ),
+        ).toEqual(required);
+        const run = await service.start(
+          'u',
+          STORE,
+          applyWith({ accept: ['GUARD_MEDIAN_JUMP', 'GUARD_EXTREME'] }),
+        );
+        expect(run.options).toMatchObject({
+          accept: ['GUARD_EXTREME', 'GUARD_MEDIAN_JUMP'],
+          confirm_digest: DIGEST,
+        });
+      });
+    });
+
+    it('writes slowly when the change came from the supplier', async () => {
+      const pause = async (options: object, config: object = {}) => {
+        const row = db.supplierConnection.rows.find((r) => r.id === conn)!;
+        row.config = { environment: 'production', ...config };
+        const run = await service.start('u', STORE, previewWith(options));
+        runRow(run.id).status = 'CANCELLED';
+        return (run.options as { queued: { write_pause_ms: number } }).queued
+          .write_pause_ms;
+      };
+      expect(await pause({})).toBe(50);
+      expect(await pause({ trigger: 'rule_change' })).toBe(50);
+      expect(await pause({ trigger: 'supplier_change' })).toBe(250);
+      // A slower setting of the connection is kept.
+      expect(
+        await pause({ trigger: 'supplier_change' }, { write_pause_ms: 400 }),
+      ).toBe(400);
+      expect(await pause({}, { write_pause_ms: 400 })).toBe(400);
+    });
+
+    it('leaves the import alone: its preview and its read are found past price runs', async () => {
+      const row = db.supplierConnection.rows.find((r) => r.id === conn)!;
+      row.config = { environment: 'production', platform_category_id: 'cat-1' };
+      row.verify_info = { environment: 'production', token_ttl_s: 86400 };
+      shop.categories.set('cat-1', true);
+      const importDry = await addRun({
+        options: {
+          model_codes: CODES,
+          queued: {
+            environment: 'production',
+            brand: 'roly_stamina',
+            price_base: 'confidential',
+            price_tier: 'box',
+            include_outlet: false,
+            source_langs: ['en-GB'],
+            platform_category_id: 'cat-1',
+            write_pause_ms: 50,
+            shapes_source: 'documented',
+            ledger_run_id: null,
+            dry_run_id: null,
+          },
+        },
+        stats: WHOLE_READ,
+        report: {
+          v: 2,
+          apply_preview: {
+            v: 1,
+            options: {
+              source: 'fetch',
+              model_codes: CODES,
+              origin: null,
+              image_mode: 'none',
+              publish: 'never',
+              refresh_text: false,
+            },
+            blocking: false,
+            guards: [],
+          },
+        },
+      });
+      (
+        runRow(importDry).report as { apply_preview: Record<string, unknown> }
+      ).apply_preview.ledger_run_id = importDry;
+      // A later price preview must not hide the import's dry run.
+      await addPreview(
+        { ledger_run_id: importDry },
+        {
+          options: {
+            ...planned(),
+            queued: queuedOf({ ledger_run_id: importDry }),
+          },
+        },
+      );
+      const run = await service.start('u', STORE, {
+        kind: 'IMPORT',
+        mode: 'APPLY',
+        options: { model_codes: CODES, source: 'ledger' },
+      } as StartRunDto);
+      expect(run).toMatchObject({ kind: 'IMPORT', mode: 'APPLY' });
+      expect(run.options).toMatchObject({
+        queued: { ledger_run_id: importDry, dry_run_id: importDry },
+      });
     });
   });
 

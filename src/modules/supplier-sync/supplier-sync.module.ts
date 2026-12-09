@@ -3,6 +3,19 @@ import { SupplierCategoriesService } from './categories/supplier-categories.serv
 import { SupplierConnectionService } from './connection/supplier-connection.service';
 import { ConnectorRegistry } from './connectors/connector-registry';
 import { SupplierModelsService } from './models/supplier-models.service';
+import { LedgerModelPreviewer } from './pricing/ledger-price.resolver';
+import { PrismaPendingPriceStore } from './pricing/pending.store';
+import {
+  ModelPricePreviewer,
+  PendingPriceStore,
+  RuleSetStore,
+  ShopPriceReader,
+} from './pricing/pricing.types';
+import { PrismaRuleSetStore } from './pricing/rule-set.store';
+import { PrismaShopPriceReader } from './pricing/shop-price.reader';
+import { StoreCurrencyReader } from './pricing/store-currency.reader';
+import { SupplierPricesController } from './pricing/supplier-prices.controller';
+import { SupplierPricesService } from './pricing/supplier-prices.service';
 import { SupplierRunsService } from './runs/supplier-runs.service';
 import { SupplierSyncAvailableGuard } from './storefront/supplier-available.guard';
 import { SupplierFactsService } from './storefront/supplier-facts.service';
@@ -30,11 +43,24 @@ import { SupplierSyncController } from './supplier-sync.controller';
  * category mapping). Still no executor, no planner and no writer here: shop
  * products are written by the runner process only.
  *
+ * Sale prices (plans/namez-business/PHASE3-DESIGN.md, sections 7.9 and
+ * 12): the owner routes of the price screen and the checks before a REPRICE
+ * run is queued. The API saves and reads the app's own rows (rule sets,
+ * pending decisions) and computes one model's before / after on demand,
+ * which is a read: the stores and the two readers below. NOT here, and
+ * bound in the runner module only: the price writer, the ledger price
+ * writer, the REPRICE executor and the price resolver of the import. The
+ * live API never writes a price.
+ *
  * Prisma, Crypto, Security (ReauthService, SecurityAuditService) and
  * StoreApps (RequireAppGuard's service) are global modules.
  */
 @Module({
-  controllers: [SupplierSyncController, SupplierStorefrontController],
+  controllers: [
+    SupplierSyncController,
+    SupplierStorefrontController,
+    SupplierPricesController,
+  ],
   providers: [
     ConnectorRegistry,
     SupplierConnectionService,
@@ -44,6 +70,13 @@ import { SupplierSyncController } from './supplier-sync.controller';
     SupplierSyncAvailableGuard,
     SupplierGoService,
     SupplierFactsService,
+    // Price screen: stores of the app's own tables and two readers.
+    SupplierPricesService,
+    StoreCurrencyReader,
+    { provide: RuleSetStore, useClass: PrismaRuleSetStore },
+    { provide: PendingPriceStore, useClass: PrismaPendingPriceStore },
+    { provide: ShopPriceReader, useClass: PrismaShopPriceReader },
+    { provide: ModelPricePreviewer, useClass: LedgerModelPreviewer },
   ],
 })
 export class SupplierSyncModule {}

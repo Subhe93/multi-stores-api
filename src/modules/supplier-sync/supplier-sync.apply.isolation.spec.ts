@@ -6,6 +6,18 @@ import { SupplierCategoriesService } from './categories/supplier-categories.serv
 import { SupplierConnectionService } from './connection/supplier-connection.service';
 import { ConnectorRegistry } from './connectors/connector-registry';
 import { SupplierModelsService } from './models/supplier-models.service';
+import { LedgerModelPreviewer } from './pricing/ledger-price.resolver';
+import { PrismaPendingPriceStore } from './pricing/pending.store';
+import {
+  ModelPricePreviewer,
+  PendingPriceStore,
+  RuleSetStore,
+  ShopPriceReader,
+} from './pricing/pricing.types';
+import { PrismaRuleSetStore } from './pricing/rule-set.store';
+import { PrismaShopPriceReader } from './pricing/shop-price.reader';
+import { StoreCurrencyReader } from './pricing/store-currency.reader';
+import { SupplierPricesService } from './pricing/supplier-prices.service';
 import { SupplierRunsService } from './runs/supplier-runs.service';
 import { SupplierSyncAvailableGuard } from './storefront/supplier-available.guard';
 import { SupplierFactsService } from './storefront/supplier-facts.service';
@@ -425,6 +437,16 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
         SupplierSyncAvailableGuard,
         SupplierGoService,
         SupplierFactsService,
+        // Phase 3 (sale prices): the owner service of the price screen, the
+        // stores of the app's own price tables and two readers. No price
+        // writer, no resolver, no executor
+        // (pricing/supplier-sync.prices.isolation.spec.ts).
+        SupplierPricesService,
+        StoreCurrencyReader,
+        { provide: RuleSetStore, useClass: PrismaRuleSetStore },
+        { provide: PendingPriceStore, useClass: PrismaPendingPriceStore },
+        { provide: ShopPriceReader, useClass: PrismaShopPriceReader },
+        { provide: ModelPricePreviewer, useClass: LedgerModelPreviewer },
       ]);
       expect(Reflect.getMetadata('imports', SupplierSyncModule) ?? []).toEqual(
         [],
@@ -540,14 +562,26 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
         const importers = importersOf(target).filter(
           (f) => !f.startsWith(`${MODULE}apply/`),
         );
+        // Phase 3: the price writer runs its one model transaction through
+        // the import's own transaction runner, and the price run stores its
+        // issues through the import's run store. Both are bound in the
+        // runner module only; the stand-in resolver is bound nowhere now
+        // (the runner binds the ledger resolver) and stays for specs.
+        const EXPECTED: Record<string, string[]> = {
+          'apply/tx.ts': [
+            `${MODULE}pricing/price-writer.ts`,
+            `${MODULE}runner/supplier-runner.module.ts`,
+          ],
+          'apply/no-price.resolver.ts': [],
+          'runs/apply-run.store.ts': [
+            `${MODULE}runner/supplier-runner.module.ts`,
+            `${MODULE}runs/apply.executor.ts`,
+            `${MODULE}runs/reprice-run.store.ts`,
+          ],
+        };
         expect([target, importers]).toEqual([
           target,
-          target === 'runs/apply-run.store.ts'
-            ? [
-                `${MODULE}runner/supplier-runner.module.ts`,
-                `${MODULE}runs/apply.executor.ts`,
-              ]
-            : [`${MODULE}runner/supplier-runner.module.ts`],
+          EXPECTED[target] ?? [`${MODULE}runner/supplier-runner.module.ts`],
         ]);
       }
     });
@@ -698,12 +732,17 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
       const models = [...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)];
       const supplier = models.filter((m) => SUPPLIER_TABLES.includes(m[1]));
       expect(supplier).toHaveLength(7);
+      // The two tables of phase 3 (their own migration, judged in
+      // pricing/supplier-sync.prices.isolation.spec.ts): the connection
+      // lists them, and they name the connection.
+      const PRICE_TABLES = ['SupplierPriceRuleSet', 'SupplierPendingPrice'];
+      const APP_TABLES = [...SUPPLIER_TABLES, ...PRICE_TABLES];
       const known = new Set(models.map((m) => m[1]));
       for (const [, name, body] of supplier) {
         for (const line of body.split('\n')) {
           const type = /^\s+\w+\s+(\w+)/.exec(line)?.[1];
           if (type && known.has(type)) {
-            expect([name, type, SUPPLIER_TABLES.includes(type)]).toEqual([
+            expect([name, type, APP_TABLES.includes(type)]).toEqual([
               name,
               type,
               true,
@@ -712,10 +751,7 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
         }
       }
       for (const [, name, body] of models) {
-        if (
-          SUPPLIER_TABLES.includes(name) ||
-          name.startsWith('SupplierListing')
-        )
+        if (APP_TABLES.includes(name) || name.startsWith('SupplierListing'))
           continue;
         const hit = SUPPLIER_TABLES.find((t) =>
           new RegExp(`\\b${t}\\b`).test(body),

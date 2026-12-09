@@ -13,10 +13,12 @@ import {
   RunLostError,
   type ExecuteResult,
 } from '../runs/dry-run.executor';
+import { RepriceExecutor } from '../runs/reprice.executor';
 import { RunClaimService } from '../runs/run-claim.service';
 import {
   RUN_HEARTBEAT_MS,
   RUN_KIND_IMPORT,
+  RUN_KIND_REPRICE,
   RUN_MODE_APPLY,
   RUN_MODE_DRY_RUN,
   SUPPLIER_SYNC_APP_KEY,
@@ -62,9 +64,11 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
  *
  * It dispatches on kind and mode (PHASE2-DESIGN 13): IMPORT + DRY_RUN goes
  * to the dry run executor (and gets the import preview added to its
- * report), IMPORT + APPLY to the apply executor. `runLoop` repeats the pass
- * for the sync process; it is entered only by the runner's entry file, and
- * only when the worker flag is on.
+ * report), IMPORT + APPLY to the apply executor, REPRICE in either mode to
+ * the reprice executor (PHASE3-DESIGN 7.1: ledger only, no supplier call, so
+ * the stored login is never read for it). `runLoop` repeats the pass for
+ * the sync process; it is entered only by the runner's entry file, and only
+ * when the worker flag is on.
  */
 @Injectable()
 export class SupplierRunner {
@@ -106,6 +110,9 @@ export class SupplierRunner {
     // builds the runner as before: without it an apply run fails as an
     // unsupported kind and a dry run gets no import preview.
     @Optional() private readonly applyExecutor?: ApplyExecutor,
+    // Optional for the same reason: without it a REPRICE run fails as an
+    // unsupported kind.
+    @Optional() private readonly repriceExecutor?: RepriceExecutor,
   ) {}
 
   /**
@@ -173,6 +180,9 @@ export class SupplierRunner {
       // waited, or failed after its last attempt) gets it here, on the same
       // slow beat (PHASE2-DESIGN 10).
       await this.applyExecutor?.flushEndedRuns().catch(() => undefined);
+      // The same for a price run that ended without its index work and
+      // flush (PHASE3-DESIGN 7.8).
+      await this.repriceExecutor?.flushEndedRuns().catch(() => undefined);
     }
     const stale = await this.claims.requeueStale();
     if (stale.requeued || stale.failed) {
@@ -190,19 +200,23 @@ export class SupplierRunner {
       return { outcome: 'finished', runId: run.id, status: 'FAILED' };
     };
     const apply = run.mode === RUN_MODE_APPLY;
-    if (
-      run.kind !== RUN_KIND_IMPORT ||
-      (run.mode !== RUN_MODE_DRY_RUN && !apply) ||
-      (apply && !this.applyExecutor)
-    ) {
+    const knownMode = apply || run.mode === RUN_MODE_DRY_RUN;
+    const reprice = run.kind === RUN_KIND_REPRICE ? this.repriceExecutor : null;
+    const supported =
+      knownMode &&
+      (run.kind === RUN_KIND_IMPORT
+        ? !apply || !!this.applyExecutor
+        : run.kind === RUN_KIND_REPRICE && !!reprice);
+    if (!supported) {
       return fail(
         'RUN_KIND_UNSUPPORTED: this runner does not execute this kind of run',
       );
     }
-    // An apply that writes from the ledger makes no supplier call: the
-    // stored login is neither needed nor read.
+    // A price run and an apply that writes from the ledger make no supplier
+    // call: the stored login is neither needed nor read.
     const needsLogin =
-      !apply || resolveApplyOptions(run.options).source === 'fetch';
+      !reprice &&
+      (!apply || resolveApplyOptions(run.options).source === 'fetch');
     const connection = await this.prisma.supplierConnection.findUnique({
       where: { id: run.connection_id },
       select: {
@@ -256,8 +270,9 @@ export class SupplierRunner {
         signal,
         storeGate: () => this.storeGate(connection.store_id),
       };
-      const result =
-        apply && this.applyExecutor
+      const result = reprice
+        ? await reprice.execute(input)
+        : apply && this.applyExecutor
           ? await this.applyExecutor.execute(input)
           : await this.executeDryRun(input);
       const ours = await this.claims.finish(run.id, {

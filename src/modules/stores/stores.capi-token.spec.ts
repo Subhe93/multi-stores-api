@@ -106,7 +106,9 @@ describe('global Prisma omit', () => {
         cost_amount: true,
         price_base_amount: true,
         price_detail: true,
+        sale_base_amount: true,
       },
+      supplierPendingPrice: { base_amount: true },
     });
   });
 });

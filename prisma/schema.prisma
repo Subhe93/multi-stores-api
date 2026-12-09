@@ -3932,6 +3932,8 @@ model SupplierConnection {
   variants         SupplierVariant[]
   categories       SupplierCategoryMap[]
   auto_collections SupplierAutoCollection[]
+  price_rule_sets  SupplierPriceRuleSet[]
+  pending_prices   SupplierPendingPrice[]
 
   @@unique([store_id, connector_key])
 }
@@ -4050,6 +4052,16 @@ model SupplierModel {
   // | SKIP | ERROR | ARCHIVE | RESTORE. The counts of a run are read from here.
   last_apply_run_id String?
   last_apply_action String? @db.VarChar(12)
+  // -- sale prices (plans/namez-business/PHASE3-DESIGN.md, section 11) --
+  // The last REPRICE run that looked at the model.
+  price_run_id     String?
+  // Outcome of the model in that run: PRICE | UNCHANGED | MANUAL | UNPRICED
+  // | SKIP | ERROR. The counts of a reprice run are read from here.
+  price_action     String?  @db.VarChar(12)
+  // {v, rule_version, base_price, manual: {at, run_id} | null,
+  //  zero_guard: {at, run_id, status_before} | null}
+  // (pricing/pricing.types.ts, ModelPriceState). Sale prices only.
+  price_state      Json?
   created_at       DateTime @default(now())
   updated_at       DateTime @updatedAt
 
@@ -4097,6 +4109,21 @@ model SupplierVariant {
   variant_id       String?
   // True when the import, not the owner, set the shop variant inactive.
   sync_deactivated Boolean?
+  // -- sale prices (plans/namez-business/PHASE3-DESIGN.md, section 11) --
+  // Absolute sale price REPRICE last wrote for the shop variant, in the
+  // store currency. A stored shop price that differs is the owner's edit.
+  sale_amount      Decimal? @db.Decimal(12, 2)
+  // The base that sale price was computed from. Private like
+  // price_base_amount: left out of every read (PRISMA_GLOBAL_OMIT).
+  sale_base_amount Decimal? @db.Decimal(12, 4)
+  // SupplierPriceRuleSet.version the variant was priced with.
+  sale_rule_version Int?
+  // 'PRICED' | 'HELD' | 'UNPRICED' | 'MANUAL'
+  sale_state       String?  @db.VarChar(12)
+  // Sale prices in the other currencies of the rule set: {"EUR": "8.50"}.
+  // Written to no shop table before phase 11.
+  sale_alt         Json?
+  sale_at          DateTime?
   created_at       DateTime @default(now())
   updated_at       DateTime @updatedAt
 
@@ -4157,6 +4184,75 @@ model SupplierAutoCollection {
   connection SupplierConnection @relation(fields: [connection_id], references: [id], onDelete: Cascade)
 
   @@unique([connection_id, rule_key])
+}
+
+// One saved set of price rules of a connection
+// (plans/namez-business/PHASE3-DESIGN.md, sections 4 and 11). Versioned;
+// frozen once a run references it. Margin data of the store owner: never in
+// StoreApp.settings, never in a storefront payload.
+// At most one DRAFT and at most one APPLIED row per connection: partial
+// unique indexes "SupplierPriceRuleSet_one_draft_per_connection" and
+// "SupplierPriceRuleSet_one_applied_per_connection" (raw SQL in the
+// migration). Prisma cannot model them; `prisma migrate dev` will offer to
+// drop them: delete those statements from any generated migration.
+model SupplierPriceRuleSet {
+  id             String    @id @default(uuid())
+  connection_id  String
+  store_id       String
+  // 1, 2, 3, ... per connection.
+  version        Int
+  // 'DRAFT' | 'APPLIED' | 'SUPERSEDED' | 'DISCARDED'
+  status         String    @default("DRAFT") @db.VarChar(12)
+  // {v, base_currency, rules: [...], policy: {...}}
+  // (pricing/pricing.types.ts, RuleSet). Amounts are decimal text.
+  rules          Json
+  // sha256 of the canonical JSON of `rules`.
+  fingerprint    String    @db.VarChar(64)
+  note           String?   @db.VarChar(200)
+  created_by     String?
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+  // Set when a run first references the set: no edit in place after it.
+  frozen_at      DateTime?
+  applied_at     DateTime?
+  applied_run_id String?
+
+  connection SupplierConnection @relation(fields: [connection_id], references: [id], onDelete: Cascade)
+
+  @@unique([connection_id, version])
+}
+
+// A sale price change that waits for the owner
+// (plans/namez-business/PHASE3-DESIGN.md, section 8.3): the supplier's base
+// of a variant moved more than the hold limit. One row per variant and
+// currency, updated in place.
+model SupplierPendingPrice {
+  id            String    @id @default(uuid())
+  connection_id String
+  store_id      String
+  supplier_sku  String    @db.VarChar(64)
+  model_code    String    @db.VarChar(64)
+  currency      String    @db.VarChar(3)
+  // Sale prices (public once applied), never a supplier amount.
+  old_amount    Decimal   @db.Decimal(12, 2)
+  new_amount    Decimal   @db.Decimal(12, 2)
+  change_pct    Decimal   @db.Decimal(7, 2)
+  // The supplier base the proposal was computed from. Private: left out of
+  // every read (PRISMA_GLOBAL_OMIT). An approval holds only for this base.
+  base_amount   Decimal   @db.Decimal(12, 4)
+  // 'PENDING' | 'APPROVED' | 'REJECTED' | 'APPLIED' | 'SUPERSEDED'
+  status        String    @default("PENDING") @db.VarChar(12)
+  // The run that proposed the change.
+  run_id        String?
+  decided_by    String?
+  decided_at    DateTime?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  connection SupplierConnection @relation(fields: [connection_id], references: [id], onDelete: Cascade)
+
+  @@unique([connection_id, supplier_sku, currency])
+  @@index([connection_id, status])
 }
 
 // -- catalog_quote app: quote requests ----------------------------------------

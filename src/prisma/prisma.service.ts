@@ -25,6 +25,10 @@ import { PrismaClient } from '@prisma/client';
  *   - SupplierVariant.cost_amount / price_base_amount / price_detail: the
  *     account's confidential supplier prices. Only the sync runner opts in
  *     (report figures), with an explicit select.
+ *   - SupplierVariant.sale_base_amount and SupplierPendingPrice.base_amount:
+ *     the supplier base a sale price (or a proposed one) was computed from,
+ *     confidential like the columns above. Only the price resolver of the
+ *     supplier_sync app opts in, with an explicit select.
  * The generated types still list these columns, so treat them as absent
  * unless the query opted in.
  */
@@ -38,7 +42,9 @@ export const PRISMA_GLOBAL_OMIT = {
     cost_amount: true,
     price_base_amount: true,
     price_detail: true,
+    sale_base_amount: true,
   },
+  supplierPendingPrice: { base_amount: true },
 } as const;
 
 @Injectable()

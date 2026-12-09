@@ -1,8 +1,10 @@
 // Constants of the supplier_sync app, phase 1
 // (plans/namez-business/PHASE1-DESIGN.md), of the move to the supplier's
-// official client API (plans/namez-business/WSCLIENTS-CONNECTOR-DESIGN.md)
-// and of the import writer (plans/namez-business/PHASE2-DESIGN.md: the run
-// mode APPLY, its options and the limits the API checks before it queues).
+// official client API (plans/namez-business/WSCLIENTS-CONNECTOR-DESIGN.md),
+// of the import writer (plans/namez-business/PHASE2-DESIGN.md: the run
+// mode APPLY, its options and the limits the API checks before it queues)
+// and of the price run (plans/namez-business/PHASE3-DESIGN.md: the run kind
+// REPRICE and its options).
 
 export const SUPPLIER_SYNC_APP_KEY = 'supplier_sync' as const;
 
@@ -24,9 +26,14 @@ export const RUN_STATUSES = [
 export type RunStatus = (typeof RUN_STATUSES)[number];
 export const ACTIVE_RUN_STATUSES: RunStatus[] = ['QUEUED', 'RUNNING'];
 
-// One kind, two modes: a dry run writes the ledger only, an apply also
-// writes shop products (in the runner process, never in the API).
+// Two kinds, two modes each. IMPORT: a dry run writes the ledger only, an
+// apply also writes shop products. REPRICE: ledger only, no supplier call; a
+// dry run writes nothing, an apply writes sale prices. Shop rows are written
+// in the runner process, never in the API.
 export const RUN_KIND_IMPORT = 'IMPORT' as const;
+export const RUN_KIND_REPRICE = 'REPRICE' as const;
+export const RUN_KINDS = [RUN_KIND_IMPORT, RUN_KIND_REPRICE] as const;
+export type RunKind = (typeof RUN_KINDS)[number];
 export const RUN_MODE_DRY_RUN = 'DRY_RUN' as const;
 export const RUN_MODE_APPLY = 'APPLY' as const;
 export const RUN_MODES = [RUN_MODE_DRY_RUN, RUN_MODE_APPLY] as const;
@@ -295,6 +302,178 @@ export function storedQueuedSettings(
     write_pause_ms: pause,
     shapes_source: text(o.shapes_source) ?? 'documented',
     ledger_run_id: text(o.ledger_run_id),
+    dry_run_id: text(o.dry_run_id),
+  };
+}
+
+// -- Price run: options (PHASE3-DESIGN 7.1) -----------------------------------
+
+/**
+ * Why a REPRICE run was queued. 'supplier_change' is what the nightly
+ * schedule of phase 4 queues after a catalogue run; it writes more slowly.
+ */
+export const REPRICE_TRIGGERS = [
+  'manual',
+  'rule_change',
+  'supplier_change',
+] as const;
+export type RepriceTrigger = (typeof REPRICE_TRIGGERS)[number];
+
+/** A plan digest: sha256 in lower-case hex. */
+export const REPRICE_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+/** Most guard codes one request may accept. */
+export const MAX_ACCEPT_CODES = 8;
+export const ACCEPT_CODE_MAX = 48;
+export const REPRICE_TRIGGER_MAX = 16;
+
+/**
+ * The options of a REPRICE run, as stored in SupplierSyncRun.options (next
+ * to `queued`, see RepriceQueuedSettings). A dry run and the apply it allows
+ * carry the same `rule_set_version`, `model_codes`, `origin`, `trigger` and
+ * `approve_held`.
+ */
+export interface RepriceOptions {
+  /**
+   * SupplierPriceRuleSet.version. A request may leave it out (the draft,
+   * else the applied set); the API stores the version it resolved, so a
+   * stored run always names one. Null only when read from a broken row.
+   */
+  rule_set_version: number | null;
+  /** The allowlist; null = every imported model of the ledger. */
+  model_codes: string[] | null;
+  origin: SupplierOrigin | null;
+  trigger: RepriceTrigger;
+  /**
+   * Price every variant the preview holds back for a large supplier-side
+   * change ("apply including N large supplier changes"). False: such a
+   * variant keeps its price and goes to the pending list.
+   */
+  approve_held: boolean;
+  /** APPLY only: the digest of the dry run the owner saw. */
+  confirm_digest: string | null;
+  /** APPLY only: confirmable guard codes the owner accepted. */
+  accept: string[];
+}
+
+export const DEFAULT_REPRICE_OPTIONS: Readonly<RepriceOptions> = Object.freeze({
+  rule_set_version: null,
+  model_codes: null,
+  origin: null,
+  trigger: 'manual',
+  approve_held: false,
+  confirm_digest: null,
+  accept: [],
+});
+
+/**
+ * Stored (or requested) REPRICE options with every default filled in.
+ * Lenient, never throws: an unknown value is the default, an unreadable
+ * digest is null (which no apply passes). The API refuses bad values before
+ * it queues (code SUPPLIER_RUN_OPTIONS_INVALID); this is the reader of what
+ * is already stored.
+ */
+export function resolveRepriceOptions(raw: unknown): RepriceOptions {
+  const o = (
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  ) as Record<string, unknown>;
+  const version = o.rule_set_version;
+  const accept = new Set<string>();
+  if (Array.isArray(o.accept)) {
+    for (const v of o.accept) {
+      if (typeof v !== 'string' || !v || v.length > ACCEPT_CODE_MAX) continue;
+      accept.add(v);
+      if (accept.size >= MAX_ACCEPT_CODES) break;
+    }
+  }
+  return {
+    rule_set_version:
+      typeof version === 'number' &&
+      Number.isSafeInteger(version) &&
+      version > 0
+        ? version
+        : null,
+    model_codes: normalizeModelCodes(o.model_codes),
+    origin:
+      typeof o.origin === 'string' &&
+      (SUPPLIER_ORIGINS as readonly string[]).includes(o.origin)
+        ? (o.origin as SupplierOrigin)
+        : null,
+    trigger: pick(o.trigger, REPRICE_TRIGGERS, DEFAULT_REPRICE_OPTIONS.trigger),
+    approve_held: o.approve_held === true,
+    confirm_digest:
+      typeof o.confirm_digest === 'string' &&
+      REPRICE_DIGEST_PATTERN.test(o.confirm_digest)
+        ? o.confirm_digest
+        : null,
+    accept: [...accept].sort(),
+  };
+}
+
+/**
+ * What the API records under `options.queued` when it queues a REPRICE run.
+ * The run executes from this record: the rule set row is read by version
+ * and must still carry this fingerprint.
+ */
+export interface RepriceQueuedSettings {
+  rule_set_version: number;
+  /** SupplierPriceRuleSet.fingerprint when the run was queued. */
+  rule_set_fingerprint: string;
+  /** The store currency the run prices in ('SEK'), as the API resolved it. */
+  store_currency: string;
+  /**
+   * The whole successful production read the run prices from: only ledger
+   * variants this run saw last are priced.
+   */
+  ledger_run_id: string;
+  /** The connection leaves outlet items out (such a variant stays inactive). */
+  include_outlet: boolean;
+  /** Pause between two model transactions, in ms (already the trigger's). */
+  write_pause_ms: number;
+  /** The connector's shapes source when the run was queued. */
+  shapes_source: string;
+  /** Apply only: the dry run whose preview allowed it. */
+  dry_run_id: string | null;
+}
+
+/** `options.queued` of a REPRICE run row; null when a key is missing. */
+export function storedRepriceQueued(
+  rawOptions: unknown,
+): RepriceQueuedSettings | null {
+  if (!rawOptions || typeof rawOptions !== 'object') return null;
+  const q = (rawOptions as Record<string, unknown>).queued;
+  if (!q || typeof q !== 'object' || Array.isArray(q)) return null;
+  const o = q as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === 'string' && v ? v : null);
+  const version = o.rule_set_version;
+  const fingerprint = text(o.rule_set_fingerprint);
+  const currency = text(o.store_currency);
+  const ledgerRunId = text(o.ledger_run_id);
+  if (
+    typeof version !== 'number' ||
+    !Number.isSafeInteger(version) ||
+    version <= 0 ||
+    fingerprint === null ||
+    currency === null ||
+    ledgerRunId === null ||
+    typeof o.include_outlet !== 'boolean'
+  ) {
+    return null;
+  }
+  const pause =
+    typeof o.write_pause_ms === 'number' && Number.isFinite(o.write_pause_ms)
+      ? Math.min(
+          MAX_WRITE_PAUSE_MS,
+          Math.max(MIN_WRITE_PAUSE_MS, Math.floor(o.write_pause_ms)),
+        )
+      : DEFAULT_WRITE_PAUSE_MS;
+  return {
+    rule_set_version: version,
+    rule_set_fingerprint: fingerprint,
+    store_currency: currency.toUpperCase(),
+    ledger_run_id: ledgerRunId,
+    include_outlet: o.include_outlet,
+    write_pause_ms: pause,
+    shapes_source: text(o.shapes_source) ?? 'documented',
     dry_run_id: text(o.dry_run_id),
   };
 }

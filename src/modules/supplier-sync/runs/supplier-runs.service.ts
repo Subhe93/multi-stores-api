@@ -12,6 +12,20 @@ import { ConnectorRegistry } from '../connectors/connector-registry';
 import type { IssuesQueryDto, RunsQueryDto, StartRunDto } from '../dto/run.dto';
 import { REPORT_KEY_APPLY_PREVIEW } from '../apply/apply.constants';
 import { canonicalJson } from '../connectors/normalize.util';
+import type {
+  ConnectorCapabilities,
+  SupplierConnector,
+} from '../connectors/supplier-connector';
+import {
+  CONFIRMABLE_PRICE_GUARD_CODES,
+  REPORT_KEY_REPRICE_PREVIEW,
+  REPRICE_DRY_RUN_MAX_AGE_MS,
+  SUPPLIER_CHANGE_PAUSE_MS,
+  type RepriceRefusalCode,
+} from '../pricing/pricing.constants';
+import { RuleSetStore, type RuleSetRow } from '../pricing/pricing.types';
+import { parseRuleSet } from '../pricing/rule-set';
+import { StoreCurrencyReader } from '../pricing/store-currency.reader';
 import {
   ACTIVE_RUN_STATUSES,
   APPLY_SOURCES,
@@ -26,17 +40,24 @@ import {
   MODEL_CODE_MAX,
   normalizeModelCodes,
   PUBLISH_MODES,
+  REPRICE_DIGEST_PATTERN,
+  REPRICE_TRIGGERS,
   resolveApplyOptions,
+  resolveRepriceOptions,
   RUN_KIND_IMPORT,
+  RUN_KIND_REPRICE,
   RUN_MODE_APPLY,
   RUN_MODE_DRY_RUN,
   RUN_STALE_MS,
   SHAPES_UNVERIFIED_MAX_MODELS,
   storedQueuedSettings,
+  storedRepriceQueued,
   SUPPLIER_ORIGINS,
   type ApplyOptions,
   type ApplyRefusalCode,
   type QueuedSettings,
+  type RepriceOptions,
+  type RepriceQueuedSettings,
   type RunOptions,
 } from '../supplier-sync.constants';
 import {
@@ -45,6 +66,7 @@ import {
   RUN_VIEW_SELECT,
   toConnectionView,
   toRunView,
+  type ConnectionRow,
   type IssueView,
   type RunView,
 } from '../supplier-sync.views';
@@ -98,6 +120,50 @@ const planSettings = (
   source_langs: s.source_langs,
 });
 
+/**
+ * Options of a request that belong to one kind only. A request of the other
+ * kind that carries one is refused: a price run never reads the supplier and
+ * never publishes, an import never takes a digest or an accepted guard.
+ */
+const IMPORT_ONLY_OPTIONS = [
+  'outlet',
+  'langs',
+  'model_limit',
+  'stock_check',
+  'source',
+  'image_mode',
+  'publish',
+  'refresh_text',
+] as const;
+const REPRICE_ONLY_OPTIONS = [
+  'rule_set_version',
+  'trigger',
+  'approve_held',
+  'confirm_digest',
+  'accept',
+] as const;
+
+/**
+ * Rule set statuses a price run may reference: the draft (a preview, then
+ * its apply) and the applied set (a run after a supplier change). An earlier
+ * set is copied into a new draft first ("use again").
+ */
+const RUNNABLE_RULE_SET_STATUSES: readonly string[] = ['DRAFT', 'APPLIED'];
+
+/** The price options a plan depends on (the digest and `accept` are not among them). */
+const repricePlanOptions = (o: RepriceOptions) => ({
+  rule_set_version: o.rule_set_version,
+  model_codes: o.model_codes ? [...o.model_codes].sort() : null,
+  origin: o.origin,
+  trigger: o.trigger,
+  approve_held: o.approve_held,
+});
+
+/** The complete production read of the ledger a run may write or price from. */
+export interface QualifiedLedgerRead {
+  id: string;
+}
+
 export interface Paged<T> {
   items: T[];
   total: number;
@@ -116,6 +182,8 @@ export class SupplierRunsService {
     private readonly prisma: PrismaService,
     private readonly connection: SupplierConnectionService,
     private readonly connectors: ConnectorRegistry,
+    private readonly ruleSets: RuleSetStore,
+    private readonly storeCurrency: StoreCurrencyReader,
   ) {}
 
   private notFound(): NotFoundException {
@@ -134,7 +202,7 @@ export class SupplierRunsService {
 
   private refused(
     status: HttpStatus,
-    code: ApplyRefusalCode,
+    code: ApplyRefusalCode | RepriceRefusalCode,
     message: string,
     field?: string,
   ): HttpException {
@@ -169,23 +237,103 @@ export class SupplierRunsService {
       throw this.optionInvalid('image_mode');
     }
     if (outside(o.publish, PUBLISH_MODES)) throw this.optionInvalid('publish');
-    if (o.model_codes !== undefined) {
-      const codes = normalizeModelCodes(o.model_codes);
+    this.assertModelCodes(o.model_codes);
+    return resolveApplyOptions(o);
+  }
+
+  /** The allowlist of a request: every entry a usable model code, or refused. */
+  private assertModelCodes(raw: string[] | undefined): void {
+    if (raw === undefined) return;
+    const codes = normalizeModelCodes(raw);
+    if (
+      codes === null ||
+      !Array.isArray(raw) ||
+      raw.length > MAX_MODEL_CODES ||
+      raw.some(
+        (c) =>
+          typeof c !== 'string' ||
+          c.trim() === '' ||
+          c.trim().length > MODEL_CODE_MAX ||
+          CONTROL_CHARS.test(c),
+      )
+    ) {
+      throw this.optionInvalid('model_codes');
+    }
+  }
+
+  /** Refuses a request that carries an option of the other run kind. */
+  private assertNoOptionOf(
+    raw: StartRunDto['options'],
+    foreign: readonly string[],
+  ): void {
+    const sent = record(raw);
+    for (const key of foreign) {
+      // Null says "none", like an absent key: it carries nothing.
+      if (sent[key] != null) throw this.optionInvalid(key);
+    }
+  }
+
+  /**
+   * The price options of a request, checked value by value (PHASE3-DESIGN
+   * 7.1). Nothing is defaulted silently: a value the lenient reader of
+   * stored options would drop is a refusal here. The digest and the accepted
+   * guards belong to an apply only.
+   */
+  private readRepriceOptions(
+    raw: StartRunDto['options'],
+    apply: boolean,
+  ): RepriceOptions {
+    this.assertNoOptionOf(raw, IMPORT_ONLY_OPTIONS);
+    // Null is "none" (the stored options spell an absent choice that way).
+    const o = Object.fromEntries(
+      Object.entries(raw ?? {}).filter(([, v]) => v != null),
+    ) as NonNullable<StartRunDto['options']>;
+    if (
+      o.rule_set_version !== undefined &&
+      !(Number.isSafeInteger(o.rule_set_version) && o.rule_set_version > 0)
+    ) {
+      throw this.optionInvalid('rule_set_version');
+    }
+    if (
+      o.origin !== undefined &&
+      !(SUPPLIER_ORIGINS as readonly string[]).includes(o.origin)
+    ) {
+      throw this.optionInvalid('origin');
+    }
+    if (
+      o.trigger !== undefined &&
+      !(REPRICE_TRIGGERS as readonly string[]).includes(o.trigger)
+    ) {
+      throw this.optionInvalid('trigger');
+    }
+    if (o.approve_held !== undefined && typeof o.approve_held !== 'boolean') {
+      throw this.optionInvalid('approve_held');
+    }
+    this.assertModelCodes(o.model_codes);
+    if (o.confirm_digest !== undefined) {
       if (
-        codes === null ||
-        o.model_codes.length > MAX_MODEL_CODES ||
-        o.model_codes.some(
-          (c) =>
-            typeof c !== 'string' ||
-            c.trim() === '' ||
-            c.trim().length > MODEL_CODE_MAX ||
-            CONTROL_CHARS.test(c),
-        )
+        !apply ||
+        typeof o.confirm_digest !== 'string' ||
+        !REPRICE_DIGEST_PATTERN.test(o.confirm_digest)
       ) {
-        throw this.optionInvalid('model_codes');
+        throw this.optionInvalid('confirm_digest');
       }
     }
-    return resolveApplyOptions(o);
+    if (o.accept !== undefined) {
+      if (
+        !Array.isArray(o.accept) ||
+        // A preview accepts nothing: only an empty list says the same.
+        (!apply && o.accept.length > 0) ||
+        new Set(o.accept).size !== o.accept.length ||
+        o.accept.some(
+          (c) =>
+            !(CONFIRMABLE_PRICE_GUARD_CODES as readonly string[]).includes(c),
+        )
+      ) {
+        throw this.optionInvalid('accept');
+      }
+    }
+    return resolveRepriceOptions(o);
   }
 
   /**
@@ -199,7 +347,9 @@ export class SupplierRunsService {
     connectionId: string,
   ): Promise<{ id: string; environment: string | null } | null> {
     const rows = await this.prisma.supplierSyncRun.findMany({
-      where: { connection_id: connectionId },
+      // A price run never calls the supplier: it cannot be the read, and it
+      // must not push the read out of the scanned window.
+      where: { connection_id: connectionId, kind: RUN_KIND_IMPORT },
       orderBy: { created_at: 'desc' },
       take: LEDGER_READ_SCAN,
       select: {
@@ -243,6 +393,27 @@ export class SupplierRunsService {
   }
 
   /**
+   * The read a price run prices from (PHASE3-DESIGN 7.9), and the one the
+   * per-model look-up of the price screen reads: the same whole successful
+   * read an import from the ledger needs, made against an environment whose
+   * data may be written to the shop. Null: the ledger does not qualify.
+   */
+  async qualifiedLedgerRead(
+    connectionId: string,
+    caps: Pick<ConnectorCapabilities, 'writeEnvironments'>,
+  ): Promise<QualifiedLedgerRead | null> {
+    const read = await this.ledgerRead(connectionId);
+    if (
+      !read ||
+      read.environment === null ||
+      !caps.writeEnvironments.includes(read.environment)
+    ) {
+      return null;
+    }
+    return { id: read.id };
+  }
+
+  /**
    * The dry run that allows an apply (9.2): the latest successful dry run
    * of the connection, at most 24 hours old, planned with the same import
    * options and connection settings, whose preview holds no blocking guard.
@@ -259,6 +430,8 @@ export class SupplierRunsService {
     const run = await this.prisma.supplierSyncRun.findFirst({
       where: {
         connection_id: connectionId,
+        // A price preview is not an import preview and must not hide one.
+        kind: RUN_KIND_IMPORT,
         mode: RUN_MODE_DRY_RUN,
         status: 'SUCCEEDED',
       },
@@ -312,9 +485,333 @@ export class SupplierRunsService {
   }
 
   /**
-   * Queues one run: a dry run, or an apply (PHASE2-DESIGN 9.2). The checks
-   * an apply must pass are coded refusals; nothing is executed here and no
-   * supplier call is made.
+   * Runs of one mode queued in the last 24 hours. `kind` null: every kind
+   * (applies share one limit); a kind: that kind alone.
+   */
+  private recentRuns(
+    connectionId: string,
+    mode: string,
+    kind: string | null,
+  ): Promise<number> {
+    return this.prisma.supplierSyncRun.count({
+      where: {
+        connection_id: connectionId,
+        mode,
+        ...(kind ? { kind } : {}),
+        created_at: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
+      },
+    });
+  }
+
+  /** The partial unique index "one active run per connection" as a refusal. */
+  private async createRun(data: {
+    connection_id: string;
+    store_id: string;
+    kind: string;
+    mode: string;
+    options: unknown;
+    created_by: string;
+  }): Promise<RunView> {
+    try {
+      const run = await this.prisma.supplierSyncRun.create({
+        data: {
+          ...data,
+          status: 'QUEUED',
+          options: data.options as Prisma.InputJsonValue,
+        },
+        select: RUN_VIEW_SELECT,
+      });
+      return toRunView(run);
+    } catch (e) {
+      if (
+        e instanceof Prisma.PrismaClientKnownRequestError &&
+        e.code === 'P2002'
+      ) {
+        throw this.runActive();
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * The rule set a price run references: the named version, else the draft,
+   * else the applied set. It must be one a run may use and still validate.
+   */
+  private async runRuleSet(
+    connectionId: string,
+    version: number | null,
+  ): Promise<{
+    row: RuleSetRow;
+    rules: NonNullable<ReturnType<typeof parseRuleSet>>;
+  }> {
+    const row =
+      version !== null
+        ? await this.ruleSets.byVersion(connectionId, version)
+        : ((await this.ruleSets.draft(connectionId)) ??
+          (await this.ruleSets.applied(connectionId)));
+    if (!row || !RUNNABLE_RULE_SET_STATUSES.includes(row.status)) {
+      throw this.refused(
+        HttpStatus.CONFLICT,
+        'PRICE_RULE_SET_MISSING',
+        row
+          ? 'This version of the price rules is no longer in use: copy it into a new draft first'
+          : 'Save the price rules first',
+      );
+    }
+    const rules = parseRuleSet(row.rules);
+    if (!rules) {
+      throw this.refused(
+        HttpStatus.CONFLICT,
+        'PRICE_RULE_SET_INVALID',
+        'The saved price rules are not valid any more: save them again',
+      );
+    }
+    return { row, rules };
+  }
+
+  /**
+   * The dry run that allows a price apply (PHASE3-DESIGN 7.5, 7.9): the
+   * latest successful price dry run of the connection, at most 24 hours old,
+   * of the same rule set, options, read and currency, whose digest is the
+   * one the owner confirmed and whose guards are all accepted.
+   */
+  private async allowingRepriceDryRun(
+    connectionId: string,
+    options: RepriceOptions,
+    settings: Omit<RepriceQueuedSettings, 'dry_run_id'>,
+  ): Promise<string> {
+    const refuse = (message: string) =>
+      this.refused(HttpStatus.CONFLICT, 'PRICE_DRY_RUN_REQUIRED', message);
+    if (options.confirm_digest === null) {
+      throw refuse('Preview the prices first, then apply that preview');
+    }
+    const run = await this.prisma.supplierSyncRun.findFirst({
+      where: {
+        connection_id: connectionId,
+        kind: RUN_KIND_REPRICE,
+        mode: RUN_MODE_DRY_RUN,
+        status: 'SUCCEEDED',
+      },
+      orderBy: { created_at: 'desc' },
+      select: { id: true, options: true, report: true, finished_at: true },
+    });
+    if (
+      !run ||
+      run.finished_at === null ||
+      Date.now() - run.finished_at.getTime() > REPRICE_DRY_RUN_MAX_AGE_MS
+    ) {
+      throw refuse('Preview the prices first: no preview of the last 24 hours');
+    }
+    const preview = record(record(run.report)[REPORT_KEY_REPRICE_PREVIEW]);
+    const needsAccept = preview.needs_accept;
+    if (
+      preview.v !== 1 ||
+      typeof preview.blocking !== 'boolean' ||
+      typeof preview.digest !== 'string' ||
+      !REPRICE_DIGEST_PATTERN.test(preview.digest) ||
+      !Array.isArray(needsAccept) ||
+      needsAccept.some((c) => typeof c !== 'string')
+    ) {
+      throw refuse('The last preview cannot be read: run a new one');
+    }
+    if (preview.blocking) {
+      throw refuse(
+        'The last preview holds a blocking check: resolve it and run a new preview',
+      );
+    }
+    // What was confirmed on the preview is what gets written: the same rule
+    // set (version and content), selection, trigger and held-price choice,
+    // planned from the same read in the same currency.
+    const ruleSet = record(preview.rule_set);
+    const was = storedRepriceQueued(run.options);
+    const same =
+      ruleSet.version === settings.rule_set_version &&
+      ruleSet.fingerprint === settings.rule_set_fingerprint &&
+      canonicalJson(
+        repricePlanOptions(
+          resolveRepriceOptions(preview.options ?? record(run.options)),
+        ),
+      ) === canonicalJson(repricePlanOptions(options)) &&
+      preview.ledger_run_id === settings.ledger_run_id &&
+      preview.currency === settings.store_currency &&
+      was !== null &&
+      was.rule_set_version === settings.rule_set_version &&
+      was.rule_set_fingerprint === settings.rule_set_fingerprint &&
+      was.ledger_run_id === settings.ledger_run_id &&
+      was.store_currency === settings.store_currency &&
+      was.include_outlet === settings.include_outlet;
+    if (!same) {
+      throw refuse(
+        'The price rules, the options or the supplier data differ from the last preview: run a new preview',
+      );
+    }
+    if (preview.digest !== options.confirm_digest) {
+      throw refuse(
+        'This is not the preview that was confirmed: open the last preview and confirm it',
+      );
+    }
+    if ((needsAccept as string[]).some((c) => !options.accept.includes(c))) {
+      throw refuse(
+        'The last preview holds a check that was not accepted: accept it in the confirmation or resolve it',
+      );
+    }
+    return run.id;
+  }
+
+  /**
+   * Queues one price run (PHASE3-DESIGN 7.1, 7.9): a preview, or the apply
+   * of a confirmed preview. Ledger only: no supplier call and no login, so a
+   * connection that must reconnect can still be repriced. Every check is a
+   * coded refusal; nothing is executed and no price is written here.
+   */
+  private async startReprice(
+    userId: string,
+    storeId: string,
+    dto: StartRunDto,
+    row: ConnectionRow,
+    connector: SupplierConnector,
+  ): Promise<RunView> {
+    const apply = dto.mode === RUN_MODE_APPLY;
+    const caps = connector.capabilities();
+    const requested = this.readRepriceOptions(dto.options, apply);
+    const config = resolveConfig(row.config, caps);
+    const { row: ruleSet, rules } = await this.runRuleSet(
+      row.id,
+      requested.rule_set_version,
+    );
+    const options: RepriceOptions = {
+      ...requested,
+      rule_set_version: ruleSet.version,
+    };
+
+    // The currency the store sells in: the prices of the run are in it.
+    const currency = (await this.storeCurrency.read(storeId))?.currency;
+    if (
+      !currency ||
+      !rules.rules.some((r) => r.currency === currency && r.scope === 'GLOBAL')
+    ) {
+      throw this.refused(
+        HttpStatus.CONFLICT,
+        'PRICE_STORE_CURRENCY',
+        "The price rules hold no rule for the store's currency",
+      );
+    }
+
+    const ledger = await this.qualifiedLedgerRead(row.id, caps);
+    if (!ledger) {
+      throw this.refused(
+        HttpStatus.CONFLICT,
+        'PRICE_LEDGER_NOT_QUALIFIED',
+        "The stored supplier data is not a complete read of the supplier's real system from the last 48 hours: read the catalogue again first",
+      );
+    }
+    const allowlist = options.model_codes?.length ?? null;
+    if (
+      apply &&
+      caps.shapesSource !== 'probe' &&
+      !(allowlist !== null && allowlist <= SHAPES_UNVERIFIED_MAX_MODELS)
+    ) {
+      throw this.refused(
+        HttpStatus.CONFLICT,
+        'SUPPLIER_SHAPES_UNVERIFIED',
+        `The supplier's data shapes are not confirmed yet: only a list of at most ${SHAPES_UNVERIFIED_MAX_MODELS} models can be priced`,
+      );
+    }
+    // Own table: the ledger models of the selection the import gave a product.
+    const imported = await this.prisma.supplierModel.count({
+      where: {
+        connection_id: row.id,
+        store_id: storeId,
+        product_id: { not: null },
+        ...(options.model_codes
+          ? { supplier_code: { in: options.model_codes } }
+          : {}),
+        ...(options.origin ? { origin: options.origin } : {}),
+      },
+    });
+    if (imported === 0) {
+      throw this.refused(
+        HttpStatus.CONFLICT,
+        'PRICE_NOTHING_IMPORTED',
+        'None of the chosen models has been imported yet: import the products first',
+      );
+    }
+
+    const active = await this.prisma.supplierSyncRun.count({
+      where: { connection_id: row.id, status: { in: ACTIVE_RUN_STATUSES } },
+    });
+    if (active > 0) throw this.runActive();
+    const mode = apply ? RUN_MODE_APPLY : RUN_MODE_DRY_RUN;
+    // Applies of both kinds share one limit (they write the shop). A price
+    // preview makes no supplier call: it has its own count, so it never uses
+    // up the supplier reads of the day, nor the other way round.
+    const perDay = apply ? MAX_APPLY_RUNS_PER_DAY : MAX_DRY_RUNS_PER_DAY;
+    const recent = await this.recentRuns(
+      row.id,
+      mode,
+      apply ? null : RUN_KIND_REPRICE,
+    );
+    if (recent >= perDay) {
+      throw this.refused(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'SUPPLIER_RUN_LIMIT',
+        apply
+          ? `At most ${perDay} imports and price updates in 24 hours`
+          : `At most ${perDay} price previews in 24 hours`,
+      );
+    }
+
+    const configuredPause = config.write_pause_ms ?? DEFAULT_WRITE_PAUSE_MS;
+    const settings: Omit<RepriceQueuedSettings, 'dry_run_id'> = {
+      rule_set_version: ruleSet.version,
+      rule_set_fingerprint: ruleSet.fingerprint,
+      store_currency: currency,
+      ledger_run_id: ledger.id,
+      include_outlet: config.include_outlet,
+      // A change that came from the supplier is applied slowly (7.4).
+      write_pause_ms:
+        options.trigger === 'supplier_change'
+          ? Math.max(configuredPause, SUPPLIER_CHANGE_PAUSE_MS)
+          : configuredPause,
+      shapes_source: caps.shapesSource,
+    };
+    const queued: RepriceQueuedSettings = {
+      ...settings,
+      dry_run_id: apply
+        ? await this.allowingRepriceDryRun(row.id, options, settings)
+        : null,
+    };
+
+    // The run references the set from here on: no edit in place any more.
+    // An edit that slipped in between the read above and the freeze shows as
+    // another fingerprint; the run is then not queued.
+    await this.ruleSets.freeze(row.id, ruleSet.version);
+    const frozen = await this.ruleSets.byVersion(row.id, ruleSet.version);
+    if (
+      !frozen ||
+      frozen.fingerprint !== ruleSet.fingerprint ||
+      !RUNNABLE_RULE_SET_STATUSES.includes(frozen.status)
+    ) {
+      throw this.refused(
+        HttpStatus.CONFLICT,
+        'PRICE_RULE_SET_MISSING',
+        'The price rules changed while the run was being queued: try again',
+      );
+    }
+    return this.createRun({
+      connection_id: row.id,
+      store_id: storeId,
+      kind: RUN_KIND_REPRICE,
+      mode,
+      options: { ...options, queued },
+      created_by: userId,
+    });
+  }
+
+  /**
+   * Queues one run: a dry run, or an apply (PHASE2-DESIGN 9.2), of the kind
+   * the request names. The checks an apply must pass are coded refusals;
+   * nothing is executed here and no supplier call is made.
    */
   async start(
     userId: string,
@@ -330,6 +827,13 @@ export class SupplierRunsService {
         message: 'Verify the supplier connection first',
       });
     if (!row || !connector) throw notVerified();
+    // The kind decides everything below: a price run takes its own path and
+    // can never be queued as an import. Any other word is refused outright.
+    if (dto.kind === RUN_KIND_REPRICE) {
+      return this.startReprice(userId, storeId, dto, row, connector);
+    }
+    if (dto.kind !== RUN_KIND_IMPORT) throw this.optionInvalid('kind');
+    this.assertNoOptionOf(dto.options, REPRICE_ONLY_OPTIONS);
     const apply = dto.mode === RUN_MODE_APPLY;
     const caps = connector.capabilities();
     const applyOptions = this.readApplyOptions(dto.options);
@@ -434,13 +938,13 @@ export class SupplierRunsService {
     if (active > 0) throw this.runActive();
     const mode = apply ? RUN_MODE_APPLY : RUN_MODE_DRY_RUN;
     const perDay = apply ? MAX_APPLY_RUNS_PER_DAY : MAX_DRY_RUNS_PER_DAY;
-    const recent = await this.prisma.supplierSyncRun.count({
-      where: {
-        connection_id: row.id,
-        mode,
-        created_at: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
-      },
-    });
+    // Applies of both kinds share one limit; a dry run counts against the
+    // dry runs of its own kind (a price preview reads no supplier).
+    const recent = await this.recentRuns(
+      row.id,
+      mode,
+      apply ? null : RUN_KIND_IMPORT,
+    );
     if (recent >= perDay) {
       throw this.refused(
         HttpStatus.TOO_MANY_REQUESTS,
@@ -499,34 +1003,14 @@ export class SupplierRunsService {
           )
         : null,
     };
-    try {
-      const run = await this.prisma.supplierSyncRun.create({
-        data: {
-          connection_id: row.id,
-          store_id: storeId,
-          kind: RUN_KIND_IMPORT,
-          mode,
-          status: 'QUEUED',
-          options: {
-            ...options,
-            ...applyOptions,
-            queued,
-          } as unknown as Prisma.InputJsonValue,
-          created_by: userId,
-        },
-        select: RUN_VIEW_SELECT,
-      });
-      return toRunView(run);
-    } catch (e) {
-      // The partial unique index "one active run per connection".
-      if (
-        e instanceof Prisma.PrismaClientKnownRequestError &&
-        e.code === 'P2002'
-      ) {
-        throw this.runActive();
-      }
-      throw e;
-    }
+    return this.createRun({
+      connection_id: row.id,
+      store_id: storeId,
+      kind: RUN_KIND_IMPORT,
+      mode,
+      options: { ...options, ...applyOptions, queued },
+      created_by: userId,
+    });
   }
 
   private envRefused(): HttpException {

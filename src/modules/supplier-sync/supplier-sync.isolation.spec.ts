@@ -14,6 +14,19 @@ import { SupplierCategoriesService } from './categories/supplier-categories.serv
 import { SupplierConnectionService } from './connection/supplier-connection.service';
 import { ConnectorRegistry } from './connectors/connector-registry';
 import { SupplierModelsService } from './models/supplier-models.service';
+import { LedgerModelPreviewer } from './pricing/ledger-price.resolver';
+import { PrismaPendingPriceStore } from './pricing/pending.store';
+import {
+  ModelPricePreviewer,
+  PendingPriceStore,
+  RuleSetStore,
+  ShopPriceReader,
+} from './pricing/pricing.types';
+import { PrismaRuleSetStore } from './pricing/rule-set.store';
+import { PrismaShopPriceReader } from './pricing/shop-price.reader';
+import { StoreCurrencyReader } from './pricing/store-currency.reader';
+import { SupplierPricesController } from './pricing/supplier-prices.controller';
+import { SupplierPricesService } from './pricing/supplier-prices.service';
 import { SupplierRunnerModule } from './runner/supplier-runner.module';
 import { DryRunExecutor } from './runs/dry-run.executor';
 import { LedgerWriter } from './runs/ledger-writer';
@@ -27,6 +40,7 @@ import { SupplierSyncController } from './supplier-sync.controller';
 import { SupplierSyncModule } from './supplier-sync.module';
 import { SupplierRunner } from './runner/supplier-runner';
 import { isPhase2 } from './testing/phase2-files.mockspec';
+import { isPhase3 } from './testing/phase3-files.mockspec';
 
 /*
  * Isolation of phase 1 (design section 6), checked on the source itself:
@@ -40,6 +54,11 @@ import { isPhase2 } from './testing/phase2-files.mockspec';
  * file list below; the phase 1 files that phase 2 edited (the two modules,
  * the runner, the services) are still judged here, against what they hold
  * now.
+ *
+ * The sale prices and the REPRICE run (PHASE3-DESIGN) did the same: their
+ * own files are judged by pricing/supplier-sync.prices.isolation.spec.ts
+ * and are left out of the phase 1 file list; what they added to the two
+ * modules and to the runner is pinned here, line by line.
  */
 
 const SRC = resolve(__dirname, '..', '..');
@@ -120,15 +139,22 @@ const PHASE2 = walk(HERE).filter((f) =>
 );
 const inPhase2 = (f: string) => PHASE2.includes(f);
 
+// The phase-3 files (sale prices, REPRICE): see testing/phase3-files.mockspec.ts.
+const PHASE3 = walk(HERE).filter((f) =>
+  isPhase3(rel(f).slice(MODULE_DIR.length)),
+);
+const inPhase3 = (f: string) => PHASE3.includes(f);
+
 // The phase-1 files: everything of the module except the phase-0 listing
-// index, the phase-0 settings file, the phase-7 storefront reads and the
-// phase-2 import writer.
+// index, the phase-0 settings file, the phase-7 storefront reads, the
+// phase-2 import writer and the phase-3 price files.
 const PHASE1 = walk(HERE).filter(
   (f) =>
     !rel(f).startsWith('modules/supplier-sync/listing-index/') &&
     !rel(f).startsWith(STOREFRONT_DIR) &&
     !/supplier-sync-settings(\.spec)?\.ts$/.test(f) &&
-    !inPhase2(f),
+    !inPhase2(f) &&
+    !inPhase3(f),
 );
 const PHASE1_SOURCES = PHASE1.filter((f) => !isTestFile(f));
 const inPhase1 = (f: string) => PHASE1.includes(f);
@@ -165,10 +191,17 @@ describe('supplier_sync phase 1 isolation', () => {
       expect(Reflect.getMetadata('controllers', SupplierSyncModule)).toEqual([
         SupplierSyncController,
         SupplierStorefrontController,
+        SupplierPricesController,
       ]);
       // Phase 7 added the guard and the two read services of the public
       // storefront routes; phase 2 the two owner services of the ledger
-      // (models, category mapping). Still nothing that executes a run.
+      // (models, category mapping). Phase 3 the owner service of the price
+      // screen, the store currency read, the two stores of the app's own
+      // price tables and two READERS (shop prices of one product, one
+      // model's before / after). Still nothing that executes a run and
+      // nothing that writes a price: the price writer, the ledger price
+      // writer, the resolver and the REPRICE executor are bound in the
+      // runner module only (pricing/supplier-sync.prices.isolation.spec.ts).
       expect(Reflect.getMetadata('providers', SupplierSyncModule)).toEqual([
         ConnectorRegistry,
         SupplierConnectionService,
@@ -178,6 +211,12 @@ describe('supplier_sync phase 1 isolation', () => {
         SupplierSyncAvailableGuard,
         SupplierGoService,
         SupplierFactsService,
+        SupplierPricesService,
+        StoreCurrencyReader,
+        { provide: RuleSetStore, useClass: PrismaRuleSetStore },
+        { provide: PendingPriceStore, useClass: PrismaPendingPriceStore },
+        { provide: ShopPriceReader, useClass: PrismaShopPriceReader },
+        { provide: ModelPricePreviewer, useClass: LedgerModelPreviewer },
       ]);
       expect(Reflect.getMetadata('imports', SupplierSyncModule) ?? []).toEqual(
         [],
@@ -213,12 +252,15 @@ describe('supplier_sync phase 1 isolation', () => {
         .map(rel);
       // Phase 2: the apply executor runs the dry run's stages first, and
       // its run store reads the run-lost error class. Both are loaded by
-      // the runner only (supplier-sync.apply.isolation.spec.ts).
+      // the runner only (supplier-sync.apply.isolation.spec.ts). Phase 3:
+      // the reprice executor reads the run-lost error class and the result
+      // type; it is loaded by the runner only as well.
       expect(importers.sort()).toEqual([
         'modules/supplier-sync/runner/supplier-runner.module.ts',
         'modules/supplier-sync/runner/supplier-runner.ts',
         'modules/supplier-sync/runs/apply-run.store.ts',
         'modules/supplier-sync/runs/apply.executor.ts',
+        'modules/supplier-sync/runs/reprice.executor.ts',
       ]);
     });
 
@@ -437,7 +479,10 @@ describe('supplier_sync phase 1 isolation', () => {
       // Phase 1: the first four and the runner. The import writer added the
       // apply executor, its run store, the seven ports bound to their
       // classes, and the two things an apply touches outside its writers
-      // (listing index, storefront revalidation).
+      // (listing index, storefront revalidation). Phase 3 bound the price
+      // seam of the import to the ledger resolver (with no applied rule set
+      // it answers what the stand-in answered) and added the price run: its
+      // seven ports, its run store and its executor.
       expect(named).toEqual([
         'ConnectorRegistry',
         'LedgerWriter',
@@ -449,13 +494,22 @@ describe('supplier_sync phase 1 isolation', () => {
         'ApplyShopReader <- ShopReader',
         'ApplyProductWriter <- ProductWriter',
         'ApplyCollectionWriter <- CollectionWriter',
-        'PriceResolver <- NoPriceResolver',
+        'PriceResolver <- LedgerPriceResolver',
         'RevalidationService',
         'ListingIndexRebuildService <- buildListingIndexRebuild',
         'ApplyListingIndex <- RunnerListingIndex',
         'ApplyRevalidation <- RunnerRevalidation',
         'ApplyRunStore',
         'ApplyExecutor',
+        'PriceLedgerReader <- LedgerPriceReader',
+        'PriceLedgerWriter <- LedgerPriceWriter',
+        'ShopPriceReader <- PrismaShopPriceReader',
+        'PriceWriter <- ModelPriceWriter',
+        'RuleSetStore <- PrismaRuleSetStore',
+        'MarketPriceWriter <- NoMarketPriceWriter',
+        'RepriceListingIndex <- RunnerRepriceIndex',
+        'RepriceRunStore',
+        'RepriceExecutor',
         'SupplierRunner',
       ]);
       expect(providers.slice(0, 4)).toEqual([
@@ -540,7 +594,10 @@ describe('supplier_sync phase 1 isolation', () => {
   describe('imports across the boundary', () => {
     it('nothing outside the module imports a phase-1 file, except app.module', () => {
       const importers = walk(SRC)
-        .filter((f) => !inPhase1(f) && !inStorefront(f) && !inPhase2(f))
+        .filter(
+          (f) =>
+            !inPhase1(f) && !inStorefront(f) && !inPhase2(f) && !inPhase3(f),
+        )
         .filter((f) => importsOf(f).local.some(inPhase1))
         .map(rel);
       expect(importers).toEqual(['app.module.ts']);
@@ -550,7 +607,7 @@ describe('supplier_sync phase 1 isolation', () => {
       const outside = new Set<string>();
       for (const file of PHASE1_SOURCES) {
         for (const i of importsOf(file).local)
-          if (!inPhase1(i) && !inStorefront(i) && !inPhase2(i))
+          if (!inPhase1(i) && !inStorefront(i) && !inPhase2(i) && !inPhase3(i))
             outside.add(rel(i));
       }
       // `revalidation.service` since phase 2: the runner module provides it
@@ -767,7 +824,15 @@ describe('supplier_sync phase 1 isolation', () => {
       // The seventh table of the app (phase 2, its own migration): the rule
       // collections, related to the connection only. It is judged with the
       // others in supplier-sync.apply.isolation.spec.ts.
-      const APP_TABLES = [...SUPPLIER_TABLES, 'SupplierAutoCollection'];
+      // The eighth and ninth (phase 3, their own migration): the price rule
+      // sets and the pending prices, related to the connection only. They
+      // are judged in pricing/supplier-sync.prices.isolation.spec.ts.
+      const APP_TABLES = [
+        ...SUPPLIER_TABLES,
+        'SupplierAutoCollection',
+        'SupplierPriceRuleSet',
+        'SupplierPendingPrice',
+      ];
       const known = new Set(models.map((m) => m[1]));
       for (const [, name, body] of supplier) {
         for (const line of body.split('\n')) {

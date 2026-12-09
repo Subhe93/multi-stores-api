@@ -50,6 +50,9 @@ const TABLES = [
   'SupplierSyncRun',
   // Added by the import writer (phase 2 migration).
   'SupplierAutoCollection',
+  // Added by the sale prices (phase 3 migration 20261217120000).
+  'SupplierPriceRuleSet',
+  'SupplierPendingPrice',
   'SupplierVariant',
   'SupplierModel',
   'SupplierCategoryMap',
@@ -211,7 +214,7 @@ describeDb('supplier ledger and dry run on the database', () => {
   });
 
   describe('L1: the migration', () => {
-    it('created the seven tables and the partial unique index', async () => {
+    it('created the nine tables and the partial unique index', async () => {
       const tables = await prisma.$queryRawUnsafe<{ tablename: string }[]>(
         `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'Supplier%' AND tablename NOT LIKE 'SupplierListing%'`,
       );
@@ -236,8 +239,10 @@ describeDb('supplier ledger and dry run on the database', () => {
         (f) => TABLES.includes(names(f.src)) || TABLES.includes(names(f.dst)),
       );
       // Five of the ledger migration, one of the import writer's table
-      // (SupplierAutoCollection -> SupplierConnection).
-      expect(ours).toHaveLength(6);
+      // (SupplierAutoCollection -> SupplierConnection), two of the sale
+      // prices (SupplierPriceRuleSet and SupplierPendingPrice ->
+      // SupplierConnection; PHASE3-DESIGN: no key to a shop table).
+      expect(ours).toHaveLength(8);
       for (const f of ours) {
         expect(TABLES).toContain(names(f.src));
         expect(TABLES).toContain(names(f.dst));

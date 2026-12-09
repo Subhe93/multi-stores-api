@@ -1,8 +1,9 @@
 import 'reflect-metadata';
 import { CryptoModule } from '../../../common/crypto/crypto.module';
+import { CryptoService } from '../../../common/crypto/crypto.service';
 import { RevalidationService } from '../../../common/revalidation/revalidation.service';
 import { PrismaModule } from '../../../prisma/prisma.module';
-import type { PrismaService } from '../../../prisma/prisma.service';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { FxService } from '../../markets/fx.service';
 import { MarketPricingService } from '../../markets/market-pricing.service';
 import { MarketsContextService } from '../../markets/markets-context.service';
@@ -24,9 +25,34 @@ import { ProductWriter } from '../apply/product-writer';
 import { ShopReader } from '../apply/shop-reader';
 import { ApplyTx } from '../apply/tx';
 import { ListingIndexRebuildService } from '../listing-index/listing-index-rebuild.service';
+import {
+  LedgerModelPreviewer,
+  LedgerPriceReader,
+  LedgerPriceResolver,
+  LedgerPriceWriter,
+} from '../pricing/ledger-price.resolver';
+import { PrismaPendingPriceStore } from '../pricing/pending.store';
+import { ModelPriceWriter } from '../pricing/price-writer';
+import {
+  MarketPriceWriter,
+  ModelPricePreviewer,
+  NoMarketPriceWriter,
+  PendingPriceStore,
+  PriceLedgerReader,
+  PriceLedgerWriter,
+  PriceWriter,
+  RepriceListingIndex,
+  RuleSetStore,
+  ShopPriceReader,
+} from '../pricing/pricing.types';
+import { RunnerRepriceIndex } from '../pricing/reprice-index.adapter';
+import { PrismaRuleSetStore } from '../pricing/rule-set.store';
+import { PrismaShopPriceReader } from '../pricing/shop-price.reader';
 import { ApplyListingIndex, ApplyRevalidation } from '../runs/apply-effects';
 import { ApplyRunStore } from '../runs/apply-run.store';
 import { ApplyExecutor } from '../runs/apply.executor';
+import { RepriceRunStore } from '../runs/reprice-run.store';
+import { RepriceExecutor } from '../runs/reprice.executor';
 import {
   buildListingIndexRebuild,
   RUNNER_LISTING_INDEX_PROVIDER,
@@ -104,8 +130,89 @@ describe('SupplierRunnerModule', () => {
     expect(classOf(ApplyShopReader)).toBe(ShopReader);
     expect(classOf(ApplyProductWriter)).toBe(ProductWriter);
     expect(classOf(ApplyCollectionWriter)).toBe(CollectionWriter);
-    // Phase 2 knows no price: the seam answers "no price".
-    expect(classOf(PriceResolver)).toBe(NoPriceResolver);
+    // The price seam is the ledger resolver (PHASE3-DESIGN 3.4). Without
+    // an applied rule set it answers what the stand-in of phase 2 did.
+    expect(classOf(PriceResolver)).toBe(LedgerPriceResolver);
+    const classes = providers.map((p) =>
+      typeof p === 'function' ? p : p.useClass,
+    );
+    expect(classes).not.toContain(NoPriceResolver);
+  });
+
+  it('binds the ports of the price run to their classes (T-U9)', () => {
+    expect(classOf(PriceLedgerReader)).toBe(LedgerPriceReader);
+    expect(classOf(PriceLedgerWriter)).toBe(LedgerPriceWriter);
+    expect(classOf(ShopPriceReader)).toBe(PrismaShopPriceReader);
+    expect(classOf(PriceWriter)).toBe(ModelPriceWriter);
+    expect(classOf(RuleSetStore)).toBe(PrismaRuleSetStore);
+    expect(classOf(RepriceListingIndex)).toBe(RunnerRepriceIndex);
+    // Market prices in another currency are phase 11: nothing is written.
+    expect(classOf(MarketPriceWriter)).toBe(NoMarketPriceWriter);
+    const tokens = providers.map(tokenOf);
+    expect(tokens).toContain(RepriceExecutor);
+    expect(tokens).toContain(RepriceRunStore);
+  });
+
+  it('provides nothing of the owner routes of the price screen', () => {
+    // The pending list and the per-model look-up are read by the API; the
+    // runner executes runs and has no use for them.
+    const tokens = providers.map(tokenOf);
+    const classes = providers.map((p) =>
+      typeof p === 'function' ? p : p.useClass,
+    );
+    for (const owner of [
+      PendingPriceStore,
+      ModelPricePreviewer,
+      PrismaPendingPriceStore,
+      LedgerModelPreviewer,
+    ]) {
+      expect(tokens).not.toContain(owner);
+      expect(classes).not.toContain(owner);
+    }
+  });
+
+  it('every constructor dependency of the price run is a provider of the module', () => {
+    const tokens = new Set(providers.map(tokenOf));
+    // The database client and the crypto service come from the imported
+    // modules; the tuning tokens are optional and bound by specs only.
+    const fromImports = new Set<unknown>([PrismaService, CryptoService]);
+    const missing: string[] = [];
+    for (const cls of [
+      RepriceExecutor,
+      RepriceRunStore,
+      ModelPriceWriter,
+      LedgerPriceResolver,
+      LedgerPriceReader,
+      LedgerPriceWriter,
+      PrismaShopPriceReader,
+      PrismaRuleSetStore,
+      RunnerRepriceIndex,
+      SupplierRunner,
+    ]) {
+      const params =
+        (Reflect.getMetadata('design:paramtypes', cls) as unknown[]) ?? [];
+      const optional = new Set(
+        (Reflect.getMetadata('optional:paramtypes', cls) as number[]) ?? [],
+      );
+      const injected = new Map<number, unknown>(
+        (
+          (Reflect.getMetadata('self:paramtypes', cls) as
+            | { index: number; param: unknown }[]
+            | undefined) ?? []
+        ).map((entry) => [entry.index, entry.param]),
+      );
+      params.forEach((type, i) => {
+        const token = injected.get(i) ?? type;
+        if (optional.has(i) && !tokens.has(token)) return;
+        if (tokens.has(token) || fromImports.has(token)) return;
+        const name =
+          typeof token === 'function'
+            ? (token as { name: string }).name
+            : String(token);
+        missing.push(`${cls.name}(${i}): ${name}`);
+      });
+    }
+    expect(missing).toEqual([]);
   });
 
   it('provides the executor, its run store and the two effects of an apply', () => {
