@@ -27,7 +27,6 @@ export const ISSUE_CODES = [
   'MODEL_NOT_RETURNED',
   'DUPLICATE_MODEL',
   'DUPLICATE_SKU',
-  'ORPHAN_VARIANT',
   'ZERO_PRICE',
   'PRICE_UNPARSED',
   'IMAGE_HOST_UNKNOWN',
@@ -36,6 +35,20 @@ export const ISSUE_CODES = [
   'CATEGORY_UNKNOWN',
   'LANG_FALLBACK',
   'STOCK_NOT_RETURNED',
+  // A model-level field differs between the rows of one model.
+  'MODEL_FIELD_VARIES',
+  // itemcode is not family code + model id + size code + colour code.
+  'ITEMCODE_COMPOSITION',
+  // A yes / no field holds a word the parser does not know.
+  'FLAG_UNPARSED',
+  // A price row in another currency than the expected one.
+  'CURRENCY_UNEXPECTED',
+  // The recommended retail price is not twice the confidential price.
+  'PVP_MISMATCH',
+  // The same category id in two brand trees with another parent or name.
+  'CATEGORY_ID_COLLISION',
+  // A whole read did not mark unseen rows MISSING (runs/missing-sweep.ts).
+  'MISSING_SWEEP_SKIPPED',
 ] as const;
 export type IssueCode = (typeof ISSUE_CODES)[number];
 
@@ -48,6 +61,8 @@ export interface SupplierErrorOptions {
   maxRetries?: number;
   /** Parsed Retry-After of the answer, in ms. */
   retryAfterMs?: number | null;
+  /** Shortest wait before the next attempt of this error, in ms. */
+  retryWaitMs?: number;
   /** Internal: a data call answered 401 (one new token is tried). */
   unauthorized?: boolean;
   /** Internal: shutdown of the runner, not a user cancel. */
@@ -59,6 +74,7 @@ export class SupplierError extends Error {
   readonly retryable: boolean;
   readonly maxRetries?: number;
   readonly retryAfterMs: number | null;
+  readonly retryWaitMs: number;
   readonly unauthorized: boolean;
   readonly shutdown: boolean;
 
@@ -74,13 +90,14 @@ export class SupplierError extends Error {
     this.retryable = opts.retryable ?? false;
     this.maxRetries = opts.maxRetries;
     this.retryAfterMs = opts.retryAfterMs ?? null;
+    this.retryWaitMs = opts.retryWaitMs ?? 0;
     this.unauthorized = opts.unauthorized ?? false;
     this.shutdown = opts.shutdown ?? false;
   }
 }
 
 export interface ShapeMismatch {
-  /** The call, e.g. 'POST model'. */
+  /** The call, e.g. 'GET catalog'. */
   where: string;
   /** e.g. 'products[3].PRICE' or '$.data'. */
   path: string;
@@ -137,12 +154,15 @@ export function parseRetryAfter(
 /**
  * The error of a non-2xx answer. `isToken` marks the login call: there a
  * 400 / 401 is a rejected login, which is never retried (lock-out risk).
+ * `wrongRequest500` is for a supplier that documents 500 as "wrong request":
+ * such an answer is retried once only, after `wrongRequest500` ms.
  */
 export function errorForStatus(
   where: string,
   status: number,
   headers: Record<string, string>,
   isToken: boolean,
+  wrongRequest500?: number,
 ): SupplierError {
   const base = `${where} answered ${status}`;
   if (status >= 300 && status < 400) {
@@ -167,6 +187,15 @@ export function errorForStatus(
     return new SupplierError('SUPPLIER_RATE_LIMITED', base, {
       status,
       retryable: true,
+      retryAfterMs,
+    });
+  }
+  if (status === 500 && wrongRequest500 !== undefined) {
+    return new SupplierError('SUPPLIER_UNAVAILABLE', base, {
+      status,
+      retryable: true,
+      maxRetries: 1,
+      retryWaitMs: wrongRequest500,
       retryAfterMs,
     });
   }

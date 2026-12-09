@@ -29,6 +29,12 @@ export interface LevelShape {
   level: string;
   group: ShapeGroup;
   fields: Record<string, FieldRule>;
+  /**
+   * Field names are matched without regard to case (a level whose spelling
+   * is known from a manual only, or differs between two schemas). The
+   * checked row carries the table's names.
+   */
+  caseInsensitive?: boolean;
 }
 
 /** More bad rows than this share of one answer (and at least 5) is fatal. */
@@ -87,13 +93,29 @@ export class RowChecker {
   >();
   private readonly pending: ShapeObservation[] = [];
   private readonly issues: { ref: string | null; message: string }[] = [];
+  /** Lower-case name -> table name, for a case-insensitive level. */
+  private readonly canonical: Map<string, string> | null;
+  /** Table name -> spelling seen first (case-insensitive level only). */
+  private readonly spelling = new Map<string, string>();
 
   constructor(
     private readonly where: string,
     private readonly shape: LevelShape,
     /** Field used as the issue reference when present (e.g. the sku). */
     private readonly refField?: string,
-  ) {}
+  ) {
+    this.canonical = shape.caseInsensitive
+      ? new Map(Object.keys(shape.fields).map((f) => [f.toLowerCase(), f]))
+      : null;
+  }
+
+  /** The table's name of a field of the answer. */
+  private nameOf(sent: string): string {
+    const known = this.canonical?.get(sent.toLowerCase());
+    if (known === undefined) return sent;
+    if (!this.spelling.has(known)) this.spelling.set(known, sent);
+    return known;
+  }
 
   /** The row when usable (optional fields of a wrong type removed), else null. */
   check(row: unknown, index: number): Record<string, unknown> | null {
@@ -110,7 +132,17 @@ export class RowChecker {
       });
       return null;
     }
-    const src = row as Record<string, unknown>;
+    const sent = row as Record<string, unknown>;
+    // The row under the table's names (the same object unless the level is
+    // case-insensitive; the first spelling of a name wins).
+    let src = sent;
+    if (this.canonical) {
+      src = {};
+      for (const [name, value] of Object.entries(sent)) {
+        const known = this.nameOf(name);
+        if (!hasOwn(src, known)) setOwn(src, known, value);
+      }
+    }
     const out: Record<string, unknown> = {};
     let skip = false;
     const refValue =
@@ -187,6 +219,18 @@ export class RowChecker {
   finish(ctx: Sink): void {
     const { level, fields } = this.shape;
     for (const o of this.pending) ctx.observe(o);
+    if (this.canonical && this.rows > 0) {
+      // How the supplier really spells the names the manual prints.
+      for (const [field, sent] of this.spelling) {
+        if (sent === field) continue;
+        ctx.observe({
+          kind: 'fact',
+          topic: 'field_case',
+          key: `${level}.${field}`,
+          value: sent,
+        });
+      }
+    }
     for (const [field, stat] of this.fieldStats) {
       ctx.observe({
         kind: 'field',

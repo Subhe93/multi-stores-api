@@ -13,6 +13,7 @@ import {
   sizeChartOf,
   standardsOf,
   STANDARDS_EXTRA_FIELDS,
+  weightOf,
 } from './supplier-storefront.views';
 import {
   DRAFT_PRODUCT_ID,
@@ -26,17 +27,20 @@ import {
   STORE_ID,
   syntheticCatalogue,
   VARIANT_ID,
+  withSiblingKeys,
 } from './testing/storefront-memory.mockspec';
 
 /*
- * Supplier facts of a product page (PHASE7-DESIGN.md, sections 5.5 and 5.6)
- * against synthetic ledger rows. The real supplier has not been probed: the
- * field names of weight, pack size, care and standards are assumptions the
- * probe settles, and every field is simply absent when its data is.
+ * Supplier facts of a product page (PHASE7-DESIGN.md, sections 5.5 and 5.6;
+ * WSCLIENTS-CONNECTOR-DESIGN.md, section 3.6) against synthetic ledger rows
+ * that carry the documented fields: weight with its unit, pieces per pack
+ * and per box, the smallest quantity and its step. Every field is simply
+ * absent when its data is.
  */
 
-function setup() {
-  const memory = memoryStorefront(syntheticCatalogue());
+function setup(siblings = false) {
+  const tables = syntheticCatalogue();
+  const memory = memoryStorefront(siblings ? withSiblingKeys(tables) : tables);
   return { ...memory, service: new SupplierFactsService(memory.prisma) };
 }
 
@@ -45,28 +49,57 @@ describe('SupplierFactsService.facts', () => {
     const { service } = setup();
     await expect(service.facts(STORE_ID, PRODUCT_ID)).resolves.toEqual({
       model_code: 'CA6502',
+      // The supplier's own id of the model (the code without its family).
+      model_id: '6502',
       brand: 'roly',
       composition: '100 % bomull',
-      weight: { min: 160, max: 180.5 },
-      pack_size: { min: 25, max: 50 },
+      // Weight of one piece, with the unit every variant names.
+      weight: { min: 0.16, max: 0.18 },
+      weight_unit: 'kg',
+      pack_units: { min: 5, max: 10 },
+      // The earlier name of pack_units.
+      pack_size: { min: 5, max: 10 },
+      box_units: { min: 25, max: 50 },
+      min_qty: { min: 1, max: 1 },
+      step_qty: { min: 1, max: 1 },
       // Only the address inside our own storage; the supplier's is dropped.
       size_chart: ['/uploads/sizecharts/ca6502.png'],
       // Active variants only.
       variants: [{ variant_id: VARIANT_ID, article: 'CA6502-01-3' }],
-      // Same family, another gender, in the catalogue and published here.
-      versions: [
-        {
-          slug: 'jamaica-sv',
-          title: 'Jamaica (sv)',
-          gender: 'women',
-          image_url: '/uploads/p/jamaica.jpg',
-        },
-      ],
+      // No documented field links the versions of a design.
+      versions: [],
+    });
+  });
+
+  it('the model id is left out when it says the same as the model code', async () => {
+    const { service, tables } = setup();
+    for (const id of ['CA6502', ' CA6502 ', '', '  ', null]) {
+      tables.supplierModel[0].model_id = id;
+      const answer = await service.facts(STORE_ID, PRODUCT_ID);
+      expect(answer).not.toHaveProperty('model_id');
+    }
+  });
+
+  it('a weight is published only with one unit on every variant that has one', async () => {
+    const { service, tables } = setup();
+    tables.supplierVariant[1].raw = { weight: '180', weight_unit: 'g' };
+    const mixed = await service.facts(STORE_ID, PRODUCT_ID);
+    expect(mixed).not.toHaveProperty('weight');
+    expect(mixed).not.toHaveProperty('weight_unit');
+    tables.supplierVariant[1].raw = { weight: '0.2' };
+    expect(await service.facts(STORE_ID, PRODUCT_ID)).not.toHaveProperty(
+      'weight',
+    );
+    // A variant without a weight does not hide the weight of the others.
+    tables.supplierVariant[1].raw = { weight_unit: 'g' };
+    expect(await service.facts(STORE_ID, PRODUCT_ID)).toMatchObject({
+      weight: { min: 0.16, max: 0.16 },
+      weight_unit: 'kg',
     });
   });
 
   it('texts and sibling titles follow the request locale, then the primary locale', async () => {
-    const { service } = setup();
+    const { service } = setup(true);
     const en = await service.facts(STORE_ID, PRODUCT_ID, 'en');
     expect(en?.composition).toBe('100 % cotton');
     expect(en?.versions[0]).toMatchObject({
@@ -85,20 +118,35 @@ describe('SupplierFactsService.facts', () => {
     const answer = await service.facts(STORE_ID, PRODUCT_ID);
     const text = JSON.stringify(answer);
     for (const marker of SECRET_MARKERS) expect(text).not.toContain(marker);
-    expect(text).not.toMatch(/cost|stock|credential|supplier\.example|"raw"/i);
+    expect(text).not.toMatch(
+      /cost|price|stock|credential|supplier\.example|"raw"/i,
+    );
     expect(Object.keys(answer!).sort()).toEqual([
+      'box_units',
       'brand',
       'composition',
+      'min_qty',
       'model_code',
+      'model_id',
       'pack_size',
+      'pack_units',
       'size_chart',
+      'step_qty',
       'variants',
       'versions',
       'weight',
+      'weight_unit',
     ]);
+    // With "other versions" the same holds.
+    const linked = await setup(true).service.facts(STORE_ID, PRODUCT_ID);
+    const linkedText = JSON.stringify(linked);
+    for (const marker of SECRET_MARKERS) {
+      expect(linkedText).not.toContain(marker);
+    }
+    expect(linkedText).not.toMatch(/cost|price|stock|credential|"raw"/i);
   });
 
-  it('the supplier note is not published as care text before the probe', async () => {
+  it('the supplier note ("comments on the product") is not published as care text', async () => {
     const { service, tables } = setup();
     // The ledger row does carry `observations` in both languages.
     expect(JSON.stringify(tables.supplierModel[0].raw)).toContain('Tvätt 40');
@@ -115,6 +163,7 @@ describe('SupplierFactsService.facts', () => {
     const model = tables.supplierModel[0];
     model.origin = null;
     model.family = null;
+    model.model_id = null;
     model.raw = {};
     for (const v of tables.supplierVariant) v.raw = {};
     await expect(service.facts(STORE_ID, PRODUCT_ID)).resolves.toEqual({
@@ -143,15 +192,51 @@ describe('SupplierFactsService.facts', () => {
   });
 
   describe('other versions', () => {
-    it('none without a family', async () => {
-      const { service, tables } = setup();
-      tables.supplierModel[0].family = '  ';
+    it('none while the ledger has no sibling key (every model today), and no read for them', async () => {
+      const { service, calls } = setup();
       const answer = await service.facts(STORE_ID, PRODUCT_ID);
       expect(answer?.versions).toEqual([]);
+      expect(calls).not.toContain('supplierModel.findMany');
+      expect(calls).not.toContain('product.findMany');
+    });
+
+    it('none with a blank key, and the product family is not a link', async () => {
+      const { service, tables, calls } = setup();
+      // Every model of the catalogue has the same family.
+      expect(new Set(tables.supplierModel.map((m) => m.family)).size).toBe(1);
+      tables.supplierModel[0].sibling_key = '  ';
+      const answer = await service.facts(STORE_ID, PRODUCT_ID);
+      expect(answer?.versions).toEqual([]);
+      expect(calls).not.toContain('supplierModel.findMany');
+    });
+
+    it('with a key: another gender, in the catalogue and published here', async () => {
+      const { service } = setup(true);
+      const answer = await service.facts(STORE_ID, PRODUCT_ID);
+      expect(answer?.versions).toEqual([
+        {
+          slug: 'jamaica-sv',
+          title: 'Jamaica (sv)',
+          gender: 'women',
+          image_url: '/uploads/p/jamaica.jpg',
+        },
+      ]);
+    });
+
+    it('the name of the gender is the supplier text when the ledger has one', async () => {
+      const { service, tables } = setup(true);
+      tables.supplierModel[1].gender = '2';
+      tables.supplierModel[1].raw = {
+        text: { sv: { gender: 'Dam' }, en: { gender: 'Woman' } },
+      };
+      const sv = await service.facts(STORE_ID, PRODUCT_ID);
+      expect(sv?.versions[0].gender).toBe('Dam');
+      const en = await service.facts(STORE_ID, PRODUCT_ID, 'en');
+      expect(en?.versions[0].gender).toBe('Woman');
     });
 
     it('the sibling page lists this model back', async () => {
-      const { service } = setup();
+      const { service } = setup(true);
       const answer = await service.facts(STORE_ID, SIBLING_PRODUCT_ID);
       expect(answer?.model_code).toBe('CA6627');
       // CA6502 and CA6503 are both "men"; only CA6502 has a published product.
@@ -161,11 +246,18 @@ describe('SupplierFactsService.facts', () => {
     });
 
     it('never a draft, a model gone from the catalogue, the same gender or another store', async () => {
-      const { service } = setup();
+      const { service } = setup(true);
       const answer = await service.facts(STORE_ID, PRODUCT_ID);
       const slugs = answer!.versions.map((v) => v.slug);
       expect(slugs).toEqual(['jamaica-sv']);
       expect(JSON.stringify(answer)).not.toMatch(/draft|other-store/);
+    });
+
+    it('a model with another key is not a version', async () => {
+      const { service, tables } = setup(true);
+      tables.supplierModel[1].sibling_key = 'ANOTHER-DESIGN';
+      const answer = await service.facts(STORE_ID, PRODUCT_ID);
+      expect(answer?.versions).toEqual([]);
     });
   });
 
@@ -209,8 +301,17 @@ describe('SupplierFactsService.facts', () => {
     });
   });
 
-  it('makes seven client calls at most and never writes', async () => {
-    const { service, calls } = setup();
+  it('makes five client calls today, seven at most, and never writes', async () => {
+    const today = setup();
+    await today.service.facts(STORE_ID, PRODUCT_ID);
+    expect(today.calls).toEqual([
+      'store.findUnique',
+      'product.findFirst',
+      'supplierConnection.findFirst',
+      'supplierModel.findFirst',
+      'supplierVariant.findMany',
+    ]);
+    const { service, calls } = setup(true);
     await service.facts(STORE_ID, PRODUCT_ID);
     expect(calls).toEqual([
       'store.findUnique',
@@ -254,7 +355,7 @@ describe('pure helpers of the public answers', () => {
     expect(codeSpellings('1234-01')).toEqual(['1234-01']);
   });
 
-  it('care: no field is read until the probe names one; the seam takes a name', () => {
+  it('care: no documented field holds it, so none is read; the seam takes a name', () => {
     const raw = {
       text: {
         sv: { observations: 'Tvätt 40' },
@@ -321,6 +422,30 @@ describe('pure helpers of the public answers', () => {
     expect(rangeOf([], 'weight')).toBeNull();
   });
 
+  it('weightOf: a range with its unit, or nothing', () => {
+    expect(
+      weightOf([
+        { weight: '0.15', weight_unit: 'kg' },
+        { weight: 0.2, weight_unit: 'KG' },
+        { weight_unit: 'g' },
+        { weight: 0, weight_unit: 'g' },
+        null,
+      ]),
+    ).toEqual({ range: { min: 0.15, max: 0.2 }, unit: 'kg' });
+    // Two units, no unit or a unit that is not a short word: nothing.
+    expect(
+      weightOf([
+        { weight: 1, weight_unit: 'kg' },
+        { weight: 1, weight_unit: 'g' },
+      ]),
+    ).toBeNull();
+    expect(weightOf([{ weight: 1 }])).toBeNull();
+    expect(weightOf([{ weight: 1, weight_unit: '<b>kg</b>' }])).toBeNull();
+    expect(weightOf([{ weight: 1, weight_unit: 'kilograms' }])).toBeNull();
+    expect(weightOf([{ weight: 1, weight_unit: 7 }])).toBeNull();
+    expect(weightOf([])).toBeNull();
+  });
+
   it('size chart: only paths of our own storage', () => {
     expect(isOwnStoragePath('/uploads/a/b.png')).toBe(true);
     expect(isOwnStoragePath('/uploads/../etc/passwd')).toBe(false);
@@ -334,7 +459,7 @@ describe('pure helpers of the public answers', () => {
     expect(sizeChartOf({})).toEqual([]);
   });
 
-  it('standards: no field is read until the probe names one', () => {
+  it('standards: no documented field holds them, so none is read', () => {
     expect(STANDARDS_EXTRA_FIELDS).toEqual([]);
     expect(standardsOf({ extra: { standards: ['OEKO-TEX'] } })).toEqual([]);
   });

@@ -7,6 +7,7 @@ import { SupplierError } from './supplier-errors';
 import {
   buildHttpsRequestOptions,
   mapNetworkError,
+  QUERY_VALUE_MAX,
   SUPPLIER_USER_AGENT,
   SupplierHttp,
   type CallSpec,
@@ -584,5 +585,288 @@ describe('SupplierHttp', () => {
         'POST token: network error (ECONNREFUSED)',
       );
     }
+  });
+
+  describe('hosts with a port and query strings by name (WSCLIENTS)', () => {
+    const API = 'clientsws.supplier.test';
+    const DEV = 'devclientsws.supplier.test';
+    const PORT_CALLS: CallSpec[] = [
+      {
+        key: 'POST login',
+        method: 'POST',
+        path: '/api/v1/login',
+        maxBytes: 1000,
+        totalTimeoutMs: 200,
+        headersTimeoutMs: 200,
+        isToken: true,
+      },
+      {
+        key: 'GET catalog',
+        method: 'GET',
+        path: '/api/v2.4/item/getcatalog',
+        query: ['lang', 'brand', 'modelList'],
+        maxBytes: 1000,
+        totalTimeoutMs: 200,
+        headersTimeoutMs: 200,
+      },
+      {
+        key: 'POST stock',
+        method: 'POST',
+        path: '/api/v1/stock/getuserstock',
+        maxBytes: 1000,
+        totalTimeoutMs: 200,
+        headersTimeoutMs: 200,
+      },
+    ];
+    const PATH = '/api/v2.4/item/getcatalog';
+    const CATALOG = `https://${API}:2096${PATH}`;
+
+    function portClient(hosts = [`${API}:2096`], answer: Answer = {}) {
+      const seen: SupplierTransportRequest[] = [];
+      const lookups: string[] = [];
+      const http = new SupplierHttp(
+        { allowedHosts: hosts, calls: PORT_CALLS },
+        {
+          transport: (req) => {
+            seen.push(req);
+            return Promise.resolve({
+              status: answer.status ?? 200,
+              headers: answer.headers ?? {},
+              body: Readable.from(answer.body ?? [Buffer.from('{}')]),
+              destroy: () => undefined,
+            });
+          },
+          lookup: (host) => {
+            lookups.push(host);
+            return Promise.resolve(PUBLIC_IP);
+          },
+        },
+      );
+      return { http, seen, lookups };
+    }
+
+    it.each([
+      ['the right host without a port (443)', `https://${API}${PATH}`],
+      ['the right host on 443', `https://${API}:443${PATH}`],
+      ['the right host on another port', `https://${API}:2097${PATH}`],
+      ['another host on the right port', `https://evil.test:2096${PATH}`],
+      ['the other environment', `https://${DEV}:2096${PATH}`],
+      ['a suffix of the host', `https://x.${API}:2096${PATH}`],
+      ['plain http', `http://${API}:2096${PATH}`],
+      ['user info', `https://user:pw@${API}:2096${PATH}`],
+      ['an IP literal', `https://127.0.0.1:2096${PATH}`],
+    ])('refuses %s', async (_n, url) => {
+      const { http, seen, lookups } = portClient();
+      expect(await codeOf(get(http, url))).toBe('SUPPLIER_HOST_NOT_ALLOWED');
+      expect(seen).toHaveLength(0);
+      expect(lookups).toHaveLength(0);
+    });
+
+    it('a client of one environment cannot call the other, in either direction', async () => {
+      const dev = portClient([`${DEV}:2096`]);
+      expect(await codeOf(get(dev.http, CATALOG))).toBe(
+        'SUPPLIER_HOST_NOT_ALLOWED',
+      );
+      const prod = portClient([`${API}:2096`]);
+      expect(await codeOf(get(prod.http, `https://${DEV}:2096${PATH}`))).toBe(
+        'SUPPLIER_HOST_NOT_ALLOWED',
+      );
+      const ok = await get(dev.http, `https://${DEV}:2096${PATH}?lang=en-GB`);
+      expect(ok.status).toBe(200);
+      expect(dev.seen).toHaveLength(1);
+      expect(dev.seen[0].url.host).toBe(`${DEV}:2096`);
+      expect(prod.seen).toHaveLength(0);
+    });
+
+    it('an entry without a port still means 443 only', async () => {
+      const { http, seen } = portClient([API]);
+      expect(await codeOf(get(http, CATALOG))).toBe(
+        'SUPPLIER_HOST_NOT_ALLOWED',
+      );
+      const res = await get(http, `https://${API}${PATH}`);
+      expect(res.status).toBe(200);
+      expect(seen[0].url.port).toBe('');
+    });
+
+    it('sends the listed parameters, rebuilt from the parsed values', async () => {
+      const { http, seen, lookups } = portClient();
+      const res = await get(
+        http,
+        `${CATALOG}?lang=en-GB&brand=roly_stamina&modelList=6424;6502;0100`,
+      );
+      expect(res.call).toBe('GET catalog');
+      expect(lookups).toEqual([API]);
+      const url = seen[0].url;
+      expect(url.protocol).toBe('https:');
+      expect(url.hostname).toBe(API);
+      expect(url.port).toBe('2096');
+      expect(url.pathname).toBe(PATH);
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        lang: 'en-GB',
+        brand: 'roly_stamina',
+        modelList: '6424;6502;0100',
+      });
+      // Encoded by the client, not copied from the caller's string.
+      expect(url.search).toBe(
+        '?lang=en-GB&brand=roly_stamina&modelList=6424%3B6502%3B0100',
+      );
+    });
+
+    it('encodes a value that tries to add a parameter or a path', async () => {
+      const { http, seen } = portClient();
+      await get(
+        http,
+        `${CATALOG}?lang=${encodeURIComponent('en-GB&brand=x#frag/../order')}`,
+      );
+      const url = seen[0].url;
+      expect([...url.searchParams.keys()]).toEqual(['lang']);
+      expect(url.searchParams.get('lang')).toBe('en-GB&brand=x#frag/../order');
+      expect(url.hash).toBe('');
+      expect(url.pathname).toBe(PATH);
+    });
+
+    it.each([
+      ['an unlisted parameter', '?lang=en-GB&category=1'],
+      ['a parameter in another case', '?Lang=en-GB'],
+      ['a repeated parameter', '?lang=en-GB&lang=nb-NO'],
+      [
+        'a value that is too long',
+        `?modelList=${'1'.repeat(QUERY_VALUE_MAX + 1)}`,
+      ],
+      ['a parameter without a name', '?=x'],
+      ['a fragment', '?lang=en-GB#x'],
+    ])('refuses %s before anything is resolved or sent', async (_n, search) => {
+      const { http, seen, lookups } = portClient();
+      expect(await codeOf(get(http, `${CATALOG}${search}`))).toBe(
+        'SUPPLIER_CALL_NOT_ALLOWED',
+      );
+      expect(seen).toHaveLength(0);
+      expect(lookups).toHaveLength(0);
+    });
+
+    it('accepts a value of exactly the longest length and a call without any parameter', async () => {
+      const { http, seen } = portClient();
+      await get(http, `${CATALOG}?modelList=${'1'.repeat(QUERY_VALUE_MAX)}`);
+      await get(http, CATALOG);
+      expect(seen).toHaveLength(2);
+      expect(seen[1].url.search).toBe('');
+    });
+
+    it.each([
+      ['a parameter', '?brand=roly'],
+      ['a name without a value', '?brand'],
+    ])('refuses %s on a call that lists none', async (_n, search) => {
+      const { http, seen } = portClient();
+      const url = `https://${API}:2096/api/v1/stock/getuserstock${search}`;
+      expect(
+        await codeOf(http.request({ method: 'POST', url, bearer: 'tok' })),
+      ).toBe('SUPPLIER_CALL_NOT_ALLOWED');
+      expect(
+        await codeOf(
+          http.request({
+            method: 'POST',
+            url: `https://${API}:2096/api/v1/login${search}`,
+          }),
+        ),
+      ).toBe('SUPPLIER_CALL_NOT_ALLOWED');
+      expect(seen).toHaveLength(0);
+    });
+
+    it('never echoes a query value or an unlisted name in the error', async () => {
+      const { http } = portClient();
+      for (const search of [
+        '?secretname=SECRET-VALUE-1',
+        `?lang=${'SECRET-VALUE-2'.repeat(100)}`,
+        '?lang=a&lang=SECRET-VALUE-3',
+      ]) {
+        try {
+          await get(http, `${CATALOG}${search}`);
+          throw new Error('expected a refusal');
+        } catch (e) {
+          expect(e).toBeInstanceOf(SupplierError);
+          expect((e as Error).message).not.toMatch(/SECRET-VALUE|secretname/);
+        }
+      }
+    });
+
+    it('pins the real request to the port of the vetted URL, with SNI = host and the query', () => {
+      const opts = buildHttpsRequestOptions({
+        method: 'GET',
+        url: new URL(`${CATALOG}?lang=en-GB&brand=roly`),
+        address: '93.184.216.34',
+        family: 4,
+        headers: {},
+        signal: new AbortController().signal,
+        timeouts: { connectMs: 1, headersMs: 1, idleMs: 1 },
+      }) as Record<string, unknown>;
+      expect(opts.port).toBe(2096);
+      expect(opts.host).toBe(API);
+      expect(opts.servername).toBe(API);
+      expect(opts.path).toBe(`${PATH}?lang=en-GB&brand=roly`);
+      expect('rejectUnauthorized' in opts).toBe(false);
+      const cb = jest.fn();
+      (opts.lookup as (h: string, o: object, cb: unknown) => void)(
+        'ignored.example',
+        {},
+        cb,
+      );
+      expect(cb).toHaveBeenCalledWith(null, '93.184.216.34', 4);
+    });
+
+    it.each([301, 302, 307, 308])(
+      'never follows a %i and sends the bearer once only',
+      async (status) => {
+        const { http, seen } = portClient([`${API}:2096`], {
+          status,
+          headers: { location: `https://${API}:2096/api/v1/order` },
+        });
+        expect(await codeOf(get(http, `${CATALOG}?lang=en-GB`))).toBe(
+          'SUPPLIER_REDIRECT',
+        );
+        expect(seen).toHaveLength(1);
+        expect(seen[0].headers.Authorization).toBe('Bearer tok');
+      },
+    );
+
+    it('lets a request lower the limits of its call, never raise them', async () => {
+      const big = Buffer.alloc(600, 0x20);
+      const lower = portClient([`${API}:2096`], { body: [big] });
+      expect(await codeOf(get(lower.http, CATALOG, { maxBytes: 500 }))).toBe(
+        'SUPPLIER_TOO_LARGE',
+      );
+      const same = portClient([`${API}:2096`], { body: [big] });
+      expect((await get(same.http, CATALOG, { maxBytes: 5000 })).bytes).toBe(
+        600,
+      );
+      // The call's own cap (1000) still holds when the request asks for more.
+      const raise = portClient([`${API}:2096`], {
+        body: [Buffer.alloc(1200, 0x20)],
+      });
+      expect(
+        await codeOf(get(raise.http, CATALOG, { maxBytes: 1_000_000 })),
+      ).toBe('SUPPLIER_TOO_LARGE');
+    });
+
+    it('waits for an async sink before it reads the next chunk', async () => {
+      const { http } = portClient([`${API}:2096`], {
+        body: [Buffer.from('[1,'), Buffer.from('2,'), Buffer.from('3]')],
+      });
+      const order: string[] = [];
+      await get(http, CATALOG, {
+        sink: async (chunk: Buffer) => {
+          order.push(`start ${chunk.toString()}`);
+          await new Promise((r) => setTimeout(r, 5));
+          order.push(`end ${chunk.toString()}`);
+        },
+      });
+      expect(order).toEqual([
+        'start [1,',
+        'end [1,',
+        'start 2,',
+        'end 2,',
+        'start 3]',
+        'end 3]',
+      ]);
+    });
   });
 });

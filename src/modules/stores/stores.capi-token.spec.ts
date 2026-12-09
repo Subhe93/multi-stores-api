@@ -102,6 +102,11 @@ describe('global Prisma omit', () => {
       productTranslation: { email_note: true },
       productImage: { alt_translations: true },
       supplierConnection: { credentials_enc: true },
+      supplierVariant: {
+        cost_amount: true,
+        price_base_amount: true,
+        price_detail: true,
+      },
     });
   });
 });

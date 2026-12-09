@@ -1,0 +1,43 @@
+[
+ {
+  "category": "Bags",
+  "id": "500",
+  "models": "4",
+  "parentCategory": null,
+  "parentId": null,
+  "brand": "stamina",
+  "branchorder": "1",
+  "subcategories": [
+   {
+    "category": "Backpacks",
+    "id": "510",
+    "models": "4",
+    "parentCategory": "Bags",
+    "parentId": "500",
+    "brand": "stamina",
+    "branchorder": "1",
+    "subcategories": []
+   }
+  ]
+ },
+ {
+  "category": "Caps",
+  "id": "600",
+  "models": "4",
+  "parentCategory": null,
+  "parentId": null,
+  "brand": "stamina",
+  "branchorder": "2",
+  "subcategories": []
+ },
+ {
+  "category": "Mugs",
+  "id": "700",
+  "models": "4",
+  "parentCategory": null,
+  "parentId": null,
+  "brand": "stamina",
+  "branchorder": "3",
+  "subcategories": []
+ }
+]

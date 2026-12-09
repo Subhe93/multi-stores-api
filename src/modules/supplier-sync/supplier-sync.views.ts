@@ -6,9 +6,17 @@ import type { SupplierConnector } from './connectors/supplier-connector';
 import {
   DEFAULT_DETAIL_BATCH,
   DEFAULT_PAUSE_MS,
+  FETCH_MODES,
+  MAX_WAREHOUSES,
+  PRICE_BASES,
+  PRICE_TIERS,
   type ConnectionConfig,
+  type FetchMode,
+  type PriceBase,
+  type PriceTier,
   type RunOptions,
 } from './supplier-sync.constants';
+import type { ShapesSource } from './connectors/supplier-connector';
 
 // Answers of the owner routes (design 3.3). No view holds credentials_enc,
 // the user name, the password or a token: the row types below do not even
@@ -18,9 +26,19 @@ export interface ConnectorView {
   key: string;
   name_key: string;
   credential_fields: FieldSpec[];
-  catalogs: string[];
+  brands: string[];
   languages: string[];
-  shapes_source: 'synthetic' | 'probe';
+  environments: string[];
+  /** Environments whose data may be written to the shop. */
+  write_environments: string[];
+  warehouses: string[];
+  price_bases: readonly PriceBase[];
+  price_tiers: readonly PriceTier[];
+  fetch_modes: readonly FetchMode[];
+  max_detail_batch: number;
+  defaults: ConnectionConfig;
+  shapes_source: ShapesSource;
+  catalog_version: string;
 }
 
 export interface ConnectionView {
@@ -33,6 +51,11 @@ export interface ConnectionView {
   last_check_at: Date | null;
   last_error_code: string | null;
   config: ConnectionConfig;
+  /** Non-secret facts of the last successful verify; null before one. */
+  verify_info: {
+    environment: string | null;
+    token_ttl_s: number | null;
+  } | null;
 }
 
 export interface RunView {
@@ -76,6 +99,7 @@ export const CONNECTION_VIEW_SELECT = {
   last_check_at: true,
   last_error_code: true,
   config: true,
+  verify_info: true,
 } as const;
 
 export interface ConnectionRow {
@@ -89,6 +113,7 @@ export interface ConnectionRow {
   last_check_at: Date | null;
   last_error_code: string | null;
   config: unknown;
+  verify_info?: unknown;
 }
 
 /** Columns of SupplierSyncRun a RunView is built from (no report body). */
@@ -136,11 +161,29 @@ export function toConnectorView(connector: SupplierConnector): ConnectorView {
     key: connector.key,
     name_key: connector.nameKey,
     credential_fields: connector.credentialFields(),
-    catalogs: [...caps.catalogs],
+    brands: [...caps.brands],
     languages: [...caps.languages],
+    environments: [...caps.environments],
+    write_environments: [...caps.writeEnvironments],
+    warehouses: [...caps.warehouses],
+    price_bases: PRICE_BASES,
+    price_tiers: PRICE_TIERS,
+    fetch_modes: FETCH_MODES,
+    max_detail_batch: caps.detailBatchSize,
+    defaults: resolveConfig({}, caps),
     shapes_source: caps.shapesSource,
+    catalog_version: caps.catalogVersion,
   };
 }
+
+const oneOf = <T extends string>(
+  value: unknown,
+  list: readonly T[],
+  fallback: T,
+): T =>
+  typeof value === 'string' && (list as readonly string[]).includes(value)
+    ? (value as T)
+    : fallback;
 
 /** The stored config with every default filled in. */
 export function resolveConfig(
@@ -156,13 +199,32 @@ export function resolveConfig(
         (l): l is string => typeof l === 'string' && caps.languages.includes(l),
       )
     : [];
+  const warehouses = Array.isArray(o.warehouses)
+    ? [
+        ...new Set(
+          o.warehouses.filter(
+            (w): w is string =>
+              typeof w === 'string' && caps.warehouses.includes(w),
+          ),
+        ),
+      ]
+    : [];
   return {
-    catalog:
-      typeof o.catalog === 'string' && caps.catalogs.includes(o.catalog)
-        ? o.catalog
-        : caps.defaultCatalog,
+    environment: oneOf(
+      o.environment,
+      caps.environments,
+      caps.defaultEnvironment,
+    ),
+    // `catalog` is the name the setting had before the move to WSCLIENTS.
+    brand: oneOf(o.brand ?? o.catalog, caps.brands, caps.defaultBrand),
     include_outlet: o.include_outlet === true,
     source_langs: langs.length ? langs.slice(0, 2) : [caps.defaultLanguage],
+    warehouses: warehouses.length
+      ? warehouses.slice(0, MAX_WAREHOUSES)
+      : [...caps.defaultWarehouses],
+    price_base: oneOf(o.price_base, PRICE_BASES, 'confidential'),
+    price_tier: oneOf(o.price_tier, PRICE_TIERS, 'box'),
+    fetch_mode: oneOf(o.fetch_mode, FETCH_MODES, 'batched'),
     pause_ms: typeof o.pause_ms === 'number' ? o.pause_ms : DEFAULT_PAUSE_MS,
     // Never above what the connector's details call takes.
     detail_batch:
@@ -189,6 +251,19 @@ export function toConnectionView(
     last_check_at: row.last_check_at,
     last_error_code: row.last_error_code,
     config: resolveConfig(row.config, caps),
+    verify_info: toVerifyInfo(row.verify_info),
+  };
+}
+
+function toVerifyInfo(raw: unknown): ConnectionView['verify_info'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  return {
+    environment: typeof o.environment === 'string' ? o.environment : null,
+    token_ttl_s:
+      typeof o.token_ttl_s === 'number' && Number.isFinite(o.token_ttl_s)
+        ? o.token_ttl_s
+        : null,
   };
 }
 
@@ -226,15 +301,22 @@ export function resolveRunOptions(
     ? o.langs.filter((l): l is string => typeof l === 'string')
     : [];
   return {
+    // A run stored before the move may say 'compare': both passes were read
+    // then, so it is shown as a run that kept outlet items.
     outlet:
-      o.outlet === 'exclude' || o.outlet === 'include' || o.outlet === 'compare'
-        ? o.outlet
-        : 'compare',
+      o.outlet === 'exclude'
+        ? 'exclude'
+        : o.outlet === 'include' || o.outlet === 'compare'
+          ? 'include'
+          : config.include_outlet
+            ? 'include'
+            : 'exclude',
     langs: langs.length ? langs.slice(0, 2) : config.source_langs,
     model_limit:
       typeof o.model_limit === 'number' && o.model_limit > 0
         ? Math.floor(o.model_limit)
         : null,
-    stock_sample: o.stock_sample !== false,
+    // `stock_sample` is the name the option had before the move.
+    stock_check: (o.stock_check ?? o.stock_sample) !== false,
   };
 }

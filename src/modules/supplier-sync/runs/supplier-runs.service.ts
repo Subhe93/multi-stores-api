@@ -23,6 +23,7 @@ import {
   resolveConfig,
   resolveRunOptions,
   RUN_VIEW_SELECT,
+  toConnectionView,
   toRunView,
   type IssueView,
   type RunView,
@@ -90,10 +91,18 @@ export class SupplierRunsService {
         field: 'langs',
       });
     }
-    const options: RunOptions = resolveRunOptions(
-      dto.options ?? {},
-      resolveConfig(row.config, caps),
-    );
+    const config = resolveConfig(row.config, caps);
+    // The login was verified against one environment; a row verified before
+    // a switch cannot start a run (the save already resets the status, this
+    // is the second lock).
+    const verified = toConnectionView(row, caps).verify_info?.environment;
+    if (verified && verified !== config.environment) {
+      throw new ConflictException({
+        code: 'SUPPLIER_NOT_VERIFIED',
+        message: 'Verify the supplier connection first',
+      });
+    }
+    const options: RunOptions = resolveRunOptions(dto.options ?? {}, config);
 
     const active = await this.prisma.supplierSyncRun.count({
       where: { connection_id: row.id, status: { in: ACTIVE_RUN_STATUSES } },
@@ -123,7 +132,18 @@ export class SupplierRunsService {
           kind: RUN_KIND_IMPORT,
           mode: RUN_MODE_DRY_RUN,
           status: 'QUEUED',
-          options: options as unknown as Prisma.InputJsonValue,
+          // With the settings the run is queued under: the record of which
+          // environment and brand filled the ledger (a settings save is
+          // refused while the run is active).
+          options: {
+            ...options,
+            queued: {
+              environment: config.environment,
+              brand: config.brand,
+              price_base: config.price_base,
+              price_tier: config.price_tier,
+            },
+          } as unknown as Prisma.InputJsonValue,
           created_by: userId,
         },
         select: RUN_VIEW_SELECT,

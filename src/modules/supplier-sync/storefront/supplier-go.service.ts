@@ -19,10 +19,11 @@ type ProductRow = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
 
 /**
  * Article-number lookup of a store (plans/namez-business/PHASE7-DESIGN.md,
- * section 7): a model code, a supplier article number or, for a hand-made
+ * section 7): a model code, a supplier article number, the supplier's model
+ * id (the model code without its family letters) or, for a hand-made
  * product, its mpn / sku, answered with the product's slug.
  *
- * Reads only: at most six client calls, which are at most eight SQL
+ * Reads only: at most seven client calls, which are at most nine SQL
  * statements (GO_MAX_STATEMENTS lists them; a relation in a `select` is its
  * own statement). Null for everything that is not a published
  * product of this store: a draft, another store's code, a code the ledger
@@ -112,10 +113,32 @@ export class SupplierGoService {
           return variant ? { slug, variant_id: variant.id } : { slug };
         }
         // The ledger knows the code, the shop does not show it: fall through.
+      } else {
+        // 3. A model id: the ledger names the model code it belongs to.
+        const byId = await this.prisma.supplierModel.findFirst({
+          where: {
+            connection_id: { in: connections.map((c) => c.id) },
+            model_id: { in: spellings },
+          },
+          select: { connection_id: true, supplier_code: true },
+          orderBy: { created_at: 'asc' },
+        });
+        if (byId) {
+          const connector = connections.find(
+            (c) => c.id === byId.connection_id,
+          )!.connector_key;
+          const product = await this.productByRefs(creatorId, [
+            modelRef(connector, byId.supplier_code),
+          ]);
+          if (product) {
+            const slug = slugOf(product);
+            return slug ? { slug } : null;
+          }
+        }
       }
     }
 
-    // 3. Plain product data, for a product made by hand.
+    // 4. Plain product data, for a product made by hand.
     const plain = await this.prisma.product.findFirst({
       where: {
         creator_id: creatorId,

@@ -3,11 +3,17 @@ import { SupplierError } from './supplier-errors';
 
 /**
  * Reads a JSON document chunk by chunk and hands the text of every element
- * of ONE top-level array (`{"<key>": [ ... ]}`) to a callback, one element
- * at a time. The document is never held in memory as a whole (plan section
- * 11: the supplier model list must not be one large in-memory response).
+ * of ONE array to a callback, one element at a time. The document is never
+ * held in memory as a whole (plan section 11: a large supplier answer must
+ * not be one in-memory response). The array is either the value of a named
+ * top-level key (`{"<key>": [ ... ]}`) or, with ANY_ARRAY, the document
+ * root when that is an array, else the first top-level key whose value is
+ * an array (the caller checks `arrayKeys` when exactly one is expected).
  * No dependency: a small state machine over strings, depth and escapes.
  */
+
+/** Scan the root array, or the first array-valued top-level key. */
+export const ANY_ARRAY = Symbol('ANY_ARRAY');
 
 export interface ScanResult {
   /** JSON type of the document root: 'object', 'array', 'string', ... */
@@ -18,6 +24,10 @@ export interface ScanResult {
   found: boolean;
   /** JSON type of the key's value ('array' when it was scanned). */
   foundType: string | null;
+  /** Key of the scanned array; null for a root array or when none was found. */
+  foundKey: string | null;
+  /** Every top-level key whose value is an array (root object only). */
+  arrayKeys: string[];
   /** Elements handed to the callback. */
   count: number;
   /** The document ended where a document can end. */
@@ -53,6 +63,10 @@ export class JsonArrayScanner {
   private inTarget = false;
   private found = false;
   private foundType: string | null = null;
+  private foundKey: string | null = null;
+  private readonly arrayKeys: string[] = [];
+  /** Depth at which the elements of the scanned array start. */
+  private targetDepth = 2;
   private count = 0;
   private parts: string[] = [];
   private capturing = false;
@@ -60,7 +74,7 @@ export class JsonArrayScanner {
   private ended = false;
 
   constructor(
-    private readonly key: string,
+    private readonly key: string | typeof ANY_ARRAY,
     private readonly onElement: (text: string, index: number) => void,
     /** Upper bound of one element's text; larger is a malformed answer. */
     private readonly maxElementChars = 4 * 1024 * 1024,
@@ -82,6 +96,8 @@ export class JsonArrayScanner {
       keys: [...this.keys],
       found: this.found,
       foundType: this.foundType,
+      foundKey: this.foundKey,
+      arrayKeys: [...this.arrayKeys],
       count: this.count,
       complete:
         this.rootType !== null &&
@@ -153,14 +169,14 @@ export class JsonArrayScanner {
         this.rootType = typeOfFirstChar(ch);
       }
 
-      // Element boundaries of the target array (depth 2 = inside it).
-      if (this.inTarget && this.depth === 2) {
+      // Element boundaries of the target array (targetDepth = inside it).
+      if (this.inTarget && this.depth === this.targetDepth) {
         if (ch === ',' || ch === ']') {
           flush(i);
           this.emit();
           if (ch === ']') {
             this.inTarget = false;
-            this.depth = 1;
+            this.depth = this.targetDepth - 1;
           }
           continue;
         }
@@ -190,6 +206,13 @@ export class JsonArrayScanner {
         }
         this.depth += 1;
         if (this.depth === 1 && ch === '{') this.expectKey = true;
+        if (this.depth === 1 && ch === '[' && this.key === ANY_ARRAY) {
+          // The document itself is the array.
+          this.inTarget = true;
+          this.targetDepth = 1;
+          this.found = true;
+          this.foundType = 'array';
+        }
         continue;
       }
       if (ch === '}' || ch === ']') {
@@ -216,11 +239,16 @@ export class JsonArrayScanner {
   /** A top-level value starts. True when it belongs to the wanted key. */
   private noteValue(type: string): boolean {
     this.afterColon = false;
-    const isTarget = this.pendingKey === this.key && !this.found;
+    const name = this.pendingKey;
     this.pendingKey = null;
+    if (type === 'array' && name !== null) this.arrayKeys.push(name);
+    const isTarget =
+      !this.found &&
+      (this.key === ANY_ARRAY ? type === 'array' : name === this.key);
     if (isTarget) {
       this.found = true;
       this.foundType = type;
+      this.foundKey = name;
     }
     return isTarget;
   }

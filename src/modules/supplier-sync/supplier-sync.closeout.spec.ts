@@ -9,9 +9,8 @@ import { JsonArrayScanner } from './connectors/json-array-scanner';
 import { isAllowedMediaUrl } from './connectors/normalize.util';
 import { RolyConnector } from './connectors/roly/roly.connector';
 import {
-  normalizeListRow,
-  normalizeModelRow,
-  normalizeVariantRow,
+  normalizeCatalogRow,
+  normalizeModelId,
 } from './connectors/roly/roly.normalize';
 import { ROLY_SHAPES } from './connectors/roly/roly.shapes';
 import { checkEnvelope, checkRows } from './connectors/shape-check';
@@ -39,7 +38,7 @@ import {
 import { resolveConfig, toRunView, type RunRow } from './supplier-sync.views';
 
 const MEDIA = ['.gorfactory.es'];
-const IMG = 'https://static.gorfactory.es/synthetic';
+const IMG = 'https://static.gorfactory.es/documented';
 
 function sink() {
   const issues: ConnectorIssue[] = [];
@@ -56,12 +55,18 @@ function sink() {
 
 const META: ReportMeta = {
   connector: 'roly',
-  catalog: 'roly_stamina',
+  environment: 'development',
+  brand: 'roly_stamina',
+  catalog_version: 'v2.4',
+  fetch_mode: 'batched',
   langs: ['en-GB'],
-  outlet_mode: 'compare',
+  outlet_mode: 'include',
+  warehouses: ['2010'],
+  price_base: 'confidential',
+  price_tier: 'box',
   complete: true,
   model_limit: null,
-  shapes_source: 'synthetic',
+  shapes_source: 'documented',
   currency: 'EUR',
 };
 
@@ -69,18 +74,18 @@ describe('phase 1 review fixes', () => {
   describe('supplier keys named like Object.prototype members', () => {
     // JSON.parse makes `__proto__` an own key, as a real answer would.
     const row = JSON.parse(
-      '{"PARENT_SKU":"M1","CHILD_SKU":"S1","constructor":"x","toString":1,' +
+      '{"modelcode":"M1","itemcode":"S1","constructor":"x","toString":1,' +
         '"hasOwnProperty":null,"__proto__":{"polluted":true},"valueOf":"v"}',
     ) as Record<string, unknown>;
 
     it('are unknown fields of the row, not a crash', () => {
       const s = sink();
       const out = checkRows(
-        'POST model',
-        ROLY_SHAPES.variant,
+        'GET catalog',
+        ROLY_SHAPES.catalogRow,
         [row],
         s.ctx,
-        'CHILD_SKU',
+        'itemcode',
       );
       expect(out).toHaveLength(1);
       expect(s.issues).toHaveLength(0);
@@ -119,8 +124,8 @@ describe('phase 1 review fixes', () => {
     });
 
     it('normalize and count without touching a prototype', () => {
-      const v = normalizeVariantRow(row, { mediaHostSuffixes: MEDIA });
-      expect(v).not.toBeNull();
+      const v = normalizeCatalogRow(row, { mediaHostSuffixes: MEDIA })?.variant;
+      expect(v).toBeDefined();
       expect(Object.keys(v!.extra).sort()).toEqual(
         ['constructor', 'toString', 'valueOf'].sort(),
       );
@@ -130,7 +135,7 @@ describe('phase 1 review fixes', () => {
         for (let i = 0; i < 2; i++) {
           runSink.observe({
             kind: 'field',
-            level: 'products[]',
+            level: 'catalog.item[]',
             field,
             known: false,
             count: 1,
@@ -139,7 +144,7 @@ describe('phase 1 review fixes', () => {
         }
       }
       const fields = JSON.parse(JSON.stringify(stats.shape.fields))[
-        'products[]'
+        'catalog.item[]'
       ];
       expect(Object.keys(fields).sort()).toEqual(
         ['__proto__', 'constructor', 'toString'].sort(),
@@ -158,6 +163,7 @@ describe('phase 1 review fixes', () => {
       for (const family of ['constructor', '__proto__', 'constructor']) {
         b.addModel({
           supplier_code: `M-${family}-${Math.random()}`,
+          model_id: null,
           origin: null,
           gender: 'toString',
           family,
@@ -178,8 +184,8 @@ describe('phase 1 review fixes', () => {
     it('bounds the supplier key names it carries', () => {
       const keys = Array.from({ length: 300 }, (_x, i) => `K${i}`.repeat(60));
       const e = new SupplierShapeError({
-        where: 'POST model',
-        path: '$.models',
+        where: 'GET catalog',
+        path: '$.item',
         expected: 'array',
         actual: 'missing',
         keys_found: keys,
@@ -194,41 +200,44 @@ describe('phase 1 review fixes', () => {
 
   describe('Roly normalizer', () => {
     const variant = (extra: Record<string, unknown>) =>
-      normalizeVariantRow(
-        { PARENT_SKU: 'M1', CHILD_SKU: 'S1', ...extra },
+      normalizeCatalogRow(
+        { modelcode: 'M1', itemcode: 'S1', ...extra },
         { mediaHostSuffixes: MEDIA },
-      );
+      )?.variant ?? null;
 
-    it('keeps the first entry of a comma-separated variant IMAGE', () => {
-      const v = variant({ IMAGE: `${IMG}/a.jpg, ${IMG}/b.jpg` });
+    it('keeps the first entry of a list in the variant picture', () => {
+      const v = variant({ productimage: `${IMG}/a.jpg, ${IMG}/b.jpg` });
       expect(v).toMatchObject({ image: `${IMG}/a.jpg`, image_dropped: false });
       // The whole list would parse as ONE valid URL on the media host.
       expect(isAllowedMediaUrl(`${IMG}/a.jpg,${IMG}/b.jpg`, MEDIA)).toBe(true);
-      expect(variant({ IMAGE: ` ,${IMG}/c.jpg` })?.image).toBe(`${IMG}/c.jpg`);
+      expect(variant({ productimage: ` ;${IMG}/c.jpg` })?.image).toBe(
+        `${IMG}/c.jpg`,
+      );
       expect(
-        variant({ IMAGE: `https://evil.test/a.jpg,${IMG}/b.jpg` }),
+        variant({ productimage: `https://evil.test/a.jpg;${IMG}/b.jpg` }),
       ).toMatchObject({ image: null, image_dropped: true });
-      expect(variant({ IMAGE: 'NULL' })).toMatchObject({
+      expect(variant({ productimage: 'NULL' })).toMatchObject({
         image: null,
         image_dropped: false,
       });
     });
 
-    it('reads MEASURES on the variant and keeps it as bounded text', () => {
-      expect(Object.keys(ROLY_SHAPES.variant.fields)).toContain('MEASURES');
-      expect(Object.keys(ROLY_SHAPES.model.fields)).not.toContain('MEASURES');
-      const big = Array.from({ length: 200 }, (_x, i) => ({ A: i, B: 'x' }));
-      const v = variant({ MEASURES: big });
-      expect(typeof v!.extra.MEASURES).toBe('string');
-      expect((v!.extra.MEASURES as string).length).toBe(500);
-      expect(variant({ MEASURES: [] })!.extra).toEqual({});
-      expect(variant({ MEASURES: null })!.extra).toEqual({});
-      // An array passes the shape check of the variant level.
+    it('keeps an unknown field as bounded text and drops lists and objects', () => {
+      const v = variant({
+        newfield: 'x'.repeat(5000),
+        newcount: 7,
+        newlist: [{ A: 1 }],
+        newobject: { A: 1 },
+        newnull: null,
+      });
+      expect(Object.keys(v!.extra).sort()).toEqual(['newcount', 'newfield']);
+      expect((v!.extra.newfield as string).length).toBe(200);
+      // An unknown field never fails the row.
       const s = sink();
       checkRows(
-        'POST model',
-        ROLY_SHAPES.variant,
-        [{ PARENT_SKU: 'M1', CHILD_SKU: 'S1', MEASURES: [{ A: 1 }] }],
+        'GET catalog',
+        ROLY_SHAPES.catalogRow,
+        [{ modelcode: 'M1', itemcode: 'S1', newlist: [{ A: 1 }] }],
         s.ctx,
       );
       expect(s.observations.filter((o) => o.kind === 'row_mismatch')).toEqual(
@@ -238,16 +247,15 @@ describe('phase 1 review fixes', () => {
 
     it('refuses a key code longer than its ledger column instead of cutting it', () => {
       const long = 'X'.repeat(65);
-      expect(normalizeListRow({ CODE: long })).toBeNull();
-      expect(normalizeListRow({ CODE: 'X'.repeat(64) })).not.toBeNull();
-      expect(
-        normalizeModelRow(
-          { SKU: long },
-          { catalog: 'roly', mediaHostSuffixes: MEDIA },
-        ),
-      ).toBeNull();
-      expect(variant({ CHILD_SKU: long })).toBeNull();
-      expect(variant({ PARENT_SKU: long })).toBeNull();
+      expect(variant({ itemcode: long })).toBeNull();
+      expect(variant({ modelcode: long })).toBeNull();
+      expect(variant({ itemcode: 'X'.repeat(64) })).not.toBeNull();
+      // A model id travels in a query string: 32 characters, a closed set.
+      expect(normalizeModelId('1'.repeat(33))).toBeNull();
+      expect(normalizeModelId('1'.repeat(32))).toEqual({ id: '1'.repeat(32) });
+      for (const id of ['64;24', '64 24', '64&brand=x', '', null, {}, ['1']]) {
+        expect(normalizeModelId(id)).toBeNull();
+      }
     });
 
     it('refuses a media address on another port', () => {
@@ -286,30 +294,31 @@ describe('phase 1 review fixes', () => {
       });
     });
 
-    it('plans the calls of a run: batches x outlet passes x languages', () => {
-      const plan = (models: number, batch: number, langs = 1) =>
-        plannedCalls({
-          models,
-          batch,
-          outlet: 'compare',
-          langs,
-          stockSample: true,
-        });
-      expect(plan(1978, 25)).toMatchObject({ batches: 80, calls: 161 });
-      expect(plan(1978, 25, 2).calls).toBe(321);
-      // Fits with the retry reserve; a batch of 20 with two languages does not.
+    it('plans the calls of a run: price list + batches x languages + warehouses', () => {
+      const plan = (models: number, batch: number, langs = 1, warehouses = 1) =>
+        plannedCalls({ models, batch, langs, warehouses });
+      // One pass is enough: every row says whether it is an outlet item.
+      expect(plan(1978, 25)).toEqual({ batches: 80, langs: 1, calls: 82 });
+      expect(plan(1978, 25, 2).calls).toBe(162);
+      expect(plan(1978, 25, 2, 4).calls).toBe(165);
+      // The whole catalogue in two languages fits with the retry reserve;
+      // a batch of 10 does not.
       const room = MAX_CALLS_PER_RUN - CALL_RETRY_RESERVE - 4;
-      expect(plan(1978, 25, 2).calls).toBeLessThanOrEqual(room);
-      expect(plan(1978, 20, 2).calls).toBeGreaterThan(room);
+      expect(plan(1978, 25, 2, 4).calls).toBeLessThanOrEqual(room);
+      expect(plan(1978, 10, 2, 4).calls).toBeGreaterThan(room);
+      expect(
+        plannedCalls({ models: 47, batch: 10, langs: 1, warehouses: 0 }).calls,
+      ).toBe(6);
+      // The whole brand as one stream: one catalogue call per language.
       expect(
         plannedCalls({
-          models: 47,
-          batch: 10,
-          outlet: 'exclude',
-          langs: 1,
-          stockSample: false,
-        }).calls,
-      ).toBe(5);
+          models: 1978,
+          batch: 25,
+          langs: 2,
+          warehouses: 1,
+          stream: true,
+        }),
+      ).toEqual({ batches: 1, langs: 2, calls: 4 });
     });
   });
 
@@ -372,7 +381,8 @@ describe('phase 1 review fixes', () => {
         model_code: 'M1',
         ean: null,
         cost_amount: '0',
-        raw: { text: { 'en-GB': { color: 'White', size: 'M' } } },
+        price_base_amount: '0',
+        raw: { text: { 'en-GB': { color_src: 'White', size: 'M' } } },
       });
       const r = b.build(emptyRunStats()).report as Record<string, any>;
       expect(r.samples.zero_price).toEqual([
@@ -382,6 +392,7 @@ describe('phase 1 review fixes', () => {
           color: 'White',
           size: 'M',
           price: '0',
+          price_base: '0',
           ean: null,
         },
       ]);

@@ -22,6 +22,7 @@ import {
   SUPPLIER_HTTP_FACTORY,
   type SupplierHttpFactory,
 } from '../connectors/connector-registry';
+import { canonicalJson } from '../connectors/normalize.util';
 import type { SupplierConnector } from '../connectors/supplier-connector';
 import type {
   ConnectionConfigDto,
@@ -30,6 +31,9 @@ import type {
 import {
   ACTIVE_RUN_STATUSES,
   CONNECTION_LEASE_MS,
+  FETCH_MODES,
+  PRICE_BASES,
+  PRICE_TIERS,
   RUNNER_SEEN_WINDOW_MS,
   VERIFY_COOLDOWN_MS,
   type ConnectionConfig,
@@ -74,7 +78,8 @@ const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
  * answers carry only "saved", a masked user name and the last verified time.
  *
  * This service does no work at load. Verify is the ONE supplier call the API
- * process makes: a single small login call (64 KB cap, 20 s timeout).
+ * process makes: a single small login call (64 KB cap, 20 s timeout) to the
+ * host of the connection's environment.
  */
 @Injectable()
 export class SupplierConnectionService {
@@ -185,11 +190,21 @@ export class SupplierConnectionService {
         message: `Invalid supplier setting: ${field}`,
         field,
       });
+    const outside = (value: string | undefined, list: readonly string[]) =>
+      value !== undefined && !list.includes(value);
+    if (outside(patch?.environment, caps.environments)) {
+      throw invalid('environment');
+    }
+    if (outside(patch?.brand, caps.brands)) throw invalid('brand');
+    if (outside(patch?.price_base, PRICE_BASES)) throw invalid('price_base');
+    if (outside(patch?.price_tier, PRICE_TIERS)) throw invalid('price_tier');
+    if (outside(patch?.fetch_mode, FETCH_MODES)) throw invalid('fetch_mode');
     if (
-      patch?.catalog !== undefined &&
-      !caps.catalogs.includes(patch.catalog)
+      patch?.warehouses !== undefined &&
+      (new Set(patch.warehouses).size !== patch.warehouses.length ||
+        patch.warehouses.some((w) => !caps.warehouses.includes(w)))
     ) {
-      throw invalid('catalog');
+      throw invalid('warehouses');
     }
     if (
       patch?.detail_batch !== undefined &&
@@ -205,13 +220,27 @@ export class SupplierConnectionService {
       throw invalid('source_langs');
     }
     const base = resolveConfig(stored, caps);
-    return {
-      catalog: patch?.catalog ?? base.catalog,
-      include_outlet: patch?.include_outlet ?? base.include_outlet,
-      source_langs: patch?.source_langs ?? base.source_langs,
-      pause_ms: patch?.pause_ms ?? base.pause_ms,
-      detail_batch: patch?.detail_batch ?? base.detail_batch,
-    };
+    // Resolved once more, so the stored value is always one of the lists.
+    return resolveConfig(
+      {
+        ...base,
+        ...Object.fromEntries(
+          Object.entries(patch ?? {}).filter(([, v]) => v !== undefined),
+        ),
+      },
+      caps,
+    );
+  }
+
+  /** A change that needs the row to be quiet: no queued or running run. */
+  private async assertNoActiveRun(connectionId: string): Promise<void> {
+    const active = await this.prisma.supplierSyncRun.count({
+      where: {
+        connection_id: connectionId,
+        status: { in: ACTIVE_RUN_STATUSES },
+      },
+    });
+    if (active > 0) throw this.busy();
   }
 
   // -- Routes ----------------------------------------------------------------
@@ -294,6 +323,15 @@ export class SupplierConnectionService {
         message: 'The user name holds characters that are not allowed',
       });
     }
+    // The password travels in a form body: a line break or another control
+    // character in it is refused here, with a clear answer, instead of at
+    // the first login.
+    if (withCredentials && CONTROL_CHARS.test(dto.password!)) {
+      throw new BadRequestException({
+        code: 'SUPPLIER_CREDENTIALS_INVALID',
+        message: 'The password holds characters that are not allowed',
+      });
+    }
     const existing = await this.prisma.supplierConnection.findUnique({
       where: {
         store_id_connector_key: {
@@ -303,22 +341,30 @@ export class SupplierConnectionService {
       },
       select: CONNECTION_VIEW_SELECT,
     });
+    const caps = connector.capabilities();
     const config = this.mergeConfig(connector, existing?.config, dto.config);
+    // The login is checked against ONE environment: after a switch between
+    // the test system and the real one it has to be verified again.
+    const environmentChanged =
+      !!existing &&
+      resolveConfig(existing.config, caps).environment !== config.environment;
     if (!withCredentials && !existing && !dto.config) {
       throw new BadRequestException({
         code: 'SUPPLIER_CREDENTIALS_INCOMPLETE',
         message: 'Send the user name and the password together',
       });
     }
-    if (withCredentials && existing) {
-      // The login of a queued or running run must not change under it.
-      const active = await this.prisma.supplierSyncRun.count({
-        where: {
-          connection_id: existing.id,
-          status: { in: ACTIVE_RUN_STATUSES },
-        },
-      });
-      if (active > 0) throw this.busy();
+    // Any setting counts: a run resumed after a crash reads the stored
+    // config again, and one ledger pass must not mix two brands, price
+    // bases or outlet choices.
+    const configChanged =
+      !!existing &&
+      canonicalJson(resolveConfig(existing.config, caps)) !==
+        canonicalJson(config);
+    if (existing && (withCredentials || configChanged)) {
+      // The login and the settings of a queued or running run must not
+      // change under it.
+      await this.assertNoActiveRun(existing.id);
     }
 
     if (withCredentials) {
@@ -347,7 +393,14 @@ export class SupplierConnectionService {
           last_error_code: null,
           verify_info: Prisma.DbNull,
         }
-      : {};
+      : environmentChanged && existing?.credentials_set_at
+        ? {
+            status: 'UNVERIFIED',
+            last_verified_at: null,
+            last_error_code: null,
+            verify_info: Prisma.DbNull,
+          }
+        : {};
     const configJson = config as unknown as Prisma.InputJsonValue;
 
     let row: ConnectionRow;
@@ -375,13 +428,27 @@ export class SupplierConnectionService {
         throw e;
       }
     } else {
-      row = await this.withLease(existing.id, () =>
-        this.prisma.supplierConnection.update({
+      row = await this.withLease(existing.id, async () => {
+        if (environmentChanged) {
+          // The ledger was filled from the other system (the test system's
+          // data may be stale). None of its rows counts as current until a
+          // run of the new environment sees it again. missing_count is left
+          // alone: the supplier did not drop anything.
+          const stale = { connection_id: existing.id, state: 'ACTIVE' };
+          const data = { state: 'MISSING' };
+          await this.prisma.supplierModel.updateMany({ where: stale, data });
+          await this.prisma.supplierVariant.updateMany({ where: stale, data });
+          await this.prisma.supplierCategoryMap.updateMany({
+            where: stale,
+            data,
+          });
+        }
+        return this.prisma.supplierConnection.update({
           where: { id: existing.id },
           data: { config: configJson, updated_by: user.id, ...credentialData },
           select: CONNECTION_VIEW_SELECT,
-        }),
-      );
+        });
+      });
     }
 
     if (withCredentials) {
@@ -438,10 +505,8 @@ export class SupplierConnectionService {
     }
     // Two tokens at once may not be allowed: never verify while a run is
     // queued or running (a queued run can be claimed at any moment).
-    const active = await this.prisma.supplierSyncRun.count({
-      where: { connection_id: row.id, status: { in: ACTIVE_RUN_STATUSES } },
-    });
-    if (active > 0) throw this.busy();
+    await this.assertNoActiveRun(row.id);
+    const { environment } = resolveConfig(row.config, connector.capabilities());
 
     const updated = await this.withLease(row.id, async () => {
       // One of the two code paths that read the encrypted column.
@@ -456,7 +521,11 @@ export class SupplierConnectionService {
           message: 'No supplier login is saved',
         });
       }
-      const result = await connector.verify(creds, this.httpFactory(connector));
+      const result = await connector.verify(
+        creds,
+        this.httpFactory(connector, environment),
+        environment,
+      );
       const now = new Date();
       const data: Prisma.SupplierConnectionUpdateInput = { last_check_at: now };
       if (result.ok) {
@@ -464,8 +533,8 @@ export class SupplierConnectionService {
         data.last_verified_at = now;
         data.last_error_code = null;
         data.verify_info = {
+          environment,
           token_ttl_s: result.tokenTtlSeconds ?? null,
-          token_type: result.tokenType ?? null,
         };
       } else {
         data.last_error_code = result.code ?? 'SUPPLIER_UNAVAILABLE';

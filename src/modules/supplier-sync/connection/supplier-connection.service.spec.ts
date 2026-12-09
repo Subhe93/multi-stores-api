@@ -32,6 +32,21 @@ const USER = {
 } as unknown as RequestUser;
 const STEP_UP = 'the-account-password';
 
+// The settings of a connection nobody changed: the test system, both
+// brands, outlet items left out, the central warehouse only.
+const DEFAULT_CONFIG = {
+  environment: 'development',
+  brand: 'roly_stamina',
+  include_outlet: false,
+  source_langs: ['en-GB'],
+  warehouses: ['2010'],
+  price_base: 'confidential',
+  price_tier: 'box',
+  fetch_mode: 'batched',
+  pause_ms: 1000,
+  detail_batch: 25,
+};
+
 async function failure(
   p: Promise<unknown>,
 ): Promise<{ status: number; code: string }> {
@@ -138,10 +153,28 @@ describe('SupplierConnectionService', () => {
       expect(out.active_run).toBeNull();
       expect(out.runner).toEqual({ last_seen_at: null, seen_recently: false });
       expect(out.connectors).toHaveLength(1);
-      expect(out.connectors[0]).toMatchObject({
+      expect(out.connectors[0]).toEqual({
         key: 'roly',
-        shapes_source: 'synthetic',
+        name_key: 'supplierSync.connectors.roly',
+        credential_fields: expect.any(Array),
+        brands: ['roly', 'stamina', 'roly_stamina'],
+        languages: expect.arrayContaining(['en-GB', 'nb-NO']),
+        environments: ['production', 'development'],
+        write_environments: ['production'],
+        warehouses: ['2010', '2020', '2030', '2040'],
+        price_bases: ['confidential', 'customer'],
+        price_tiers: ['box', 'pack', 'unit'],
+        fetch_modes: ['batched', 'brand_stream'],
+        max_detail_batch: 25,
+        defaults: DEFAULT_CONFIG,
+        // No answer of the supplier was ever compared with these shapes.
+        shapes_source: 'documented',
+        catalog_version: 'v2.4',
       });
+      // The view names no host and no path of the supplier.
+      expect(JSON.stringify(out.connectors)).not.toMatch(
+        /gorfactory|2096|\/api\//,
+      );
       expect(out.connectors[0].credential_fields.map((f) => f.name)).toEqual([
         'username',
         'password',
@@ -203,13 +236,8 @@ describe('SupplierConnectionService', () => {
         last_verified_at: null,
         last_check_at: null,
         last_error_code: null,
-        config: {
-          catalog: 'roly_stamina',
-          include_outlet: false,
-          source_langs: ['en-GB'],
-          pause_ms: expect.any(Number),
-          detail_batch: expect.any(Number),
-        },
+        config: DEFAULT_CONFIG,
+        verify_info: null,
       });
       expectNoSecrets(view);
       expect(Object.keys(view)).not.toContain('id');
@@ -272,9 +300,25 @@ describe('SupplierConnectionService', () => {
         ],
         [{ username: 'a\r\nb' }, 'SUPPLIER_CREDENTIALS_INVALID'],
         [{ username: '   ' }, 'SUPPLIER_CREDENTIALS_INVALID'],
+        // A line break in the password would only fail at the first login.
+        [{ password: 'pass\nword' }, 'SUPPLIER_CREDENTIALS_INVALID'],
+        [{ password: 'pass\u0000word' }, 'SUPPLIER_CREDENTIALS_INVALID'],
         [{ connector_key: 'acme' }, 'SUPPLIER_CONNECTOR_UNKNOWN'],
         [{ connector_key: 'constructor' }, 'SUPPLIER_CONNECTOR_UNKNOWN'],
-        [{ config: { catalog: 'nope' } }, 'SUPPLIER_CONFIG_INVALID'],
+        [{ config: { brand: 'nope' } }, 'SUPPLIER_CONFIG_INVALID'],
+        [{ config: { environment: 'staging' } }, 'SUPPLIER_CONFIG_INVALID'],
+        [
+          { config: { environment: 'clientsws.gorfactory.es:2096' } },
+          'SUPPLIER_CONFIG_INVALID',
+        ],
+        [{ config: { warehouses: ['2050'] } }, 'SUPPLIER_CONFIG_INVALID'],
+        [
+          { config: { warehouses: ['2010', '2010'] } },
+          'SUPPLIER_CONFIG_INVALID',
+        ],
+        [{ config: { price_base: 'pvp' } }, 'SUPPLIER_CONFIG_INVALID'],
+        [{ config: { price_tier: 'pallet' } }, 'SUPPLIER_CONFIG_INVALID'],
+        [{ config: { fetch_mode: 'all' } }, 'SUPPLIER_CONFIG_INVALID'],
         [{ config: { source_langs: ['xx-XX'] } }, 'SUPPLIER_CONFIG_INVALID'],
         [
           { config: { source_langs: ['en-GB', 'en-GB'] } },
@@ -296,7 +340,7 @@ describe('SupplierConnectionService', () => {
         await service.save(
           USER,
           STORE,
-          dto({ config: { catalog: 'SECRET-LOOKING-VALUE' } }),
+          dto({ config: { brand: 'SECRET-LOOKING-VALUE' } }),
         );
         throw new Error('expected a rejection');
       } catch (e) {
@@ -321,6 +365,11 @@ describe('SupplierConnectionService', () => {
           include_outlet: true,
           source_langs: ['nb-NO', 'en-GB'],
           pause_ms: 1500,
+          brand: 'roly',
+          warehouses: ['2020', '2010'],
+          price_base: 'customer',
+          price_tier: 'unit',
+          fetch_mode: 'brand_stream',
         },
       } as SaveConnectionDto);
       expect(reauth.verify).not.toHaveBeenCalled();
@@ -330,9 +379,62 @@ describe('SupplierConnectionService', () => {
         include_outlet: true,
         source_langs: ['nb-NO', 'en-GB'],
         pause_ms: 1500,
-        catalog: 'roly_stamina',
+        brand: 'roly',
+        warehouses: ['2020', '2010'],
+        price_base: 'customer',
+        price_tier: 'unit',
+        fetch_mode: 'brand_stream',
+        // What the request did not send keeps its value.
+        environment: 'development',
+        detail_batch: 25,
       });
+      expect(view.verify_info).toMatchObject({ environment: 'development' });
       expect(secretOf()).toBe(before);
+    });
+
+    it('reads a setting stored under the old name "catalog" as the brand', async () => {
+      await service.save(USER, STORE, dto());
+      db.supplierConnection.rows[0].config = {
+        catalog: 'stamina',
+        include_outlet: true,
+        source_langs: ['en-GB'],
+        pause_ms: 1000,
+        detail_batch: 25,
+      };
+      const view = (await service.overview(STORE)).connection!;
+      expect(view.config).toEqual({
+        ...DEFAULT_CONFIG,
+        brand: 'stamina',
+        include_outlet: true,
+      });
+      // The next save stores the new name and the full set of settings.
+      const saved = await service.save(USER, STORE, {
+        connector_key: 'roly',
+        config: { pause_ms: 900 },
+      } as SaveConnectionDto);
+      expect(saved.config.brand).toBe('stamina');
+      expect(db.supplierConnection.rows[0].config).toEqual({
+        ...DEFAULT_CONFIG,
+        brand: 'stamina',
+        include_outlet: true,
+        pause_ms: 900,
+      });
+    });
+
+    it('falls back to the defaults for stored values outside the lists', async () => {
+      await service.save(USER, STORE, dto());
+      db.supplierConnection.rows[0].config = {
+        environment: 'https://evil.example',
+        brand: 7,
+        warehouses: ['9999', '2030', '2030'],
+        price_base: 'pvp',
+        price_tier: null,
+        fetch_mode: {},
+        source_langs: ['xx-XX'],
+        detail_batch: 4000,
+      };
+      const view = (await service.overview(STORE)).connection!;
+      expect(view.config).toEqual({ ...DEFAULT_CONFIG, warehouses: ['2030'] });
     });
 
     it('replacing the login resets the status to UNVERIFIED', async () => {
@@ -426,7 +528,7 @@ describe('SupplierConnectionService', () => {
       await service.save(USER, STORE, dto());
       const view = await service.verify(STORE);
       expect(fake.count()).toBe(1);
-      expect(fake.count('POST token')).toBe(1);
+      expect(fake.count('POST login')).toBe(1);
       expect(view).toMatchObject({
         status: 'ACTIVE',
         credentials_saved: true,
@@ -438,11 +540,37 @@ describe('SupplierConnectionService', () => {
       const row = db.supplierConnection.rows[0];
       // Only non-secret token facts are kept; the token itself is not.
       expect(Object.keys(row.verify_info as object).sort()).toEqual([
+        'environment',
         'token_ttl_s',
-        'token_type',
       ]);
+      expect(view.verify_info).toEqual({
+        environment: 'development',
+        token_ttl_s: expect.any(Number),
+      });
+      // The supplier's token lives 24 hours.
+      expect(view.verify_info!.token_ttl_s).toBeGreaterThan(86_000);
+      expect(view.verify_info!.token_ttl_s).toBeLessThanOrEqual(86_400);
       expectNoSecrets(row.verify_info);
       expect(row.lock_until).toBeNull();
+      // The one call went to the test system.
+      expect(fake.wire).toEqual(['devclientsws.gorfactory.es:2096']);
+      const login = fake.callsOf('POST login')[0];
+      expect(login.path).toBe('/api/v1/login');
+      expect(Object.keys(login.form ?? {}).sort()).toEqual([
+        'password',
+        'username',
+      ]);
+    });
+
+    it('keeps a token without an expiry claim as "lifetime unknown"', async () => {
+      fake.noExpClaim = true;
+      await service.save(USER, STORE, dto());
+      const view = await service.verify(STORE);
+      expect(view.status).toBe('ACTIVE');
+      expect(view.verify_info).toEqual({
+        environment: 'development',
+        token_ttl_s: null,
+      });
     });
 
     it('marks NEEDS_RECONNECT on a rejected login, without a retry', async () => {
@@ -470,7 +598,7 @@ describe('SupplierConnectionService', () => {
         Date.now() - 31_000,
       );
       fake.reset();
-      fake.script('POST token', { status: 503, body: '<html>down</html>' });
+      fake.script('POST login', { status: 503, body: '<html>down</html>' });
       const view = await service.verify(STORE);
       expect(fake.count()).toBe(1);
       expect(view.status).toBe('ACTIVE');
@@ -521,20 +649,20 @@ describe('SupplierConnectionService', () => {
         dto({ password: 'wrong synthetic password' }),
       );
       await service.verify(STORE);
-      expect(fake.count('POST token')).toBe(1);
+      expect(fake.count('POST login')).toBe(1);
       for (let i = 0; i < 3; i++) {
         expect(await failure(service.verify(STORE))).toEqual({
           status: 409,
           code: 'SUPPLIER_NEEDS_RECONNECT',
         });
       }
-      expect(fake.count('POST token')).toBe(1);
+      expect(fake.count('POST login')).toBe(1);
       // Saving the login again opens Verify at once (no cooldown: the login
       // is newer than the last check).
       await service.save(USER, STORE, dto());
       const view = await service.verify(STORE);
       expect(view.status).toBe('ACTIVE');
-      expect(fake.count('POST token')).toBe(2);
+      expect(fake.count('POST login')).toBe(2);
     });
 
     it('checks the same saved login at most every 30 s', async () => {
@@ -548,12 +676,12 @@ describe('SupplierConnectionService', () => {
         status: 429,
         code: 'SUPPLIER_VERIFY_COOLDOWN',
       });
-      expect(fake.count('POST token')).toBe(1);
+      expect(fake.count('POST login')).toBe(1);
       db.supplierConnection.rows[0].last_check_at = new Date(
         Date.now() - 31_000,
       );
       await service.verify(STORE);
-      expect(fake.count('POST token')).toBe(2);
+      expect(fake.count('POST login')).toBe(2);
     });
   });
 
@@ -571,9 +699,9 @@ describe('SupplierConnectionService', () => {
         reauth as unknown as ReauthService,
         audit as unknown as SecurityAuditService,
         new ConnectorRegistry(),
-        (connector) => {
+        (connector, environment) => {
           row.lock_until = theirs;
-          return original(connector);
+          return original(connector, environment);
         },
       );
       await slow.verify(STORE);
@@ -592,6 +720,159 @@ describe('SupplierConnectionService', () => {
         dto({ config: { detail_batch: 25 } }),
       );
       expect(view.config.detail_batch).toBe(25);
+    });
+  });
+
+  describe('environment (test system or the real one)', () => {
+    const switchTo = (environment: string) =>
+      service.save(USER, STORE, {
+        connector_key: 'roly',
+        config: { environment },
+      } as SaveConnectionDto);
+
+    it('a change of environment needs no step-up but asks for a new verify', async () => {
+      await service.save(USER, STORE, dto());
+      await service.verify(STORE);
+      const before = secretOf();
+      reauth.verify.mockClear();
+      audit.record.mockClear();
+
+      const view = await switchTo('production');
+      expect(view).toMatchObject({
+        status: 'UNVERIFIED',
+        last_verified_at: null,
+        last_error_code: null,
+        verify_info: null,
+        credentials_saved: true,
+      });
+      expect(view.config.environment).toBe('production');
+      expect(db.supplierConnection.rows[0].verify_info).toBeNull();
+      // The login itself is untouched.
+      expect(secretOf()).toBe(before);
+      expect(reauth.verify).not.toHaveBeenCalled();
+      expect(audit.record).not.toHaveBeenCalled();
+      // No supplier call on save.
+      expect(fake.count()).toBe(1);
+    });
+
+    it('verifies against the host of the chosen environment only', async () => {
+      await service.save(USER, STORE, dto());
+      await switchTo('production');
+      const view = await service.verify(STORE);
+      expect(view.status).toBe('ACTIVE');
+      expect(view.verify_info).toMatchObject({ environment: 'production' });
+      expect(fake.wire).toEqual(['clientsws.gorfactory.es:2096']);
+    });
+
+    it('keeps the status when the environment stays the same', async () => {
+      await service.save(USER, STORE, dto());
+      await service.verify(STORE);
+      const view = await service.save(USER, STORE, {
+        connector_key: 'roly',
+        config: { environment: 'development', pause_ms: 2000 },
+      } as SaveConnectionDto);
+      expect(view.status).toBe('ACTIVE');
+      expect(view.verify_info).toMatchObject({ environment: 'development' });
+    });
+
+    it('keeps a connection without a login as it is', async () => {
+      await service.save(USER, STORE, {
+        connector_key: 'roly',
+        config: { pause_ms: 900 },
+      } as SaveConnectionDto);
+      const status = db.supplierConnection.rows[0].status;
+      const view = await switchTo('production');
+      expect(view.status).toBe(status);
+      expect(view.credentials_saved).toBe(false);
+    });
+
+    it('marks the whole ledger MISSING on a switch: rows of the other system are not current', async () => {
+      await service.save(USER, STORE, dto());
+      const id = db.supplierConnection.rows[0].id;
+      const mine = { connection_id: id, store_id: STORE };
+      await db.supplierModel.create({ data: { ...mine, missing_count: 0 } });
+      await db.supplierVariant.create({ data: mine });
+      await db.supplierCategoryMap.create({ data: mine });
+      await db.supplierModel.create({
+        data: { connection_id: 'another-connection', store_id: OTHER },
+      });
+      // A settings save that keeps the environment touches nothing.
+      await service.save(USER, STORE, {
+        connector_key: 'roly',
+        config: { brand: 'roly' },
+      } as SaveConnectionDto);
+      expect(db.supplierModel.rows.map((r) => r.state)).toEqual([
+        'ACTIVE',
+        'ACTIVE',
+      ]);
+      await switchTo('production');
+      expect(db.supplierModel.rows.map((r) => r.state)).toEqual([
+        'MISSING',
+        'ACTIVE',
+      ]);
+      // The supplier dropped nothing: the counter phase 2 archives on stays.
+      expect(db.supplierModel.rows[0].missing_count).toBe(0);
+      expect(db.supplierVariant.rows[0].state).toBe('MISSING');
+      expect(db.supplierCategoryMap.rows[0].state).toBe('MISSING');
+    });
+
+    it('is refused while a run is queued or running, like every other setting', async () => {
+      await service.save(USER, STORE, dto());
+      await service.verify(STORE);
+      const id = db.supplierConnection.rows[0].id;
+      await db.supplierSyncRun.create({
+        data: {
+          connection_id: id,
+          store_id: STORE,
+          kind: 'IMPORT',
+          mode: 'DRY_RUN',
+          status: 'RUNNING',
+        },
+      });
+      expect(await failure(switchTo('production'))).toEqual({
+        status: 409,
+        code: 'SUPPLIER_BUSY',
+      });
+      expect(db.supplierConnection.rows[0].status).toBe('ACTIVE');
+      // A resumed run reads the stored settings again: one ledger pass must
+      // not mix two brands, price bases or outlet choices.
+      for (const config of [
+        { brand: 'roly' },
+        { price_base: 'customer' },
+        { price_tier: 'unit' },
+        { include_outlet: true },
+        { warehouses: ['2020'] },
+        { fetch_mode: 'brand_stream' },
+        { pause_ms: 2000 },
+      ]) {
+        expect(
+          await failure(
+            service.save(USER, STORE, {
+              connector_key: 'roly',
+              config,
+            } as SaveConnectionDto),
+          ),
+        ).toEqual({ status: 409, code: 'SUPPLIER_BUSY' });
+      }
+      expect(db.supplierConnection.rows[0].config).toMatchObject({
+        brand: 'roly_stamina',
+        pause_ms: 1000,
+      });
+      // A save that changes nothing is not a change.
+      await service.save(USER, STORE, {
+        connector_key: 'roly',
+        config: { brand: 'roly_stamina' },
+      } as SaveConnectionDto);
+      // Once the run has ended the settings can be saved again.
+      db.supplierSyncRun.rows[0].status = 'SUCCEEDED';
+      const view = await service.save(USER, STORE, {
+        connector_key: 'roly',
+        config: { pause_ms: 2000 },
+      } as SaveConnectionDto);
+      expect(view.config).toMatchObject({
+        environment: 'development',
+        pause_ms: 2000,
+      });
     });
   });
 

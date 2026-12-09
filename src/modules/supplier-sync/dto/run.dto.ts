@@ -42,7 +42,7 @@ export class RunOptionsDto {
 
   @IsOptional()
   @IsBoolean()
-  stock_sample?: boolean;
+  stock_check?: boolean;
 }
 
 /** POST /stores/my/supplier-sync/runs. Phase 1 accepts one kind and mode. */

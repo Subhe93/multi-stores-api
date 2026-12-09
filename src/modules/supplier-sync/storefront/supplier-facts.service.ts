@@ -12,6 +12,7 @@ import {
   parseSupplierRef,
   rangeOf,
   sizeChartOf,
+  weightOf,
   standardsOf,
   type FactsVersion,
   type SupplierFactsAnswer,
@@ -19,10 +20,11 @@ import {
 
 /**
  * Supplier facts of one product for its public page (plans/namez-business/
- * PHASE7-DESIGN.md, sections 5.5 and 5.6): model code, brand, composition,
- * weight and pack size, the article number of each variant and the sibling
- * models ("other versions"). Care text is left out until the probe names its
- * field.
+ * PHASE7-DESIGN.md, sections 5.5 and 5.6, and WSCLIENTS-CONNECTOR-DESIGN.md
+ * section 3.6): model code and model id, brand, composition, weight per
+ * piece with its unit, pieces per pack and per box, the smallest quantity
+ * and its step, the article number of each variant and the sibling models
+ * ("other versions"). Care text is left out: no documented field holds it.
  *
  * Reads only: at most seven client calls, which are at most eleven SQL
  * statements (FACTS_MAX_STATEMENTS lists them; a relation in a `select` is
@@ -93,9 +95,10 @@ export class SupplierFactsService {
       where: { connection_id: connection.id, supplier_code: ref.code },
       select: {
         supplier_code: true,
+        model_id: true,
         origin: true,
         gender: true,
-        family: true,
+        sibling_key: true,
         raw: true,
       },
     });
@@ -126,17 +129,34 @@ export class SupplierFactsService {
         primary,
       ),
     };
+    const modelId = (model.model_id ?? '').trim();
+    // Shown beside the model code only when it says something else.
+    if (modelId && modelId !== model.supplier_code) answer.model_id = modelId;
     const brand = (model.origin ?? '').trim();
     if (brand) answer.brand = brand;
     const composition = modelText(model.raw, 'composition', locale);
     if (composition) answer.composition = composition;
-    // Absent until the probe names the field (CARE_TEXT_FIELD).
+    // Absent while no field is named (CARE_TEXT_FIELD).
     const care = careOf(model.raw, locale);
     if (care) answer.care = care;
-    const weight = rangeOf(raws, 'weight');
-    if (weight) answer.weight = weight;
-    const packSize = rangeOf(raws, 'box');
-    if (packSize) answer.pack_size = packSize;
+    // Weight of one piece: only with one unit on every variant that has it.
+    const weight = weightOf(raws);
+    if (weight) {
+      answer.weight = weight.range;
+      answer.weight_unit = weight.unit;
+    }
+    const packUnits = rangeOf(raws, 'pack_units');
+    if (packUnits) {
+      answer.pack_units = packUnits;
+      // Kept for a page that still reads the earlier name.
+      answer.pack_size = packUnits;
+    }
+    const boxUnits = rangeOf(raws, 'box_units');
+    if (boxUnits) answer.box_units = boxUnits;
+    const minQty = rangeOf(raws, 'moq');
+    if (minQty) answer.min_qty = minQty;
+    const stepQty = rangeOf(raws, 'step_qty');
+    if (stepQty) answer.step_qty = stepQty;
     const standards = standardsOf(model.raw);
     if (standards.length) answer.standards = standards;
     const sizeChart = sizeChartOf(model.raw);
@@ -145,8 +165,11 @@ export class SupplierFactsService {
   }
 
   /**
-   * Sibling models: same connection, same non-empty family, another gender,
-   * still in the supplier's catalogue, and published in this store.
+   * Sibling models: same connection, same non-empty sibling key, another
+   * gender, still in the supplier's catalogue, and published in this store.
+   * The supplier's API has no documented field that links the versions of a
+   * design, so the key is null on every model today and the list is empty
+   * (no statement is sent). The product family is NOT such a link.
    */
   private async versions(
     creatorId: string,
@@ -155,21 +178,21 @@ export class SupplierFactsService {
     model: {
       supplier_code: string;
       gender: string | null;
-      family: string | null;
+      sibling_key: string | null;
     },
     locale: string | null,
     primary: string | null,
   ): Promise<FactsVersion[]> {
-    const family = (model.family ?? '').trim();
-    if (!family) return [];
+    const key = (model.sibling_key ?? '').trim();
+    if (!key) return [];
     const siblings = await this.prisma.supplierModel.findMany({
       where: {
         connection_id: connectionId,
-        family,
+        sibling_key: key,
         state: 'ACTIVE',
         supplier_code: { not: model.supplier_code },
       },
-      select: { supplier_code: true, gender: true },
+      select: { supplier_code: true, gender: true, raw: true },
       orderBy: { supplier_code: 'asc' },
       take: FACTS_MAX_VERSIONS * 4,
     });
@@ -208,7 +231,8 @@ export class SupplierFactsService {
       out.push({
         slug: t.slug,
         title: t.title,
-        gender: sibling.gender,
+        // The supplier's name of the gender, else its code.
+        gender: modelText(sibling.raw, 'gender', locale) ?? sibling.gender,
         image_url: p.images[0]?.url ?? null,
       });
       if (out.length >= FACTS_MAX_VERSIONS) break;

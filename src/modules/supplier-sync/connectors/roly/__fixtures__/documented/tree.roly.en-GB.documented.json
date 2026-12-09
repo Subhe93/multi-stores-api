@@ -1,0 +1,96 @@
+[
+ {
+  "category": "T-shirts",
+  "id": "100",
+  "models": "8",
+  "parentCategory": null,
+  "parentId": null,
+  "brand": "roly",
+  "branchorder": "1",
+  "subcategories": [
+   {
+    "category": "Short sleeve",
+    "id": "110",
+    "models": "8",
+    "parentCategory": "T-shirts",
+    "parentId": "100",
+    "brand": "roly",
+    "branchorder": "1",
+    "subcategories": []
+   }
+  ]
+ },
+ {
+  "category": "Polo shirts",
+  "id": "200",
+  "models": "6",
+  "parentCategory": null,
+  "parentId": null,
+  "brand": "roly",
+  "branchorder": "2",
+  "subcategories": [
+   {
+    "category": "Classic polos",
+    "id": "210",
+    "models": "6",
+    "parentCategory": "Polo shirts",
+    "parentId": "200",
+    "brand": "roly",
+    "branchorder": "1",
+    "subcategories": []
+   }
+  ]
+ },
+ {
+  "category": "Sweatshirts",
+  "id": "300",
+  "models": "6",
+  "parentCategory": null,
+  "parentId": null,
+  "brand": "roly",
+  "branchorder": "3",
+  "subcategories": [
+   {
+    "category": "Hooded",
+    "id": "310",
+    "models": "6",
+    "parentCategory": "Sweatshirts",
+    "parentId": "300",
+    "brand": "roly",
+    "branchorder": "1",
+    "subcategories": []
+   }
+  ]
+ },
+ {
+  "category": "Jackets",
+  "id": "400",
+  "models": "4",
+  "parentCategory": null,
+  "parentId": null,
+  "brand": "roly",
+  "branchorder": "4",
+  "subcategories": []
+ },
+ {
+  "category": "Trousers",
+  "id": "450",
+  "models": "4",
+  "parentCategory": null,
+  "parentId": null,
+  "brand": "roly",
+  "branchorder": "5",
+  "subcategories": [
+   {
+    "category": "Sport trousers",
+    "id": "460",
+    "models": "4",
+    "parentCategory": "Trousers",
+    "parentId": "450",
+    "brand": "roly",
+    "branchorder": "1",
+    "subcategories": []
+   }
+  ]
+ }
+]

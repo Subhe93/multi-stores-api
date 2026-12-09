@@ -16,6 +16,8 @@ import { SupplierError } from './supplier-errors';
  *  - a pause between calls (1 s default, 250 ms to 10 s);
  *  - at most 3 retries per call (waits 2 s, 8 s, 30 s), only for errors
  *    marked retryable (network errors, 408, 429, 5xx, a non-JSON body once);
+ *    an error may lower the number of retries and raise the wait (a 500 the
+ *    supplier documents as "wrong request" is retried once, after 8 s);
  *  - Retry-After obeyed; longer than 120 s fails the run;
  *  - 5 failed calls in a row fail the run;
  *  - a hard cap of calls per run (every attempt counts).
@@ -221,7 +223,7 @@ export class SupplierBudget {
           const step =
             this.retryWaitsMs[Math.min(tries, this.retryWaitsMs.length - 1)] ??
             0;
-          extraWait = Math.max(step, e.retryAfterMs ?? 0);
+          extraWait = Math.max(step, e.retryWaitMs, e.retryAfterMs ?? 0);
           this.stats.retries += 1;
         }
       }

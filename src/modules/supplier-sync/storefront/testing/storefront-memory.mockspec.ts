@@ -133,8 +133,26 @@ export const OTHER_STORE_PRODUCT_ID = '55555555-5555-4555-8555-555555555555';
 export const VARIANT_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 export const INACTIVE_VARIANT_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
+/**
+ * The supplier's API has no field that links the versions of a design, so
+ * every ledger model has a null sibling key today. This gives the models of
+ * the catalogue one key, as a later import step may.
+ */
+export function withSiblingKeys(
+  tables: StorefrontTables,
+  key = 'BEAGLE-VERSIONS',
+): StorefrontTables {
+  for (const model of tables.supplierModel) model.sibling_key = key;
+  return tables;
+}
+
 /** Values that must never appear in a public answer. */
-export const SECRET_MARKERS = ['SECRET-LOGIN', '12.3456', 'RAW-ONLY-FIELD'];
+export const SECRET_MARKERS = [
+  'SECRET-LOGIN',
+  '12.3456',
+  '23.4567',
+  'RAW-ONLY-FIELD',
+];
 
 const translations = (slug: string, title: string) => [
   { locale: 'sv', slug: `${slug}-sv`, title: `${title} (sv)` },
@@ -245,6 +263,8 @@ export function syntheticCatalogue(): StorefrontTables {
         connection_id: CONNECTION_ID,
         store_id: STORE_ID,
         supplier_code: 'CA6502',
+        model_id: '6502',
+        sibling_key: null,
         origin: 'roly',
         gender: 'men',
         family: 'BEAGLE',
@@ -262,11 +282,13 @@ export function syntheticCatalogue(): StorefrontTables {
         },
       },
       {
-        // Sibling: same family, another gender, published in the shop.
+        // Sibling (once it has the key): another gender, published in the shop.
         id: 'm2',
         connection_id: CONNECTION_ID,
         store_id: STORE_ID,
         supplier_code: 'CA6627',
+        model_id: '6627',
+        sibling_key: null,
         origin: 'roly',
         gender: 'women',
         family: 'BEAGLE',
@@ -279,6 +301,8 @@ export function syntheticCatalogue(): StorefrontTables {
         connection_id: CONNECTION_ID,
         store_id: STORE_ID,
         supplier_code: 'CA9999',
+        model_id: '9999',
+        sibling_key: null,
         origin: 'roly',
         gender: 'kids',
         family: 'BEAGLE',
@@ -286,11 +310,13 @@ export function syntheticCatalogue(): StorefrontTables {
         raw: {},
       },
       {
-        // Same family and same gender: not "another version".
+        // The same gender: not "another version".
         id: 'm4',
         connection_id: CONNECTION_ID,
         store_id: STORE_ID,
         supplier_code: 'CA6503',
+        model_id: '6503',
+        sibling_key: null,
         origin: 'roly',
         gender: 'men',
         family: 'BEAGLE',
@@ -303,6 +329,8 @@ export function syntheticCatalogue(): StorefrontTables {
         connection_id: CONNECTION_ID,
         store_id: STORE_ID,
         supplier_code: 'CA6700',
+        model_id: '6700',
+        sibling_key: null,
         origin: 'roly',
         gender: 'unisex',
         family: 'BEAGLE',
@@ -315,6 +343,8 @@ export function syntheticCatalogue(): StorefrontTables {
         connection_id: OTHER_CONNECTION_ID,
         store_id: OTHER_STORE_ID,
         supplier_code: 'CA7000',
+        model_id: '7000',
+        sibling_key: null,
         origin: 'roly',
         gender: 'men',
         family: 'BEAGLE',
@@ -330,7 +360,20 @@ export function syntheticCatalogue(): StorefrontTables {
         supplier_sku: 'CA6502-01-3',
         state: 'ACTIVE',
         cost_amount: '12.3456',
-        raw: { weight: 160, box: '50', extra: { secret: 'RAW-ONLY-FIELD' } },
+        price_base_amount: '23.4567',
+        price_detail: {
+          conf: { box: '23.4567' },
+          customer: { box: '12.3456' },
+        },
+        raw: {
+          weight: '0.16',
+          weight_unit: 'kg',
+          pack_units: 5,
+          box_units: '50',
+          moq: 1,
+          step_qty: 1,
+          extra: { secret: 'RAW-ONLY-FIELD' },
+        },
       },
       {
         id: 'v2',
@@ -339,7 +382,15 @@ export function syntheticCatalogue(): StorefrontTables {
         supplier_sku: 'CA6502-02-3',
         state: 'ACTIVE',
         cost_amount: '12.3456',
-        raw: { weight: '180,5', box: 25 },
+        price_base_amount: '23.4567',
+        raw: {
+          weight: '0,18',
+          weight_unit: 'kg',
+          pack_units: 10,
+          box_units: 25,
+          moq: 1,
+          step_qty: 1,
+        },
       },
       {
         // The ledger knows this article, the shop has no product for it.

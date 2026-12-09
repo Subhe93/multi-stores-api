@@ -18,7 +18,7 @@ export const SUPPLIER_NOT_AVAILABLE = {
 
 /** Seconds a facts answer may be kept by a browser or a shared cache. */
 export const FACTS_MAX_AGE_S = 300;
-/** Ledger variants read for the weight / pack size range of one model. */
+/** Ledger variants read for the weight and quantity ranges of one model. */
 export const FACTS_MAX_LEDGER_VARIANTS = 500;
 /** Sibling models listed as "other versions". */
 export const FACTS_MAX_VERSIONS = 12;
@@ -64,25 +64,26 @@ export function codeSpellings(code: string): string[] {
 // translations or variants).
 
 /**
- * Longest path of the article-number lookup, an article number that names a
- * variant: Store, StoreLanguageConfig, SupplierConnection, Product by model
- * reference (miss, so no translations statement), SupplierVariant, Product of
- * the ledger's model, ProductTranslation, ProductVariant. The path "ledger
- * hit, no shop product, plain product found" is eight as well.
+ * Longest path of the article-number lookup, a model id the ledger knows
+ * but the shop does not, answered by a hand-made product: Store,
+ * StoreLanguageConfig, SupplierConnection, Product by model reference (miss,
+ * so no translations statement), SupplierVariant (miss), SupplierModel by
+ * model id, Product of that model (miss), Product by plain data,
+ * ProductTranslation. An article number that names a variant is eight.
  */
-export const GO_MAX_STATEMENTS = 8;
+export const GO_MAX_STATEMENTS = 9;
 
 /**
- * Facts of a model without a sibling of another gender: Store,
+ * Facts of a model without a sibling key (every model today): Store,
  * StoreLanguageConfig, Product, ProductVariant, SupplierConnection,
- * SupplierModel, SupplierVariant, SupplierModel siblings.
+ * SupplierModel, SupplierVariant.
  */
-export const FACTS_STATEMENTS_WITHOUT_VERSIONS = 8;
+export const FACTS_STATEMENTS_WITHOUT_VERSIONS = 7;
 
 /**
- * Longest path of the facts read: the eight above plus, when a sibling of
- * another gender exists, Product of the siblings, ProductTranslation and
- * ProductImage.
+ * Longest path of the facts read: the seven above plus, for a model with a
+ * sibling key, SupplierModel siblings and, when one of another gender
+ * exists, Product of the siblings, ProductTranslation and ProductImage.
  */
 export const FACTS_MAX_STATEMENTS = 11;
 
@@ -130,11 +131,23 @@ export interface FactsVersion {
 
 export interface SupplierFactsAnswer {
   model_code: string;
+  /** The supplier's model id, when it differs from the model code. */
+  model_id?: string;
   brand?: string;
   composition?: string;
   care?: string;
+  /** Weight of one piece (logistics, not fabric weight), with its unit. */
   weight?: FactsRange;
+  weight_unit?: string;
+  /** Pieces per pack. */
+  pack_units?: FactsRange;
+  /** Pieces per box. */
+  box_units?: FactsRange;
+  /** Same as pack_units, under its earlier name. */
   pack_size?: FactsRange;
+  /** Smallest quantity and the step above it. */
+  min_qty?: FactsRange;
+  step_qty?: FactsRange;
   standards?: string[];
   size_chart?: string[];
   variants: { variant_id: string; article: string }[];
@@ -184,10 +197,10 @@ export function modelText(
 }
 
 /**
- * Name of the model text field that holds the care instructions. Null until
- * the probe shows which field does: the supplier's `observations` is a free
- * note that may hold anything, so it is not published as care text on an
- * assumption. With null the answer has no `care`.
+ * Name of the model text field that holds the care instructions. Null: no
+ * documented field does. The supplier's `observations` is a free note that
+ * may hold anything, so it is not published as care text on an assumption.
+ * With null the answer has no `care`.
  */
 export const CARE_TEXT_FIELD: string | null = null;
 
@@ -212,8 +225,7 @@ function positiveNumber(value: unknown): number | null {
 
 /**
  * Smallest and largest positive number of one field over the variant
- * payloads; null when no variant has one. The meaning and the unit of the
- * supplier's `weight` and `box` are settled by the probe.
+ * payloads; null when no variant has one.
  */
 export function rangeOf(
   raws: readonly unknown[],
@@ -230,9 +242,33 @@ export function rangeOf(
   return max >= min ? { min, max } : null;
 }
 
+const UNIT = /^[A-Za-z]{1,8}$/;
+
 /**
- * Field names of `raw.extra` that hold the standards of a model. Empty until
- * the probe shows the real payload: the answer then has no `standards`.
+ * Weight range of the variant payloads with its unit; null unless every
+ * variant that has a weight names the same unit. A weight without a unit is
+ * not published: a number alone says nothing.
+ */
+export function weightOf(
+  raws: readonly unknown[],
+): { range: FactsRange; unit: string } | null {
+  let unit: string | null = null;
+  const weighed: unknown[] = [];
+  for (const raw of raws) {
+    if (!isRecord(raw) || positiveNumber(raw.weight) === null) continue;
+    const u = typeof raw.weight_unit === 'string' ? raw.weight_unit.trim() : '';
+    if (!UNIT.test(u)) return null;
+    if (unit !== null && unit.toLowerCase() !== u.toLowerCase()) return null;
+    unit ??= u;
+    weighed.push(raw);
+  }
+  const range = rangeOf(weighed, 'weight');
+  return range && unit ? { range, unit } : null;
+}
+
+/**
+ * Field names of `raw.extra` that hold the standards of a model. Empty: no
+ * documented field holds them, so the answer has no `standards`.
  */
 export const STANDARDS_EXTRA_FIELDS: readonly string[] = [];
 

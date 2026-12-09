@@ -53,6 +53,7 @@ const SLUG = 'nb-supgo-it';
 const PLAIN_SLUG = 'nb-supgo-plain-it';
 const CONNECTION_ID = edgeId(SLUG, 'supplier:connection');
 const MODEL = 'ZZ9001';
+const MODEL_ID = '9001';
 const ARTICLE = 'ZZ9001-01-3';
 const COUNTED = [
   'Product',
@@ -149,6 +150,7 @@ maybe('public supplier reads on the load-test database', () => {
         connection_id: CONNECTION_ID,
         store_id: store.storeId,
         supplier_code: MODEL,
+        model_id: MODEL_ID,
         origin: 'roly',
         gender: 'men',
         family: 'DB-SPEC',
@@ -168,8 +170,17 @@ maybe('public supplier reads on the load-test database', () => {
         supplier_sku: ARTICLE,
         cost_amount: '12.3456',
         cost_currency: 'EUR',
+        price_base_amount: '23.4567',
+        price_detail: { conf: { box: '23.4567' } },
         source_hash: 'db-spec',
-        raw: { weight: 160, box: 50 },
+        raw: {
+          weight: '0.16',
+          weight_unit: 'kg',
+          pack_units: 5,
+          box_units: 50,
+          moq: 1,
+          step_qty: 1,
+        },
       },
     });
 
@@ -242,6 +253,26 @@ maybe('public supplier reads on the load-test database', () => {
     for (const q of sql) expect(q).toMatch(/^\s*SELECT\b/i);
   });
 
+  it('a model id: one read more for the ledger model, still within the bound', async () => {
+    log.take();
+    await expect(go.find(store.storeId, MODEL_ID)).resolves.toEqual({
+      slug: product.slug,
+    });
+    const sql = statements();
+    // Store, language config, connections, product by model reference
+    // (miss), ledger variant (miss), ledger model by id, product, its
+    // translations.
+    expect(sql.length).toBeLessThanOrEqual(GO_MAX_STATEMENTS);
+    for (const q of sql) {
+      expect(q).toMatch(/^\s*SELECT\b/i);
+      expect(q).not.toMatch(
+        /cost_amount|price_base_amount|price_detail|credentials_enc/,
+      );
+    }
+    // The other store has no such model.
+    await expect(go.find(plain.storeId, MODEL_ID)).resolves.toBeNull();
+  });
+
   it('a code is found whatever case it is typed in', async () => {
     const hit = { slug: product.slug, variant_id: product.variantId };
     await expect(
@@ -277,29 +308,39 @@ maybe('public supplier reads on the load-test database', () => {
     }
   });
 
-  it('facts: the mapped fields, eight statements, no write, no cost', async () => {
+  it('facts: the mapped fields, seven statements, no write, no price', async () => {
     const before = await countAll();
     log.take();
     const answer = await facts.facts(store.storeId, product.id, 'sv');
     const sql = statements();
     // Store, language config, product, its variants, connection, ledger
-    // model, ledger variants, sibling models (none here: the three further
-    // statements of FACTS_MAX_STATEMENTS are not sent).
+    // model, ledger variants. The model has no sibling key (no documented
+    // field links the versions of a design), so the four further statements
+    // of FACTS_MAX_STATEMENTS are not sent.
     expect(sql.length).toBeLessThanOrEqual(FACTS_STATEMENTS_WITHOUT_VERSIONS);
     for (const q of sql) {
       expect(q).toMatch(/^\s*SELECT\b/i);
-      expect(q).not.toMatch(/cost_amount|credentials_enc|cost_price/);
+      expect(q).not.toMatch(
+        /cost_amount|price_base_amount|price_detail|credentials_enc|cost_price/,
+      );
     }
     expect(answer).toEqual({
       model_code: MODEL,
+      model_id: MODEL_ID,
       brand: 'roly',
       composition: '100 % bomull',
-      weight: { min: 160, max: 160 },
-      pack_size: { min: 50, max: 50 },
+      weight: { min: 0.16, max: 0.16 },
+      weight_unit: 'kg',
+      pack_units: { min: 5, max: 5 },
+      pack_size: { min: 5, max: 5 },
+      box_units: { min: 50, max: 50 },
+      min_qty: { min: 1, max: 1 },
+      step_qty: { min: 1, max: 1 },
       variants: [{ variant_id: product.variantId, article: ARTICLE }],
       versions: [],
     });
     expect(JSON.stringify(answer)).not.toContain('12.3456');
+    expect(JSON.stringify(answer)).not.toContain('23.4567');
     // The supplier's free note is not published as care text.
     expect(JSON.stringify(answer)).not.toContain('DB-SPEC-NOTE');
     expect(await countAll()).toEqual(before);

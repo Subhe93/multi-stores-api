@@ -293,4 +293,73 @@ describe('SupplierBudget', () => {
       budget.run('a', () => Promise.reject(new TypeError('bug'))),
     ).rejects.toBeInstanceOf(TypeError);
   });
+
+  describe('a 500 the supplier documents as "wrong request"', () => {
+    const wrongRequest = () =>
+      errorForStatus('GET catalog', 500, {}, false, 8_000);
+
+    it('is retried once only, after 8 s', async () => {
+      const { budget, waits, attempts } = setup();
+      const fn = attempts(wrongRequest());
+      expect(await codeOf(budget.run('GET catalog', fn))).toBe(
+        'SUPPLIER_UNAVAILABLE',
+      );
+      expect(fn).toHaveBeenCalledTimes(2);
+      expect(waits).toEqual([8000]);
+      expect(budget.stats).toMatchObject({ total: 2, retries: 1, failed: 2 });
+    });
+
+    it('succeeds when the single retry answers', async () => {
+      const { budget, waits, attempts } = setup();
+      const fn = attempts(wrongRequest(), 'ok');
+      await expect(budget.run('GET catalog', fn)).resolves.toBe('ok');
+      expect(fn).toHaveBeenCalledTimes(2);
+      expect(waits).toEqual([8000]);
+    });
+
+    it('still obeys a longer Retry-After', async () => {
+      const { budget, waits, attempts } = setup();
+      const fn = attempts(
+        errorForStatus(
+          'GET catalog',
+          500,
+          { 'retry-after': '20' },
+          false,
+          8_000,
+        ),
+        'ok',
+      );
+      await budget.run('GET catalog', fn);
+      expect(waits).toEqual([20000]);
+    });
+
+    it('does not change a 500 without the rule, nor 502 / 503 / 504 with it', () => {
+      const plain = errorForStatus('x', 500, {}, false);
+      expect(plain.retryable).toBe(true);
+      expect(plain.maxRetries).toBeUndefined();
+      expect(plain.retryWaitMs).toBe(0);
+      const marked = wrongRequest();
+      expect(marked).toMatchObject({
+        code: 'SUPPLIER_UNAVAILABLE',
+        retryable: true,
+        maxRetries: 1,
+        retryWaitMs: 8000,
+      });
+      for (const status of [502, 503, 504, 408]) {
+        const e = errorForStatus('x', status, {}, false, 8_000);
+        expect(e.retryable).toBe(true);
+        expect(e.maxRetries).toBeUndefined();
+        expect(e.retryWaitMs).toBe(0);
+      }
+      // A 400 is never retried, on a data call or on the login.
+      expect(errorForStatus('x', 400, {}, false, 8_000).retryable).toBe(false);
+      const login = errorForStatus('POST login', 400, {}, true, 8_000);
+      expect(login.code).toBe('SUPPLIER_AUTH_REJECTED');
+      expect(login.retryable).toBe(false);
+      // A 500 on the login call follows the same once-only rule.
+      expect(
+        errorForStatus('POST login', 500, {}, true, 8_000).maxRetries,
+      ).toBe(1);
+    });
+  });
 });

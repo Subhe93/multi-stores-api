@@ -1,0 +1,127 @@
+{
+ "source": "documented",
+ "notice": "INVENTED DATA in the DOCUMENTED shapes. Built from the supplier Swagger schemas and manual; no value was ever compared with real data, and no real model text, price or login is in here.",
+ "built_from": {
+  "swagger": [
+   "wsclients-swagger-v1.json",
+   "wsclients-swagger-v2.json"
+  ],
+  "schemas": [
+   "DataArticulosV1_5",
+   "ColorData",
+   "SimpleCategoryTree",
+   "CategoryTree"
+  ],
+  "manual": "GOR_WSClients_EN_v4.17 (sections 4.3.2 and 7.1.2)"
+ },
+ "assumed": {
+  "pricelist": "No Swagger schema. Field names from the manual; the envelope (a root array) and the value types are ASSUMED.",
+  "stock": "No Swagger schema. Field names from the manual; the envelope (a root array) and the value types are ASSUMED.",
+  "flags": "The words of the yes / no fields (\"1\" / \"0\") are ASSUMED.",
+  "lists": "The separator inside the list fields (\",\") is ASSUMED."
+ },
+ "date": "2026-12-09",
+ "generator": "generate.mjs",
+ "langs": [
+  "en-GB",
+  "nb-NO"
+ ],
+ "cases": {
+  "mixed_children_model": "CA6424",
+  "field_varies_model": "CA6502",
+  "semicolon_list_model": "CA6627",
+  "colour_data_model": "CA6554",
+  "itemcode_composition_model": "CA6696",
+  "outlet_only_model": "CA0407",
+  "outlet_partial_model": "CA6532",
+  "flag_unparsed_model": "CA6564",
+  "foreign_images_model": "PO6614",
+  "no_image_model": "PO6634",
+  "unknown_category_model": "PO6603",
+  "unknown_category_id": "999",
+  "empty_title_model": "PO6402",
+  "hostile_text_model": "PO6609",
+  "measures_text_model": "PO6638",
+  "uncatalog_model": "SU1070",
+  "novelty_model": "SU1087",
+  "duplicate_row_model": "SU1067",
+  "no_discount_family": "PA",
+  "zero_price_sku": "PA03170101",
+  "non_eur_sku": "CQ50740101",
+  "unparsed_price_sku": "CQ50760101",
+  "pvp_mismatch_sku": "CQ50900101",
+  "no_price_row_skus": [
+   "PA06660101",
+   "PA06660201",
+   "PA06660301"
+  ],
+  "price_row_without_variant": "ZZ00000000",
+  "stamina_fixed_models": [
+   "MD4007",
+   "MD4008"
+  ],
+  "stock_row_without_variant": "ZZ99990000",
+  "never_returned_model_id": "9999",
+  "duplicate_list_id": "6424"
+ },
+ "outlet_only_models": [
+  "CA0407"
+ ],
+ "outlet_skus": [
+  "CA04070101",
+  "CA04070201",
+  "CA04070301",
+  "CA04070401",
+  "CA04070501",
+  "CA04070102",
+  "CA04070202",
+  "CA04070302",
+  "CA04070402",
+  "CA04070502",
+  "CA04070155",
+  "CA04070255",
+  "CA04070355",
+  "CA04070455",
+  "CA04070555",
+  "CA04070160",
+  "CA04070260",
+  "CA04070360",
+  "CA04070460",
+  "CA04070560",
+  "CA65320160",
+  "CA65320260",
+  "CA65320360",
+  "CA65320460",
+  "CA65320560"
+ ],
+ "expected": {
+  "listed_roly": 30,
+  "listed_stamina": 12,
+  "listed_distinct": 41,
+  "list_duplicates": 1,
+  "not_returned": 1,
+  "models": 40,
+  "models_roly": 28,
+  "models_stamina": 12,
+  "catalog_rows": 445,
+  "variants": 444,
+  "duplicate_rows": 1,
+  "outlet_models": 1,
+  "outlet_variants": 25,
+  "variants_without_outlet": 419,
+  "categories_roly": 9,
+  "categories_stamina": 4,
+  "price_rows": 442,
+  "price_rows_range": 36,
+  "price_rows_outlet": 25,
+  "variants_without_price_row": 3,
+  "stock_rows": {
+   "2010": 434,
+   "2020": 217,
+   "2030": 144,
+   "2040": 45
+  },
+  "variants_in_no_warehouse": 10,
+  "catalog_fields": 53
+ }
+}

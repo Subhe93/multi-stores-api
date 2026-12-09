@@ -1,13 +1,18 @@
-/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call -- report and row JSON is untyped in tests */
+/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access -- report and row JSON is untyped in tests */
 /*
  * The supplier ledger and the dry run on a real database (plans/
  * namez-business/PHASE1-DESIGN.md, tests L1 to L4).
  *
  * Opt-in: LISTING_DB_IT=1 and a DATABASE_URL on the throwaway load-test
  * database (see listing-index/testing/loadtest-db.mockspec.ts). The supplier
- * is the in-process fake on SYNTHETIC fixtures; nothing here can reach the
- * real one. It writes only supplier rows of its own store ids (`nb-p1-*`)
- * and removes them again.
+ * is the in-process fake on fixtures built from the DOCUMENTED schemas of
+ * the WSCLIENTS API (never compared with real data); nothing here can reach
+ * the real one. It writes only supplier rows of its own store ids
+ * (`nb-p1-*`) and removes them again.
+ *
+ * The same runs are covered without a database by dry-run.executor.spec.ts
+ * (in-memory ledger); this file adds the SQL of the ledger writer, the
+ * typed columns and the claim of a run.
  */
 import type { PrismaClient } from '@prisma/client';
 import type { CryptoService } from '../../../common/crypto/crypto.service';
@@ -63,7 +68,9 @@ type Json = Record<string, any>;
 
 describeDb('supplier ledger and dry run on the database', () => {
   const fake = new FakeRoly();
-  const expected = manifest().expected;
+  const expected = manifest().expected as Json;
+  // Both brands are read: one category tree per brand.
+  const categories = expected.categories_roly + expected.categories_stamina;
   let prisma: PrismaClient;
   let crypto: CryptoService;
   let connectionId: string;
@@ -105,7 +112,7 @@ describeDb('supplier ledger and dry run on the database', () => {
           store_id: store,
           connector_key: 'roly',
           status: 'ACTIVE',
-          config: { detail_batch: 10, ...config },
+          config: { detail_batch: 10, include_outlet: true, ...config },
           credentials_enc: packCredentials(crypto, {
             username: FAKE_USER,
             password: FAKE_PASSWORD,
@@ -398,68 +405,88 @@ describeDb('supplier ledger and dry run on the database', () => {
       expect(run.error).toBeNull();
       expect(run.status).toBe('SUCCEEDED');
       expect(await ledger()).toEqual({
-        models: expected.detailed_with_outlet,
-        variants: expected.variants_with_outlet,
-        categories: expected.categories,
+        models: expected.models,
+        variants: expected.variants,
+        categories,
       });
       const report = run.report as Json;
       expect(report).toMatchObject({
-        v: 1,
+        v: 2,
         complete: true,
-        shapes_source: 'synthetic',
+        shapes_source: 'documented',
         connector: 'roly',
+        environment: 'development',
+        brand: 'roly_stamina',
+        outlet_mode: 'include',
+        price_base: 'confidential',
+        price_tier: 'box',
       });
       expect(report.counts.models).toMatchObject({
-        listed: expected.listed,
-        detailed: expected.detailed_with_outlet,
+        listed: expected.listed_distinct,
+        detailed: expected.models,
+        with_model_id: expected.models,
         not_returned: expected.not_returned,
+        duplicates: expected.list_duplicates,
       });
-      expect(report.counts.variants.total).toBe(expected.variants_with_outlet);
-      expect(report.counts.variants.ean_missing).toBe(expected.ean_missing);
+      expect(report.counts.variants).toMatchObject({
+        total: expected.variants,
+        duplicates: expected.duplicate_rows,
+      });
       expect(report.counts.outlet).toEqual({
         measured: true,
         models: expected.outlet_models,
         variants: expected.outlet_variants,
+        skipped_variants: 0,
       });
       expect(report.counts.zero_price).toEqual({
-        variants: expected.zero_price_variants,
-        models_all_zero: expected.models_all_zero,
+        variants: 1,
+        models_all_zero: 0,
       });
       expect(report.counts.price).toMatchObject({
-        unparsed: expected.price_unparsed,
-        missing: expected.price_missing,
+        list_rows: expected.price_rows,
+        without_price_row: expected.variants_without_price_row,
+        price_rows_without_variant: 1,
+        currency_unexpected: 1,
+        pvp_mismatch: 1,
+        unparsed: 1,
+        // No price row, or a row in another currency.
+        missing: expected.variants_without_price_row + 1,
       });
+      expect(report.counts.price.kinds.range).toBe(expected.price_rows_range);
       expect(report.counts.categories).toMatchObject({
-        tree: expected.categories,
-        top_level: expected.top_level_categories,
-        linked_models: expected.linked_models,
-        unknown_links: expected.unknown_links,
+        tree: categories,
+        linked_models: expected.models,
+        unknown_links: 1,
       });
       expect(report.counts.images).toMatchObject({
-        models_without_image: expected.models_without_image,
-        dropped_foreign_host: expected.dropped_foreign_images,
+        models_without_image: 1,
+        dropped_foreign_host: 2,
       });
+      expect(report.counts.stock).toMatchObject({
+        checked: true,
+        variants: expected.variants,
+        variants_matched: expected.variants - expected.variants_in_no_warehouse,
+      });
+      expect(report.counts.stock.warehouses['2010'].rows).toBe(
+        expected.stock_rows['2010'],
+      );
       expect(report.shape.language_fallback_models).toBe(0);
-      expect(
-        report.shape.unknown_fields
-          .map((f: Json) => `${String(f.level)}.${String(f.field)}`)
-          .sort(),
-      ).toEqual(expect.arrayContaining(expected.unknown_fields));
+      expect(report.shape.unknown_fields).toEqual([]);
       expect(report.ledger_diff).toEqual({
         models: {
-          new: expected.detailed_with_outlet,
+          new: expected.models,
           changed: 0,
           unchanged: 0,
           missing: 0,
         },
         variants: {
-          new: expected.variants_with_outlet,
+          new: expected.variants,
           changed: 0,
           unchanged: 0,
           missing: 0,
         },
         categories: {
-          new: expected.categories,
+          new: categories,
           changed: 0,
           unchanged: 0,
           missing: 0,
@@ -473,27 +500,63 @@ describeDb('supplier ledger and dry run on the database', () => {
       expect(run.issue_count).toBeGreaterThan(0);
       expect(run.claimed_by).toBeNull();
       expect(run.finished_at).toBeInstanceOf(Date);
-      // One login for the whole run.
-      expect(fake.count('POST token')).toBe(1);
+      // One login for the whole run, and one read of the price list.
+      expect(fake.count('POST login')).toBe(1);
+      expect(fake.count('POST pricelist')).toBe(1);
+      expect(new Set(fake.wire)).toEqual(
+        new Set(['devclientsws.gorfactory.es:2096']),
+      );
     });
 
-    it('stores typed columns: decimal cost, states, run stamps', async () => {
+    it('stores typed columns: both decimal prices, model id, states, run stamps', async () => {
       const priced = await prisma.supplierVariant.findFirstOrThrow({
-        where: { connection_id: connectionId, cost_amount: { gt: 0 } },
-        orderBy: { supplier_sku: 'asc' },
+        where: { connection_id: connectionId, supplier_sku: 'CA64240101' },
       });
-      expect(priced.cost_amount!.toString()).toMatch(/^\d+(\.\d{1,4})?$/);
+      // The account's own price and the base of the sale price, at the box
+      // tier: two decimal columns, never a float. Private: read only on an
+      // explicit select (PRISMA_GLOBAL_OMIT).
+      expect('cost_amount' in (priced as unknown as Json)).toBe(false);
+      expect('price_base_amount' in (priced as unknown as Json)).toBe(false);
+      const amounts = await prisma.supplierVariant.findUniqueOrThrow({
+        where: { id: priced.id },
+        select: { cost_amount: true, price_base_amount: true },
+      });
+      expect(amounts.cost_amount!.toString()).toBe('2.133');
+      expect(amounts.price_base_amount!.toString()).toBe('2.37');
       expect(priced.cost_currency).toBe('EUR');
       expect(priced.state).toBe('ACTIVE');
       expect(priced.store_id).toBe(STORE);
       expect(priced.source_hash).toMatch(/^[0-9a-f]{64}$/);
-      const nulls = await prisma.supplierVariant.count({
-        where: { connection_id: connectionId, cost_amount: null },
+      // The tiers and ranges are left out of every default read ...
+      expect('price_detail' in (priced as unknown as Json)).toBe(false);
+      // ... and come back only on an explicit select.
+      const detail = await prisma.supplierVariant.findUniqueOrThrow({
+        where: { id: priced.id },
+        select: { price_detail: true },
       });
-      expect(nulls).toBe(expected.price_unparsed + expected.price_missing);
+      expect(detail.price_detail).toMatchObject({
+        kind: 'fixed',
+        customer: { box: '2.133' },
+        conf: { box: '2.37', unit: '2.4885' },
+      });
+      expect(
+        await prisma.supplierVariant.count({
+          where: { connection_id: connectionId, cost_amount: null },
+        }),
+      ).toBe(expected.variants_without_price_row + 1);
+      // One more variant has a price but no readable base.
+      expect(
+        await prisma.supplierVariant.count({
+          where: { connection_id: connectionId, price_base_amount: null },
+        }),
+      ).toBe(expected.variants_without_price_row + 2);
       const model = await prisma.supplierModel.findFirstOrThrow({
-        where: { connection_id: connectionId },
-        orderBy: { supplier_code: 'asc' },
+        where: { connection_id: connectionId, supplier_code: 'CA6424' },
+      });
+      expect(model).toMatchObject({
+        model_id: '6424',
+        origin: 'roly',
+        sibling_key: null,
       });
       expect(model.first_seen_run_id).toBe(model.last_seen_run_id);
       expect(model.variant_count).toBe(
@@ -505,6 +568,20 @@ describeDb('supplier ledger and dry run on the database', () => {
         }),
       );
       expect(typeof model.raw).toBe('object');
+      // The two indexes of the migration serve these lookups.
+      expect(
+        await prisma.supplierModel.count({
+          where: { connection_id: connectionId, model_id: '6424' },
+        }),
+      ).toBe(1);
+      const category = await prisma.supplierCategoryMap.findFirstOrThrow({
+        where: { connection_id: connectionId, supplier_cat_id: '110' },
+      });
+      expect(category).toMatchObject({
+        parent_cat_id: '100',
+        brand: 'roly',
+        sort_order: 1,
+      });
     });
 
     it('keeps the login and the token out of every stored row', async () => {
@@ -540,19 +617,19 @@ describeDb('supplier ledger and dry run on the database', () => {
         models: {
           new: 0,
           changed: 0,
-          unchanged: expected.detailed_with_outlet,
+          unchanged: expected.models,
           missing: 0,
         },
         variants: {
           new: 0,
           changed: 0,
-          unchanged: expected.variants_with_outlet,
+          unchanged: expected.variants,
           missing: 0,
         },
         categories: {
           new: 0,
           changed: 0,
-          unchanged: expected.categories,
+          unchanged: categories,
           missing: 0,
         },
       });
@@ -574,31 +651,42 @@ describeDb('supplier ledger and dry run on the database', () => {
 
     it('a changed price shows as one changed variant', async () => {
       const victim = await prisma.supplierVariant.findFirstOrThrow({
-        where: { connection_id: connectionId, cost_amount: { gt: 0 } },
-        orderBy: { supplier_sku: 'asc' },
+        where: { connection_id: connectionId, supplier_sku: 'CA64240101' },
       });
-      fake.priceOverride.set(victim.supplier_sku, 99.5);
+      fake.priceOverride.set(victim.supplier_sku, {
+        price_box: 99.5,
+        price_box_conf: 110.25,
+        price_box_pvp: 220.5,
+      });
       const run = await fullRun();
       expect((run.report as Json).ledger_diff.variants).toEqual({
         new: 0,
         changed: 1,
-        unchanged: expected.variants_with_outlet - 1,
+        unchanged: expected.variants - 1,
         missing: 0,
       });
+      expect((run.report as Json).ledger_diff.models.changed).toBe(0);
       const now = await prisma.supplierVariant.findUniqueOrThrow({
         where: { id: victim.id },
+        select: {
+          cost_amount: true,
+          price_base_amount: true,
+          source_hash: true,
+        },
       });
       expect(Number(now.cost_amount)).toBe(99.5);
+      expect(Number(now.price_base_amount)).toBe(110.25);
       expect(now.source_hash).not.toBe(victim.source_hash);
       fake.priceOverride.clear();
     });
 
     it('a removed model is NOT marked missing by a partial run', async () => {
       const gone = await prisma.supplierModel.findFirstOrThrow({
-        where: { connection_id: connectionId },
+        where: { connection_id: connectionId, model_id: { not: null } },
         orderBy: { supplier_code: 'desc' },
       });
-      fake.removedModels.add(gone.supplier_code);
+      // The supplier lists and returns models by their id.
+      fake.removedModels.add(gone.model_id!);
       const run = await fullRun({ model_limit: 5 });
       expect(run.status).toBe('SUCCEEDED');
       expect((run.report as Json).complete).toBe(false);
@@ -607,11 +695,16 @@ describeDb('supplier ledger and dry run on the database', () => {
           where: { connection_id: connectionId, state: 'MISSING' },
         }),
       ).toBe(0);
-      expect((await ledger()).models).toBe(expected.detailed_with_outlet);
+      expect((await ledger()).models).toBe(expected.models);
     });
 
     it('a complete run marks it missing, with its variants, and deletes nothing', async () => {
-      const [code] = [...fake.removedModels];
+      const [modelId] = [...fake.removedModels];
+      const code = (
+        await prisma.supplierModel.findFirstOrThrow({
+          where: { connection_id: connectionId, model_id: modelId },
+        })
+      ).supplier_code;
       const run = await fullRun();
       expect((run.report as Json).complete).toBe(true);
       const model = await prisma.supplierModel.findFirstOrThrow({
@@ -625,7 +718,7 @@ describeDb('supplier ledger and dry run on the database', () => {
       expect(variants.length).toBeGreaterThan(0);
       expect(variants.every((v) => v.state === 'MISSING')).toBe(true);
       expect((run.report as Json).ledger_diff.models.missing).toBe(1);
-      expect((await ledger()).models).toBe(expected.detailed_with_outlet);
+      expect((await ledger()).models).toBe(expected.models);
 
       // It comes back: ACTIVE again.
       fake.removedModels.clear();
@@ -670,8 +763,13 @@ describeDb('supplier ledger and dry run on the database', () => {
       expect(parked.cursor).toMatchObject({ stage: 'details' });
       const partial = await ledger();
       expect(partial.models).toBeGreaterThan(0);
-      expect(partial.models).toBeLessThan(expected.detailed_with_outlet);
-      const listCalls = fake.calls.filter((c) => c.method === 'GET').length;
+      expect(partial.models).toBeLessThan(Number(expected.models));
+      const before = {
+        list: fake.count('GET models'),
+        trees: fake.count('GET tree'),
+        prices: fake.count('POST pricelist'),
+      };
+      expect(before).toEqual({ list: 1, trees: 2, prices: 1 });
 
       const second = await runner().runner.runOnce();
       expect(second).toEqual({
@@ -681,16 +779,23 @@ describeDb('supplier ledger and dry run on the database', () => {
       });
       const done = await runRow(id);
       expect(await ledger()).toEqual({
-        models: expected.detailed_with_outlet,
-        variants: expected.variants_with_outlet,
-        categories: expected.categories,
+        models: expected.models,
+        variants: expected.variants,
+        categories,
       });
-      // The resumed pass did not read the model list or the categories again.
-      expect(fake.calls.filter((c) => c.method === 'GET').length).toBe(
-        listCalls,
-      );
+      // The resumed pass did not read the model id list or the categories
+      // again; the price list is kept in memory only, so it is read again.
+      expect(fake.count('GET models')).toBe(before.list);
+      expect(fake.count('GET tree')).toBe(before.trees);
+      expect(fake.count('POST pricelist')).toBe(before.prices + 1);
+      // Every variant has its price, whichever attempt wrote it.
+      expect(
+        await prisma.supplierVariant.count({
+          where: { connection_id: connectionId, cost_amount: null },
+        }),
+      ).toBe(expected.variants_without_price_row + 1);
       expect((done.report as Json).counts.models.detailed).toBe(
-        expected.detailed_with_outlet,
+        expected.models,
       );
       expect((done.report as Json).complete).toBe(true);
     });
@@ -721,9 +826,10 @@ describeDb('supplier ledger and dry run on the database', () => {
       const before = await ledger();
       const id = await queue();
       fake.reset();
-      fake.detailsOverride = { models: [], rows: [] };
+      // The documented envelope is { item: [...] }.
+      fake.catalogOverride = { items: [], total: 0 };
       const outcome = await runner().runner.runOnce({ runId: id });
-      fake.detailsOverride = undefined;
+      fake.catalogOverride = undefined;
       expect(outcome).toEqual({
         outcome: 'finished',
         runId: id,
@@ -752,29 +858,27 @@ describeDb('supplier ledger and dry run on the database', () => {
     it('stores the issues that explain a failed run', async () => {
       const id = await queue({ model_limit: 2, outlet: 'include' });
       fake.reset();
-      // Every model row lacks its required code: nothing usable.
-      fake.detailsOverride = {
-        models: [{ TITLE: 'SYNTHETIC' }, { TITLE: 'SYNTHETIC' }],
-        products: [],
-        categories: [],
+      // Every row lacks its item code and its model code: nothing usable.
+      fake.catalogOverride = {
+        item: Array.from({ length: 6 }, () => ({ itemname: 'DOCUMENTED' })),
       };
       await runner().runner.runOnce({ runId: id });
-      fake.detailsOverride = undefined;
+      fake.catalogOverride = undefined;
       const row = await runRow(id);
       expect(row.status).toBe('FAILED');
       expect(row.error).toMatch(/^SUPPLIER_SHAPE_MISMATCH: /);
       const issues = await prisma.supplierSyncIssue.findMany({
         where: { run_id: id, code: 'ROW_SHAPE' },
       });
-      expect(issues).toHaveLength(2);
+      expect(issues.length).toBeGreaterThan(0);
       // The counter covers them too (plus the list stage's duplicate model).
       expect(row.issue_count).toBe(
         await prisma.supplierSyncIssue.count({ where: { run_id: id } }),
       );
-      expect(row.issue_count).toBeGreaterThanOrEqual(2);
+      expect(row.issue_count).toBeGreaterThanOrEqual(issues.length);
     });
 
-    it('fails before the first details call when the run cannot fit the call cap', async () => {
+    it('fails before the price list when the run cannot fit the call cap', async () => {
       const before = await ledger();
       const id = await queue({ langs: ['en-GB'] });
       fake.reset();
@@ -786,9 +890,11 @@ describeDb('supplier ledger and dry run on the database', () => {
       expect(row.error).toMatch(
         /^SUPPLIER_BUDGET_EXCEEDED: the run would need/,
       );
-      // Token, categories, model list: no details call was made.
-      expect(fake.count('POST model')).toBe(0);
-      expect(fake.count()).toBe(3);
+      // Login, one tree per brand, the model id list: neither the price
+      // list nor a catalogue call was made.
+      expect(fake.count('POST pricelist')).toBe(0);
+      expect(fake.count('GET catalog')).toBe(0);
+      expect(fake.count()).toBe(4);
       expect(await ledger()).toEqual(before);
     });
 
@@ -861,7 +967,7 @@ describeDb('supplier ledger and dry run on the database', () => {
         data: {
           credentials_enc: packCredentials(crypto, {
             username: FAKE_USER,
-            password: 'wrong synthetic',
+            password: 'wrong documented',
           }),
         },
       });
@@ -878,7 +984,7 @@ describeDb('supplier ledger and dry run on the database', () => {
       expect(row.error).toMatch(/^SUPPLIER_AUTH_REJECTED/);
       expectNoSecrets(JSON.parse(JSON.stringify(row)), [
         FAKE_USER,
-        'wrong synthetic',
+        'wrong documented',
       ]);
       const conn = await prisma.supplierConnection.findUniqueOrThrow({
         where: { id: connectionId },
@@ -900,7 +1006,92 @@ describeDb('supplier ledger and dry run on the database', () => {
           where: { store_id: STORE_B, connection_id: connectionId },
         }),
       ).toBe(0);
-      expect((await ledger()).models).toBe(expected.detailed_with_outlet);
+      expect((await ledger()).models).toBe(expected.models);
+    });
+
+    it('a text PostgreSQL refuses (U+0000, a lone surrogate) never fails a ledger write', async () => {
+      const other = await prisma.supplierConnection.findFirstOrThrow({
+        where: { store_id: STORE_B },
+        select: { id: true },
+      });
+      const scope = {
+        connectionId: other.id,
+        storeId: STORE_B,
+        runId: 'spec-hostile-run',
+      };
+      const NUL = String.fromCharCode(0);
+      const LONE = String.fromCharCode(0xd83d);
+      const writer = new LedgerWriter();
+      await prisma.$transaction(async (tx) => {
+        await writer.writeCategories(tx, scope, [
+          {
+            supplier_cat_id: 'HOSTILE-CAT',
+            parent_cat_id: null,
+            name_src: { 'en-GB': `Na${NUL}me${LONE}` },
+            brand: 'roly',
+            sort_order: 1,
+            source_hash: 'h'.repeat(64),
+          },
+        ]);
+        await writer.writeModels(tx, scope, [
+          {
+            supplier_code: 'HOSTILE-1',
+            model_id: 'H1',
+            origin: `ro${NUL}ly`,
+            gender: null,
+            family: null,
+            sibling_key: null,
+            source_modified: null,
+            source_hash: 'h'.repeat(64),
+            raw: { text: { [`k${NUL}`]: `t${NUL}itle${LONE}` } },
+            variant_count: 1,
+          },
+        ]);
+        await writer.writeVariants(tx, scope, [
+          {
+            model_code: 'HOSTILE-1',
+            supplier_sku: 'HOSTILE-1-01',
+            color_code: null,
+            size_code: null,
+            ean: null,
+            cost_amount: '1.5',
+            cost_currency: 'EUR',
+            price_base_amount: '1.5',
+            price_detail: { note: `x${NUL}` },
+            source_hash: 'h'.repeat(64),
+            raw: { extra: { [`video${NUL}url`]: `v${LONE}` } },
+          },
+        ]);
+      });
+      const model = await prisma.supplierModel.findFirstOrThrow({
+        where: { connection_id: other.id, supplier_code: 'HOSTILE-1' },
+      });
+      expect(model.origin).toBe('roly');
+      expect(model.raw).toEqual({ text: { k: 'title' } });
+      const variant = await prisma.supplierVariant.findFirstOrThrow({
+        where: { connection_id: other.id, supplier_sku: 'HOSTILE-1-01' },
+        select: { raw: true, price_detail: true },
+      });
+      expect(variant.raw).toEqual({ extra: { videourl: 'v' } });
+      expect(variant.price_detail).toEqual({ note: 'x' });
+      const category = await prisma.supplierCategoryMap.findFirstOrThrow({
+        where: { connection_id: other.id, supplier_cat_id: 'HOSTILE-CAT' },
+      });
+      expect(category.name_src).toEqual({ 'en-GB': 'Name' });
+    });
+
+    it('the cost columns are left out of a default read of a variant', async () => {
+      const row = (await prisma.supplierVariant.findFirstOrThrow({
+        where: { connection_id: connectionId },
+      })) as unknown as Json;
+      expect(row).not.toHaveProperty('cost_amount');
+      expect(row).not.toHaveProperty('price_base_amount');
+      expect(row).not.toHaveProperty('price_detail');
+      const opted = await prisma.supplierVariant.findFirstOrThrow({
+        where: { connection_id: connectionId, cost_amount: { not: null } },
+        select: { cost_amount: true, price_base_amount: true },
+      });
+      expect(opted.cost_amount).not.toBeNull();
     });
   });
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { pgSafeJson, pgSafeText } from '../connectors/normalize.util';
 import { emptyDiff, type DiffCounts } from './run-state';
 
 /**
@@ -18,10 +19,18 @@ export interface LedgerScope {
 }
 
 export interface LedgerModel {
+  /** Model code with its family code (the key). */
   supplier_code: string;
+  /** Model id without the family code. */
+  model_id: string | null;
   origin: string | null;
+  /** Gender code. */
   gender: string | null;
+  /** Family code (a product family, not a sibling group). */
   family: string | null;
+  /** Link between versions of one design; null until a rule exists. */
+  sibling_key: string | null;
+  /** No change stamp exists in the supplier's API: always null. */
   source_modified: string | null;
   source_hash: string;
   raw: unknown;
@@ -37,6 +46,10 @@ export interface LedgerVariant {
   /** Decimal as text (never a float); null when not usable. */
   cost_amount: string | null;
   cost_currency: string;
+  /** Base of the sale price, decimal as text; null when not usable. */
+  price_base_amount: string | null;
+  /** Every tier and range of the price row (private); null without a row. */
+  price_detail: unknown;
   source_hash: string;
   raw: unknown;
 }
@@ -45,6 +58,8 @@ export interface LedgerCategory {
   supplier_cat_id: string;
   parent_cat_id: string | null;
   name_src: Record<string, string | null>;
+  brand: string | null;
+  sort_order: number | null;
   source_hash: string;
 }
 
@@ -58,8 +73,13 @@ function chunks<T>(rows: T[], size = CHUNK): T[][] {
   return out;
 }
 
+// Last line of defence: PostgreSQL refuses U+0000 and a lone surrogate in
+// text and jsonb, and one refused row fails the whole batch (and, the row
+// being the supplier's, every later run too).
 const cut = (v: string | null, max: number) =>
-  v === null ? null : v.slice(0, max);
+  v === null ? null : pgSafeText(v).slice(0, max);
+
+const json = (v: unknown) => JSON.stringify(pgSafeJson(v));
 
 interface Known {
   source_hash: string;
@@ -115,17 +135,21 @@ export class LedgerWriter {
           r,
         ) => Prisma.sql`(${randomUUID()}, ${scope.connectionId}, ${scope.storeId},
           ${cut(r.supplier_cat_id, 64)}, ${cut(r.parent_cat_id, 64)},
-          ${JSON.stringify(r.name_src)}::jsonb, ${r.source_hash}, 'ACTIVE',
+          ${json(r.name_src)}::jsonb, ${cut(r.brand, 16)},
+          ${r.sort_order}::int, ${r.source_hash}, 'ACTIVE',
           ${scope.runId}, ${now}, ${now})`,
       );
       await tx.$executeRaw`
         INSERT INTO "SupplierCategoryMap" ("id", "connection_id", "store_id",
-          "supplier_cat_id", "parent_cat_id", "name_src", "source_hash",
-          "state", "last_seen_run_id", "created_at", "updated_at")
+          "supplier_cat_id", "parent_cat_id", "name_src", "brand",
+          "sort_order", "source_hash", "state", "last_seen_run_id",
+          "created_at", "updated_at")
         VALUES ${Prisma.join(values)}
         ON CONFLICT ("connection_id", "supplier_cat_id") DO UPDATE SET
           "parent_cat_id" = EXCLUDED."parent_cat_id",
           "name_src" = EXCLUDED."name_src",
+          "brand" = EXCLUDED."brand",
+          "sort_order" = EXCLUDED."sort_order",
           "source_hash" = EXCLUDED."source_hash",
           "state" = 'ACTIVE',
           "last_seen_run_id" = EXCLUDED."last_seen_run_id",
@@ -164,22 +188,26 @@ export class LedgerWriter {
         (
           r,
         ) => Prisma.sql`(${randomUUID()}, ${scope.connectionId}, ${scope.storeId},
-          ${cut(r.supplier_code, 64)}, ${cut(r.origin, 16)}, ${cut(r.gender, 64)},
-          ${cut(r.family, 64)}, ${cut(r.source_modified, 40)}, ${r.source_hash},
-          ${JSON.stringify(r.raw)}::jsonb, ${r.variant_count}, 'ACTIVE', 0,
+          ${cut(r.supplier_code, 64)}, ${cut(r.model_id, 32)},
+          ${cut(r.origin, 16)}, ${cut(r.gender, 64)}, ${cut(r.family, 64)},
+          ${cut(r.sibling_key, 64)}, ${cut(r.source_modified, 40)}, ${r.source_hash},
+          ${json(r.raw)}::jsonb, ${r.variant_count}, 'ACTIVE', 0,
           ${scope.runId}, ${scope.runId}, ${now}, ${now}, ${now})`,
       );
       await tx.$executeRaw`
         INSERT INTO "SupplierModel" ("id", "connection_id", "store_id",
-          "supplier_code", "origin", "gender", "family", "source_modified",
+          "supplier_code", "model_id", "origin", "gender", "family",
+          "sibling_key", "source_modified",
           "source_hash", "raw", "variant_count", "state", "missing_count",
           "first_seen_run_id", "last_seen_run_id", "last_seen_at",
           "created_at", "updated_at")
         VALUES ${Prisma.join(values)}
         ON CONFLICT ("connection_id", "supplier_code") DO UPDATE SET
+          "model_id" = EXCLUDED."model_id",
           "origin" = EXCLUDED."origin",
           "gender" = EXCLUDED."gender",
           "family" = EXCLUDED."family",
+          "sibling_key" = EXCLUDED."sibling_key",
           "source_modified" = EXCLUDED."source_modified",
           "source_hash" = EXCLUDED."source_hash",
           "raw" = EXCLUDED."raw",
@@ -238,14 +266,18 @@ export class LedgerWriter {
         ) => Prisma.sql`(${randomUUID()}, ${scope.connectionId}, ${scope.storeId},
           ${cut(r.model_code, 64)}, ${cut(r.supplier_sku, 64)},
           ${cut(r.color_code, 32)}, ${cut(r.size_code, 32)}, ${cut(r.ean, 32)},
-          ${r.cost_amount}::text::decimal(12,4), ${r.cost_currency}, ${r.source_hash},
-          ${JSON.stringify(r.raw)}::jsonb, 'ACTIVE', ${scope.runId}, ${now},
+          ${r.cost_amount}::text::decimal(12,4), ${r.cost_currency},
+          ${r.price_base_amount}::text::decimal(12,4),
+          ${r.price_detail == null ? null : json(r.price_detail)}::jsonb,
+          ${r.source_hash},
+          ${json(r.raw)}::jsonb, 'ACTIVE', ${scope.runId}, ${now},
           ${now}, ${now})`,
       );
       await tx.$executeRaw`
         INSERT INTO "SupplierVariant" ("id", "connection_id", "store_id",
           "model_code", "supplier_sku", "color_code", "size_code", "ean",
-          "cost_amount", "cost_currency", "source_hash", "raw", "state",
+          "cost_amount", "cost_currency", "price_base_amount",
+          "price_detail", "source_hash", "raw", "state",
           "last_seen_run_id", "last_seen_at", "created_at", "updated_at")
         VALUES ${Prisma.join(values)}
         ON CONFLICT ("connection_id", "supplier_sku") DO UPDATE SET
@@ -255,6 +287,8 @@ export class LedgerWriter {
           "ean" = EXCLUDED."ean",
           "cost_amount" = EXCLUDED."cost_amount",
           "cost_currency" = EXCLUDED."cost_currency",
+          "price_base_amount" = EXCLUDED."price_base_amount",
+          "price_detail" = EXCLUDED."price_detail",
           "source_hash" = EXCLUDED."source_hash",
           "raw" = EXCLUDED."raw",
           "state" = 'ACTIVE',

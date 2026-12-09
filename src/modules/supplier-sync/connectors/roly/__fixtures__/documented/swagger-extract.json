@@ -1,0 +1,682 @@
+{
+ "notice": "Copied from the supplier Swagger files (WSCLIENTS - V1 and V2) so the shape specs run without the files, which are outside the repository. Schemas and path names only.",
+ "sources": {
+  "v1": {
+   "file": "wsclients-swagger-v1.json",
+   "title": "WSCLIENTS - V1"
+  },
+  "v2": {
+   "file": "wsclients-swagger-v2.json",
+   "title": "WSCLIENTS - V2"
+  },
+  "manual": "GOR_WSClients_EN_v4.17"
+ },
+ "paths": {
+  "v1": {
+   "/api/v1/doc/{doctype}": [
+    "GET"
+   ],
+   "/api/v1/doc/{doctype}/{docnum}": [
+    "GET"
+   ],
+   "/api/v1/doc/{doctype}/{docnum}/pdf": [
+    "GET"
+   ],
+   "/api/v1/doc/navmap": [
+    "POST"
+   ],
+   "/api/v1/doc/dnfile": [
+    "GET"
+   ],
+   "/api/v1.1/doc/{doctype}": [
+    "GET"
+   ],
+   "/api/v1.1/doc/{doctype}/{docnum}": [
+    "GET"
+   ],
+   "/api/v1/item/get": [
+    "GET"
+   ],
+   "/api/v1/item/getcatalog": [
+    "GET"
+   ],
+   "/api/v1/item/getmodelsidlist": [
+    "GET"
+   ],
+   "/api/v1/item/pricelist": [
+    "POST"
+   ],
+   "/api/v1/item/jobsheet": [
+    "POST"
+   ],
+   "/api/v1/item/categories": [
+    "GET"
+   ],
+   "/api/v1/item/categories/tree": [
+    "GET"
+   ],
+   "/api/v1/item/categories/get": [
+    "GET"
+   ],
+   "/api/v1/item/printoptions": [
+    "GET"
+   ],
+   "/api/v1/item/printprices": [
+    "GET"
+   ],
+   "/api/v1/item/printtechniques": [
+    "GET"
+   ],
+   "/api/v1/item/printhandlings": [
+    "GET"
+   ],
+   "/api/v1.1/item/get": [
+    "GET"
+   ],
+   "/api/v1.1/item/getcatalog": [
+    "GET"
+   ],
+   "/api/v1.1/item/printoptions": [
+    "GET"
+   ],
+   "/api/v1.2/item/printoptions": [
+    "GET"
+   ],
+   "/api/v1.3/item/printoptions": [
+    "GET"
+   ],
+   "/api/v1/login": [
+    "POST"
+   ],
+   "/api/v1.1/login": [
+    "POST"
+   ],
+   "/api/v1/model/get": [
+    "GET"
+   ],
+   "/api/v1.0/order": [
+    "POST"
+   ],
+   "/api/v1.1/order": [
+    "POST"
+   ],
+   "/api/v1.1/order/info": [
+    "GET"
+   ],
+   "/api/v1/stock/getuserstock": [
+    "POST"
+   ],
+   "/api/v1/stock/consignment": [
+    "PUT"
+   ],
+   "/api/v1/version": [
+    "GET"
+   ],
+   "/api/v1.1/version": [
+    "GET"
+   ]
+  },
+  "v2": {
+   "/api/v2/item/get": [
+    "GET"
+   ],
+   "/api/v2/item/getcatalog": [
+    "GET"
+   ],
+   "/api/v2.1/item/get": [
+    "GET"
+   ],
+   "/api/v2.1/item/getcatalog": [
+    "GET"
+   ],
+   "/api/v2.2/item/getcatalog": [
+    "GET"
+   ],
+   "/api/v2.3/item/getcatalog": [
+    "GET"
+   ],
+   "/api/v2.4/item/getcatalog": [
+    "GET"
+   ],
+   "/api/v2/order/info": [
+    "GET"
+   ],
+   "/api/v2/version": [
+    "GET"
+   ]
+  }
+ },
+ "schemas": {
+  "CategoryTree": {
+   "type": "object",
+   "properties": {
+    "category": {
+     "type": "string",
+     "nullable": true
+    },
+    "id": {
+     "type": "string",
+     "nullable": true
+    },
+    "models": {
+     "type": "string",
+     "nullable": true
+    },
+    "parentCategory": {
+     "type": "string",
+     "nullable": true
+    },
+    "parentId": {
+     "type": "string",
+     "nullable": true
+    },
+    "brand": {
+     "type": "string",
+     "nullable": true
+    },
+    "branchorder": {
+     "type": "string",
+     "nullable": true
+    },
+    "subcategories": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/CategoryTree"
+     },
+     "nullable": true
+    }
+   },
+   "additionalProperties": false
+  },
+  "JsonLogin": {
+   "type": "object",
+   "properties": {
+    "username": {
+     "type": "string",
+     "nullable": true
+    },
+    "password": {
+     "type": "string",
+     "nullable": true
+    },
+    "scope": {
+     "type": "string",
+     "nullable": true
+    }
+   },
+   "additionalProperties": false
+  },
+  "DataArticulosV1_4": {
+   "type": "object",
+   "properties": {
+    "itemcode": {
+     "type": "string",
+     "nullable": true
+    },
+    "itemname": {
+     "type": "string",
+     "nullable": true
+    },
+    "eancode": {
+     "type": "string",
+     "nullable": true
+    },
+    "eanpack": {
+     "type": "string",
+     "nullable": true
+    },
+    "eanbox": {
+     "type": "string",
+     "nullable": true
+    },
+    "measures": {
+     "type": "string",
+     "nullable": true
+    },
+    "modelcode": {
+     "type": "string",
+     "nullable": true
+    },
+    "modelid": {
+     "type": "string",
+     "nullable": true
+    },
+    "modelname": {
+     "type": "string",
+     "nullable": true
+    },
+    "description": {
+     "type": "string",
+     "nullable": true
+    },
+    "composition": {
+     "type": "string",
+     "nullable": true
+    },
+    "observations": {
+     "type": "string",
+     "nullable": true
+    },
+    "moq": {
+     "type": "string",
+     "nullable": true
+    },
+    "stepqty": {
+     "type": "string",
+     "nullable": true
+    },
+    "packunits": {
+     "type": "string",
+     "nullable": true
+    },
+    "boxunits": {
+     "type": "string",
+     "nullable": true
+    },
+    "familycode": {
+     "type": "string",
+     "nullable": true
+    },
+    "family": {
+     "type": "string",
+     "nullable": true
+    },
+    "gendercode": {
+     "type": "string",
+     "nullable": true
+    },
+    "gender": {
+     "type": "string",
+     "nullable": true
+    },
+    "sizecode": {
+     "type": "string",
+     "nullable": true
+    },
+    "sizename": {
+     "type": "string",
+     "nullable": true
+    },
+    "colorcode": {
+     "type": "string",
+     "nullable": true
+    },
+    "colorname": {
+     "type": "string",
+     "nullable": true
+    },
+    "collections": {
+     "type": "string",
+     "nullable": true
+    },
+    "productimage": {
+     "type": "string",
+     "nullable": true
+    },
+    "modelimage": {
+     "type": "string",
+     "nullable": true
+    },
+    "childimage": {
+     "type": "string",
+     "nullable": true
+    },
+    "detailsimages": {
+     "type": "string",
+     "nullable": true
+    },
+    "viewsimages": {
+     "type": "string",
+     "nullable": true
+    },
+    "otherimages": {
+     "type": "string",
+     "nullable": true
+    },
+    "isforchildren": {
+     "type": "string",
+     "nullable": true
+    },
+    "isnovelty": {
+     "type": "string",
+     "nullable": true
+    },
+    "isoutlet": {
+     "type": "string",
+     "nullable": true
+    },
+    "packincr": {
+     "type": "string",
+     "nullable": true
+    },
+    "unitsincr": {
+     "type": "string",
+     "nullable": true
+    },
+    "boxsize": {
+     "type": "string",
+     "nullable": true
+    },
+    "weight": {
+     "type": "string",
+     "nullable": true
+    },
+    "weightunit": {
+     "type": "string",
+     "nullable": true
+    },
+    "taric": {
+     "type": "string",
+     "nullable": true
+    },
+    "madein": {
+     "type": "string",
+     "nullable": true
+    },
+    "canondigital": {
+     "type": "string",
+     "nullable": true
+    },
+    "brand": {
+     "type": "string",
+     "nullable": true
+    },
+    "originalbrand": {
+     "type": "string",
+     "nullable": true
+    },
+    "categories": {
+     "type": "string",
+     "nullable": true
+    },
+    "categoriesids": {
+     "type": "string",
+     "nullable": true
+    },
+    "categorytree": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/SimpleCategoryTree"
+     },
+     "nullable": true
+    },
+    "colordata": {
+     "$ref": "#/components/schemas/ColorData"
+    }
+   },
+   "additionalProperties": false
+  },
+  "DataArticulosV1_5": {
+   "type": "object",
+   "properties": {
+    "itemcode": {
+     "type": "string",
+     "nullable": true
+    },
+    "itemname": {
+     "type": "string",
+     "nullable": true
+    },
+    "eancode": {
+     "type": "string",
+     "nullable": true
+    },
+    "eanpack": {
+     "type": "string",
+     "nullable": true
+    },
+    "eanbox": {
+     "type": "string",
+     "nullable": true
+    },
+    "measures": {
+     "type": "string",
+     "nullable": true
+    },
+    "modelcode": {
+     "type": "string",
+     "nullable": true
+    },
+    "modelid": {
+     "type": "string",
+     "nullable": true
+    },
+    "modelname": {
+     "type": "string",
+     "nullable": true
+    },
+    "description": {
+     "type": "string",
+     "nullable": true
+    },
+    "composition": {
+     "type": "string",
+     "nullable": true
+    },
+    "observations": {
+     "type": "string",
+     "nullable": true
+    },
+    "moq": {
+     "type": "string",
+     "nullable": true
+    },
+    "stepqty": {
+     "type": "string",
+     "nullable": true
+    },
+    "packunits": {
+     "type": "string",
+     "nullable": true
+    },
+    "boxunits": {
+     "type": "string",
+     "nullable": true
+    },
+    "familycode": {
+     "type": "string",
+     "nullable": true
+    },
+    "family": {
+     "type": "string",
+     "nullable": true
+    },
+    "gendercode": {
+     "type": "string",
+     "nullable": true
+    },
+    "gender": {
+     "type": "string",
+     "nullable": true
+    },
+    "sizecode": {
+     "type": "string",
+     "nullable": true
+    },
+    "sizename": {
+     "type": "string",
+     "nullable": true
+    },
+    "colorcode": {
+     "type": "string",
+     "nullable": true
+    },
+    "colorname": {
+     "type": "string",
+     "nullable": true
+    },
+    "collections": {
+     "type": "string",
+     "nullable": true
+    },
+    "productimage": {
+     "type": "string",
+     "nullable": true
+    },
+    "modelimage": {
+     "type": "string",
+     "nullable": true
+    },
+    "childimage": {
+     "type": "string",
+     "nullable": true
+    },
+    "detailsimages": {
+     "type": "string",
+     "nullable": true
+    },
+    "viewsimages": {
+     "type": "string",
+     "nullable": true
+    },
+    "otherimages": {
+     "type": "string",
+     "nullable": true
+    },
+    "isforchildren": {
+     "type": "string",
+     "nullable": true
+    },
+    "isnovelty": {
+     "type": "string",
+     "nullable": true
+    },
+    "isoutlet": {
+     "type": "string",
+     "nullable": true
+    },
+    "uncatalog": {
+     "type": "string",
+     "nullable": true
+    },
+    "packincr": {
+     "type": "string",
+     "nullable": true
+    },
+    "unitsincr": {
+     "type": "string",
+     "nullable": true
+    },
+    "boxsize": {
+     "type": "string",
+     "nullable": true
+    },
+    "weight": {
+     "type": "string",
+     "nullable": true
+    },
+    "weightunit": {
+     "type": "string",
+     "nullable": true
+    },
+    "volume": {
+     "type": "string",
+     "nullable": true
+    },
+    "width": {
+     "type": "string",
+     "nullable": true
+    },
+    "height": {
+     "type": "string",
+     "nullable": true
+    },
+    "length": {
+     "type": "string",
+     "nullable": true
+    },
+    "taric": {
+     "type": "string",
+     "nullable": true
+    },
+    "madein": {
+     "type": "string",
+     "nullable": true
+    },
+    "canondigital": {
+     "type": "string",
+     "nullable": true
+    },
+    "brand": {
+     "type": "string",
+     "nullable": true
+    },
+    "originalbrand": {
+     "type": "string",
+     "nullable": true
+    },
+    "categories": {
+     "type": "string",
+     "nullable": true
+    },
+    "categoriesids": {
+     "type": "string",
+     "nullable": true
+    },
+    "categorytree": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/SimpleCategoryTree"
+     },
+     "nullable": true
+    },
+    "colordata": {
+     "$ref": "#/components/schemas/ColorData"
+    }
+   },
+   "additionalProperties": false
+  },
+  "JSON_Catalog_v1_5": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/DataArticulosV1_5"
+     },
+     "nullable": true
+    }
+   },
+   "additionalProperties": false
+  },
+  "ColorData": {
+   "type": "object",
+   "properties": {
+    "hexcode": {
+     "type": "string",
+     "nullable": true
+    },
+    "comphexcode": {
+     "type": "string",
+     "nullable": true
+    },
+    "url": {
+     "type": "string",
+     "nullable": true
+    }
+   },
+   "additionalProperties": false
+  },
+  "SimpleCategoryTree": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "nullable": true
+    },
+    "category": {
+     "type": "string",
+     "nullable": true
+    },
+    "subcategory": {
+     "type": "array",
+     "items": {
+      "$ref": "#/components/schemas/SimpleCategoryTree"
+     },
+     "nullable": true
+    }
+   },
+   "additionalProperties": false
+  }
+ }
+}

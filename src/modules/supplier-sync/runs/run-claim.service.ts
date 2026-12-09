@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { instanceId } from '../../../common/ops/job-log';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { pgSafeJson, pgSafeText } from '../connectors/normalize.util';
 import {
   RUN_ERROR_MAX,
   RUN_MAX_ATTEMPTS,
@@ -169,13 +170,15 @@ export class RunClaimService {
       status: input.status,
       claimed_by: null,
       finished_at: new Date(),
-      error: input.error ? input.error.slice(0, RUN_ERROR_MAX) : null,
+      error: input.error
+        ? pgSafeText(input.error).slice(0, RUN_ERROR_MAX)
+        : null,
     };
     if (input.stats !== undefined) {
-      data.stats = input.stats as Prisma.InputJsonValue;
+      data.stats = pgSafeJson(input.stats) as Prisma.InputJsonValue;
     }
     if (input.report !== undefined && input.report !== null) {
-      data.report = input.report as Prisma.InputJsonValue;
+      data.report = pgSafeJson(input.report) as Prisma.InputJsonValue;
       data.report_bytes = input.reportBytes ?? null;
     }
     const res = await this.prisma.supplierSyncRun.updateMany({

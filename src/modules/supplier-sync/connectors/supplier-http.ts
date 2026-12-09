@@ -11,10 +11,14 @@ import { SupplierError } from './supplier-errors';
 /**
  * SSRF-safe HTTP client of the supplier connectors (design 2.2). Rules,
  * checked before a request is built and again per call:
- *  1. https only, port 443, no user info, no query string;
- *  2. the host must equal an entry of the connector's host list (no alias,
- *     no suffix match);
- *  3. method + path must be in the connector's call list;
+ *  1. https only, no user info, no fragment;
+ *  2. host AND port must equal an entry of the client's host list. An entry
+ *     is `host` (port 443) or `host:port`; there is no alias and no suffix
+ *     match, and a URL without a port never matches a `host:2096` entry;
+ *  3. method + path must be in the connector's call list. A query string is
+ *     allowed only on a call that lists parameter names: an unlisted or
+ *     repeated name, or a value longer than 1024 characters, is refused, and
+ *     the query sent is rebuilt from the parsed parameters;
  *  4. every DNS answer is vetted (any private / reserved address rejects);
  *     the connection is pinned to the vetted address (custom `lookup`, SNI =
  *     host); IPv4 answers are tried first;
@@ -35,13 +39,19 @@ const CONNECT_TIMEOUT_MS = 10_000;
 const IDLE_TIMEOUT_MS = 30_000;
 /** Upper bound kept of a non-2xx body (it is never stored). */
 const ERROR_BODY_MAX = 64 * 1024;
+/** Longest value of one query parameter. */
+// Room for one catalogue batch: 25 model ids of 32 characters and their
+// separators.
+export const QUERY_VALUE_MAX = 1024;
 
 export interface CallSpec {
-  /** Report key, e.g. 'POST token'. */
+  /** Report key, e.g. 'POST login'. */
   key: string;
   method: 'GET' | 'POST';
-  /** Exact path, e.g. '/api/token'. */
+  /** Exact path, e.g. '/api/v1/login'. */
   path: string;
+  /** Names of the query parameters the call may carry (none when absent). */
+  query?: readonly string[];
   /** Cap of the decoded body. */
   maxBytes: number;
   totalTimeoutMs: number;
@@ -51,7 +61,10 @@ export interface CallSpec {
 }
 
 export interface SupplierHttpPolicy {
-  /** API hosts (the only hosts that may receive the token). */
+  /**
+   * API hosts (the only hosts that may receive the token), each `host` or
+   * `host:port`. A connection has one environment, so one entry.
+   */
   allowedHosts: string[];
   calls: CallSpec[];
 }
@@ -95,7 +108,7 @@ export interface SupplierHttpDeps {
 export interface SupplierRequest {
   method: 'GET' | 'POST';
   url: string;
-  /** Extra headers (lang, catalog, Content-Type). Never auth or cookies. */
+  /** Extra headers (Content-Type). Never auth or cookies. */
   headers?: Record<string, string>;
   body?: string;
   /** Sent as `Authorization: Bearer ...` (refused on the login call). */
@@ -103,10 +116,17 @@ export interface SupplierRequest {
   /** Cancel / shutdown of the run. */
   signal?: AbortSignal;
   /**
-   * When set, the decoded chunks of a 2xx answer go here instead of being
-   * buffered (the model list is parsed as a stream).
+   * Tighter limits for this request. They can only LOWER the limits of the
+   * call (a catalogue batch is held to less than the whole-brand stream).
    */
-  sink?: (chunk: Buffer) => void;
+  maxBytes?: number;
+  totalTimeoutMs?: number;
+  /**
+   * When set, the decoded chunks of a 2xx answer go here instead of being
+   * buffered (a large answer is parsed as a stream). A returned promise is
+   * awaited before the next chunk is read.
+   */
+  sink?: (chunk: Buffer) => void | Promise<void>;
 }
 
 export interface SupplierResponse {
@@ -140,9 +160,10 @@ export function buildHttpsRequestOptions(
     protocol: 'https:',
     host: req.url.hostname,
     servername: req.url.hostname,
-    port: 443,
+    // The port of the vetted URL (an allow-list entry names it).
+    port: Number(req.url.port || 443),
     method: req.method,
-    path: req.url.pathname,
+    path: req.url.pathname + req.url.search,
     headers: req.headers,
     agent: false,
     signal: req.signal,
@@ -204,6 +225,13 @@ export const supplierHttpsTransport: SupplierTransport = (req) =>
     r.end(req.body);
   });
 
+/** The call's limit, or the request's own when that is lower. */
+function limit(ofCall: number, ofRequest: number | undefined): number {
+  return typeof ofRequest === 'number' && ofRequest > 0
+    ? Math.min(ofCall, ofRequest)
+    : ofCall;
+}
+
 function headerValue(v: string | string[] | undefined): string | undefined {
   return Array.isArray(v) ? v[0] : v;
 }
@@ -250,7 +278,12 @@ export class SupplierHttp {
   private readonly idleMs: number;
 
   constructor(policy: SupplierHttpPolicy, deps: SupplierHttpDeps = {}) {
-    this.hosts = new Set(policy.allowedHosts.map((h) => h.toLowerCase()));
+    this.hosts = new Set(
+      policy.allowedHosts.map((h) => {
+        const entry = h.toLowerCase();
+        return /:\d+$/.test(entry) ? entry : `${entry}:443`;
+      }),
+    );
     this.calls = new Map(
       policy.calls.map((c) => [`${c.method} ${c.path}`, c] as const),
     );
@@ -275,9 +308,6 @@ export class SupplierHttp {
         'only https is allowed',
       );
     }
-    if (url.port !== '' && url.port !== '443') {
-      throw new SupplierError('SUPPLIER_HOST_NOT_ALLOWED', 'port not allowed');
-    }
     if (url.username || url.password) {
       throw new SupplierError(
         'SUPPLIER_HOST_NOT_ALLOWED',
@@ -285,13 +315,18 @@ export class SupplierHttp {
       );
     }
     const host = url.hostname.toLowerCase();
-    if (!this.hosts.has(host)) {
-      throw new SupplierError('SUPPLIER_HOST_NOT_ALLOWED', 'host not allowed');
+    // An https URL without a port (or with :443) is port 443.
+    const port = url.port === '' ? '443' : url.port;
+    if (!this.hosts.has(`${host}:${port}`)) {
+      throw new SupplierError(
+        'SUPPLIER_HOST_NOT_ALLOWED',
+        'host or port not allowed',
+      );
     }
-    if (url.search || url.hash) {
+    if (url.hash) {
       throw new SupplierError(
         'SUPPLIER_CALL_NOT_ALLOWED',
-        'query string not expected',
+        'fragment not expected',
       );
     }
     const spec = this.calls.get(`${method} ${url.pathname}`);
@@ -301,7 +336,47 @@ export class SupplierHttp {
         'call not on the allow-list',
       );
     }
-    return { url: new URL(`https://${host}${url.pathname}`), spec };
+    const allowed = spec.query ?? [];
+    const query = new URLSearchParams();
+    for (const [name, value] of url.searchParams) {
+      // The parameter name is ours to check, so it is not echoed.
+      if (!allowed.includes(name)) {
+        throw new SupplierError(
+          'SUPPLIER_CALL_NOT_ALLOWED',
+          allowed.length
+            ? 'query parameter not allowed on this call'
+            : 'query string not expected',
+        );
+      }
+      if (query.has(name)) {
+        throw new SupplierError(
+          'SUPPLIER_CALL_NOT_ALLOWED',
+          `query parameter ${name} is repeated`,
+        );
+      }
+      if (value.length > QUERY_VALUE_MAX) {
+        throw new SupplierError(
+          'SUPPLIER_CALL_NOT_ALLOWED',
+          `query parameter ${name} is too long`,
+        );
+      }
+      query.set(name, value);
+    }
+    if (url.search !== '' && allowed.length === 0) {
+      // A bare '?' or a query without a name.
+      throw new SupplierError(
+        'SUPPLIER_CALL_NOT_ALLOWED',
+        'query string not expected',
+      );
+    }
+    // Rebuilt from the parsed parts: never the caller's raw string.
+    const text = query.toString();
+    return {
+      url: new URL(
+        `https://${host}${port === '443' ? '' : `:${port}`}${url.pathname}${text ? `?${text}` : ''}`,
+      ),
+      spec,
+    };
   }
 
   /** Rule 4: the vetted address the connection is pinned to. */
@@ -372,10 +447,13 @@ export class SupplierHttp {
     const started = Date.now();
     const controller = new AbortController();
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort(new Error('total timeout'));
-    }, spec.totalTimeoutMs);
+    const timer = setTimeout(
+      () => {
+        timedOut = true;
+        controller.abort(new Error('total timeout'));
+      },
+      limit(spec.totalTimeoutMs, req.totalTimeoutMs),
+    );
     const outer = req.signal;
     const onOuterAbort = () => controller.abort(new Error('cancelled'));
     const cancelled = () =>
@@ -432,7 +510,7 @@ export class SupplierHttp {
         );
       }
       const ok = res.status >= 200 && res.status < 300;
-      const cap = ok ? spec.maxBytes : ERROR_BODY_MAX;
+      const cap = ok ? limit(spec.maxBytes, req.maxBytes) : ERROR_BODY_MAX;
       const declared = Number(flat['content-length']);
       if (ok && Number.isFinite(declared) && declared > cap) {
         throw new SupplierError(
@@ -444,6 +522,11 @@ export class SupplierHttp {
       let source: AsyncIterable<Buffer | string> = res.body;
       if (encoding === 'gzip' || encoding === 'x-gzip') {
         const gunzip = createGunzip();
+        // A reader that stops early (a size cap, a stopped run, a sink that
+        // throws) destroys the response under the pipeline: the error that
+        // follows reaches the loop below while it still reads, and must not
+        // become an unhandled 'error' event of the process once it does not.
+        gunzip.on('error', () => undefined);
         pipeline(Readable.from(res.body), gunzip, () => undefined);
         source = gunzip;
       } else if (encoding !== 'identity') {
@@ -469,7 +552,7 @@ export class SupplierHttp {
             `${spec.key}: body exceeds ${cap} bytes`,
           );
         }
-        if (sink) sink(buf);
+        if (sink) await sink(buf);
         else chunks.push(buf);
       }
       return {
@@ -495,7 +578,12 @@ export class SupplierHttp {
 
   /** Rejects as soon as `signal` aborts, whatever the transport does. */
   private abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-    if (signal.aborted) return Promise.reject(new Error('aborted'));
+    if (signal.aborted) {
+      // `p` is already running: its own failure (the aborted read) must not
+      // be left as an unhandled rejection, which would end the process.
+      p.catch(() => undefined);
+      return Promise.reject(new Error('aborted'));
+    }
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(new Error('aborted'));
       signal.addEventListener('abort', onAbort, { once: true });

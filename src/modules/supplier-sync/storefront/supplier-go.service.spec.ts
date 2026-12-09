@@ -9,9 +9,9 @@ import {
 
 /*
  * Article-number lookup (PHASE7-DESIGN.md, section 7) against synthetic
- * shop and ledger rows: a model code, a supplier article number, the mpn or
- * sku of a hand-made product, and everything that must look like an unknown
- * code.
+ * shop and ledger rows: a model code, a supplier article number, the
+ * supplier's model id, the mpn or sku of a hand-made product, and everything
+ * that must look like an unknown code.
  */
 
 function setup() {
@@ -54,6 +54,39 @@ describe('SupplierGoService.find', () => {
       slug: 'beagle-sv',
       variant_id: VARIANT_ID,
     });
+  });
+
+  it('a model id (the model code without its family letters) answers the product', async () => {
+    const { service, calls } = setup();
+    await expect(service.find(STORE_ID, '6502')).resolves.toEqual({
+      slug: 'beagle-sv',
+    });
+    expect(calls).toEqual([
+      'store.findUnique',
+      'supplierConnection.findMany',
+      'product.findFirst',
+      'supplierVariant.findFirst',
+      'supplierModel.findFirst',
+      'product.findFirst',
+    ]);
+    await expect(service.find(STORE_ID, ' 6627 ', 'en')).resolves.toEqual({
+      slug: 'jamaica-en',
+    });
+  });
+
+  it('a model id stored with letters is found in either case', async () => {
+    const { service, tables } = setup();
+    tables.supplierModel[0].model_id = 'X6502';
+    await expect(service.find(STORE_ID, 'x6502')).resolves.toEqual({
+      slug: 'beagle-sv',
+    });
+    await expect(service.find(STORE_ID, '6502')).resolves.toBeNull();
+  });
+
+  it('a model id is looked up only when the code is no article number', async () => {
+    const { service, calls } = setup();
+    await service.find(STORE_ID, 'CA6502-01-3');
+    expect(calls).not.toContain('supplierModel.findFirst');
   });
 
   it('an article number of an inactive variant answers the product only', async () => {
@@ -99,6 +132,7 @@ describe('SupplierGoService.find', () => {
       'supplierConnection.findMany',
       'product.findFirst',
       'supplierVariant.findFirst',
+      'supplierModel.findFirst',
       'product.findFirst',
     ]);
   });
@@ -134,6 +168,10 @@ describe('SupplierGoService.find', () => {
       ["another store's article number", 'CA7000-01-1'],
       ["another store's mpn", 'OTHER-MPN-1'],
       ['an article the ledger knows and the shop does not', 'CA8888-01-1'],
+      ['a draft, by its model id', '9999'],
+      ['a model id the ledger knows and the shop does not', '6503'],
+      ['a model gone from the catalogue without a product', '6700'],
+      ["another store's model id", '7000'],
       ['an unknown code', 'ZZ0000'],
     ])('%s', async (_name, code) => {
       const { service } = setup();
@@ -150,6 +188,10 @@ describe('SupplierGoService.find', () => {
         service.find(OTHER_STORE_ID, 'CA6502-01-3'),
       ).resolves.toBeNull();
       await expect(service.find(OTHER_STORE_ID, 'HM-1001')).resolves.toBeNull();
+      await expect(service.find(OTHER_STORE_ID, '7000')).resolves.toEqual({
+        slug: 'other-store-sv',
+      });
+      await expect(service.find(OTHER_STORE_ID, '6502')).resolves.toBeNull();
     });
 
     it('a store that is not active, has no creator or does not exist', async () => {
@@ -202,7 +244,7 @@ describe('SupplierGoService.find', () => {
     expect(calls).toEqual([]);
   });
 
-  it('never needs more than six client calls and never writes', async () => {
+  it('never needs more than seven client calls and never writes', async () => {
     for (const code of [
       'CA6502',
       'ca6502',
@@ -212,24 +254,40 @@ describe('SupplierGoService.find', () => {
       'HM-1001',
       'ZZ0000',
       'CA9999',
+      '6502',
+      '6503',
+      '9999',
     ]) {
       const { service, calls } = setup();
       await service.find(STORE_ID, code);
-      expect([code, calls.length <= 6]).toEqual([code, true]);
+      expect([code, calls.length <= 7]).toEqual([code, true]);
       // The memory double throws on anything that is not a find.
       expect(calls.every((c) => /\.find(Unique|First|Many)$/.test(c))).toBe(
         true,
       );
     }
-    // The longest path: store, connections, model miss, ledger hit, product
+    // An article number: store, connections, model miss, ledger hit, product
     // miss, then the plain lookup.
+    const article = setup();
+    await article.service.find(STORE_ID, 'CA8888-01-1');
+    expect(article.calls).toEqual([
+      'store.findUnique',
+      'supplierConnection.findMany',
+      'product.findFirst',
+      'supplierVariant.findFirst',
+      'product.findFirst',
+      'product.findFirst',
+    ]);
+    // The longest path, a model id the ledger knows and the shop does not:
+    // one more read for the model, then its product, then the plain lookup.
     const { service, calls } = setup();
-    await service.find(STORE_ID, 'CA8888-01-1');
+    await service.find(STORE_ID, '6503');
     expect(calls).toEqual([
       'store.findUnique',
       'supplierConnection.findMany',
       'product.findFirst',
       'supplierVariant.findFirst',
+      'supplierModel.findFirst',
       'product.findFirst',
       'product.findFirst',
     ]);

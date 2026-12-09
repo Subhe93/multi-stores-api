@@ -18,6 +18,7 @@ import type {
 import { SupplierHttp } from '../connectors/supplier-http';
 import {
   FAKE_PASSWORD,
+  FAKE_TOKEN_MARK,
   FAKE_USER,
   type FakeRoly,
 } from './fake-roly-server.mockspec';
@@ -52,13 +53,17 @@ export interface TestContext {
 export function buildTestContext(
   fake: FakeRoly,
   opts: {
-    catalog?: string;
+    brand?: string;
+    environment?: string;
     creds?: SupplierCredentials;
     maxCalls?: number;
+    /** Clock of the connector's token expiry hint. */
+    now?: () => number;
   } = {},
 ): TestContext {
-  const connector = new RolyConnector();
-  const http = new SupplierHttp(httpPolicyOf(connector), {
+  const connector = new RolyConnector({ now: opts.now });
+  const environment = opts.environment ?? 'development';
+  const http = new SupplierHttp(httpPolicyOf(connector, environment), {
     transport: fake.transport,
     lookup: fake.lookup,
     allowPrivate: true,
@@ -84,9 +89,11 @@ export function buildTestContext(
       opts.creds ?? fakeCreds(),
       http,
       budget,
+      environment,
       abort.signal,
     ),
-    catalog: opts.catalog ?? 'roly_stamina',
+    environment,
+    brand: opts.brand ?? 'roly_stamina',
     signal: abort.signal,
     issue: (i) => issues.push(i),
     observe: (o) => observations.push(o),
@@ -123,7 +130,9 @@ export function expectNoSecrets(
     expect(text.includes(Buffer.from(secret).toString('base64'))).toBe(false);
   }
   expect(text).not.toMatch(/credentials_enc/);
-  expect(text).not.toMatch(/SYNTHETIC-TOKEN/);
+  expect(text.includes(FAKE_TOKEN_MARK)).toBe(false);
+  // Anything shaped like a JWT.
+  expect(text).not.toMatch(/eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\./);
   expect(text).not.toMatch(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/);
   expect(text).not.toMatch(/access_token/);
   expect(text).not.toMatch(/\bv[12]:[A-Za-z0-9+/=]{16,}/);

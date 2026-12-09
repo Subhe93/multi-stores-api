@@ -242,6 +242,17 @@ export class MemoryPrisma {
     supplier_ref: null,
   }));
 
+  // The ledger, for the one thing the API process does to it: marking its
+  // rows MISSING when the environment of the connection changes.
+  readonly supplierModel = new Table('model', () => ({
+    state: 'ACTIVE',
+    missing_count: 0,
+  }));
+  readonly supplierVariant = new Table('variant', () => ({ state: 'ACTIVE' }));
+  readonly supplierCategoryMap = new Table('category', () => ({
+    state: 'ACTIVE',
+  }));
+
   /** Reads of the store row: `store_type` only. */
   readonly storeSelects: unknown[] = [];
 
@@ -259,6 +270,9 @@ export class MemoryPrisma {
       'supplierConnection',
       'supplierSyncRun',
       'supplierSyncIssue',
+      'supplierModel',
+      'supplierVariant',
+      'supplierCategoryMap',
     ]);
     return new Proxy(this, {
       get(target, prop: string | symbol) {

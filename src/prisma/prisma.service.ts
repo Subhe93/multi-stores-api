@@ -22,6 +22,9 @@ import { PrismaClient } from '@prisma/client';
  *   - SupplierConnection.credentials_enc: the encrypted supplier login of
  *     the supplier_sync app. Only the verify call and the sync runner opt
  *     in, each with an explicit select.
+ *   - SupplierVariant.cost_amount / price_base_amount / price_detail: the
+ *     account's confidential supplier prices. Only the sync runner opts in
+ *     (report figures), with an explicit select.
  * The generated types still list these columns, so treat them as absent
  * unless the query opted in.
  */
@@ -31,6 +34,11 @@ export const PRISMA_GLOBAL_OMIT = {
   productTranslation: { email_note: true },
   productImage: { alt_translations: true },
   supplierConnection: { credentials_enc: true },
+  supplierVariant: {
+    cost_amount: true,
+    price_base_amount: true,
+    price_detail: true,
+  },
 } as const;
 
 @Injectable()

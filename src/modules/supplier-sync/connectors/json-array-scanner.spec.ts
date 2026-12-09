@@ -1,6 +1,6 @@
-import { JsonArrayScanner } from './json-array-scanner';
+import { ANY_ARRAY, JsonArrayScanner } from './json-array-scanner';
 
-function scan(json: string, key: string, chunk: number) {
+function scan(json: string, key: string | typeof ANY_ARRAY, chunk: number) {
   const rows: unknown[] = [];
   const scanner = new JsonArrayScanner(key, (text) => {
     rows.push(JSON.parse(text));
@@ -49,6 +49,8 @@ describe('JsonArrayScanner', () => {
           keys: ['meta', 'data', 'after'],
           found: true,
           foundType: 'array',
+          foundKey: 'data',
+          arrayKeys: ['data', 'after'],
           count: DOC.data.length,
           complete: true,
         });
@@ -139,5 +141,96 @@ describe('JsonArrayScanner', () => {
   it('decodes an escaped key name', () => {
     const { rows } = scan('{"da\\u0074a":[7]}', 'data', 1);
     expect(rows).toEqual([7]);
+  });
+
+  describe('ANY_ARRAY (an answer whose envelope is not documented)', () => {
+    const rows = [{ sku: 'A', nested: [1, [2]] }, { sku: 'B' }, 3, 'x, ]'];
+
+    it.each([1, 3, 64, 100000])(
+      'scans a document that is itself the array, chunk size %i',
+      (chunk) => {
+        for (const text of [
+          JSON.stringify(rows),
+          JSON.stringify(rows, null, 2),
+        ]) {
+          const out = scan(text, ANY_ARRAY, chunk);
+          expect(out.rows).toEqual(rows);
+          expect(out.result).toEqual({
+            rootType: 'array',
+            keys: [],
+            found: true,
+            foundType: 'array',
+            foundKey: null,
+            arrayKeys: [],
+            count: rows.length,
+            complete: true,
+          });
+        }
+      },
+    );
+
+    it.each([1, 5, 100000])(
+      'scans the one array-valued key of an object, chunk size %i',
+      (chunk) => {
+        const text = JSON.stringify({
+          status: 'ok',
+          n: 2,
+          prices: rows,
+          x: {},
+        });
+        const out = scan(text, ANY_ARRAY, chunk);
+        expect(out.rows).toEqual(rows);
+        expect(out.result).toMatchObject({
+          rootType: 'object',
+          found: true,
+          foundKey: 'prices',
+          arrayKeys: ['prices'],
+          count: rows.length,
+          complete: true,
+        });
+      },
+    );
+
+    it('scans the first array and names every array key, so the caller can refuse two', () => {
+      const out = scan('{"a":[1,2],"o":{"inner":[9]},"b":[3]}', ANY_ARRAY, 2);
+      expect(out.rows).toEqual([1, 2]);
+      expect(out.result.foundKey).toBe('a');
+      // Top-level keys only: the array inside "o" is not one.
+      expect(out.result.arrayKeys).toEqual(['a', 'b']);
+    });
+
+    it('finds nothing in an object without an array, and in a scalar document', () => {
+      const none = scan('{"status":"ok","o":{"list":[1]}}', ANY_ARRAY, 3);
+      expect(none.rows).toEqual([]);
+      expect(none.result).toMatchObject({
+        rootType: 'object',
+        found: false,
+        foundKey: null,
+        arrayKeys: [],
+        complete: true,
+      });
+      expect(scan('"text"', ANY_ARRAY, 2).result).toMatchObject({
+        rootType: 'string',
+        found: false,
+      });
+    });
+
+    it('handles an empty root array and says when the document broke off', () => {
+      expect(scan('[]', ANY_ARRAY, 1).result).toMatchObject({
+        rootType: 'array',
+        found: true,
+        count: 0,
+        complete: true,
+      });
+      const cut = scan('[{"sku":"A"},{"sk', ANY_ARRAY, 4);
+      expect(cut.rows).toEqual([{ sku: 'A' }]);
+      expect(cut.result.complete).toBe(false);
+    });
+
+    it('still scans only the named key when a key is given', () => {
+      const out = scan('[1,2,3]', 'item', 2);
+      expect(out.rows).toEqual([]);
+      expect(out.result).toMatchObject({ rootType: 'array', found: false });
+    });
   });
 });

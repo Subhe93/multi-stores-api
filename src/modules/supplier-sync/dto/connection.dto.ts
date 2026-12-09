@@ -17,18 +17,48 @@ import { ReauthDto } from '../../security/dto/security.dto';
 import {
   MAX_DETAIL_BATCH,
   MAX_PAUSE_MS,
+  MAX_WAREHOUSES,
   MIN_PAUSE_MS,
 } from '../supplier-sync.constants';
 
 // Only type and length validators: a validation message names the property
 // and the rule, never the value sent. Values against the connector's lists
-// (catalog, languages) are checked in the service, by code.
+// (environment, brand, languages, warehouses, price and fetch choices) are
+// checked in the service, by code.
 
 export class ConnectionConfigDto {
   @IsOptional()
   @IsString()
+  @MaxLength(16)
+  environment?: string;
+
+  @IsOptional()
+  @IsString()
   @MaxLength(32)
-  catalog?: string;
+  brand?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_WAREHOUSES)
+  @IsString({ each: true })
+  @MaxLength(8, { each: true })
+  warehouses?: string[];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  price_base?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(8)
+  price_tier?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  fetch_mode?: string;
 
   @IsOptional()
   @IsBoolean()

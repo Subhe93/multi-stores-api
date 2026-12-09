@@ -77,11 +77,27 @@ describe('SupplierRunsService', () => {
         has_report: false,
         started_at: null,
         options: {
-          outlet: 'compare',
+          // Outlet items stay out unless the connection or the run asks.
+          outlet: 'exclude',
           langs: ['nb-NO'],
           model_limit: null,
-          stock_sample: true,
+          stock_check: true,
         },
+      });
+      expect(Object.keys(run.options as object).sort()).toEqual([
+        'langs',
+        'model_limit',
+        'outlet',
+        'queued',
+        'stock_check',
+      ]);
+      // The settings the run is queued under: which environment and brand
+      // fill the ledger is on the run row, not only in its report.
+      expect((run.options as { queued: unknown }).queued).toEqual({
+        environment: 'development',
+        brand: 'roly_stamina',
+        price_base: 'confidential',
+        price_tier: 'box',
       });
       expect(db.supplierSyncRun.rows).toHaveLength(1);
       expect(db.supplierSyncRun.rows[0]).toMatchObject({
@@ -100,15 +116,44 @@ describe('SupplierRunsService', () => {
           outlet: 'exclude',
           langs: ['en-GB', 'nb-NO'],
           model_limit: 5,
-          stock_sample: false,
+          stock_check: false,
         },
       } as StartRunDto);
-      expect(run.options).toEqual({
+      expect(run.options).toMatchObject({
         outlet: 'exclude',
         langs: ['en-GB', 'nb-NO'],
         model_limit: 5,
-        stock_sample: false,
+        stock_check: false,
       });
+    });
+
+    it('takes the outlet default from the connection and lets a run override it', async () => {
+      await addConnection(STORE, 'ACTIVE', { include_outlet: true });
+      const kept = await service.start('user-1', STORE, START);
+      expect(kept.options).toMatchObject({ outlet: 'include' });
+      db.supplierSyncRun.rows[0].status = 'SUCCEEDED';
+      const left = await service.start('user-1', STORE, {
+        ...START,
+        options: { outlet: 'exclude' },
+      } as StartRunDto);
+      expect(left.options).toMatchObject({ outlet: 'exclude' });
+    });
+
+    it('refuses a run when the login was verified against another environment', async () => {
+      const id = await addConnection(STORE, 'ACTIVE', {
+        environment: 'production',
+      });
+      const row = db.supplierConnection.rows.find((r) => r.id === id)!;
+      row.verify_info = { environment: 'development', token_ttl_s: 86400 };
+      expect(await failure(service.start('user-1', STORE, START))).toEqual({
+        status: 409,
+        code: 'SUPPLIER_NOT_VERIFIED',
+      });
+      expect(db.supplierSyncRun.rows).toHaveLength(0);
+      row.verify_info = { environment: 'production', token_ttl_s: 86400 };
+      expect((await service.start('user-1', STORE, START)).status).toBe(
+        'QUEUED',
+      );
     });
 
     it('refuses languages the connector does not have', async () => {

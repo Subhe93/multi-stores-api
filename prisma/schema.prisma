@@ -4004,18 +4004,26 @@ model SupplierModel {
   id               String   @id @default(uuid())
   connection_id    String
   store_id         String
-  // Supplier model code (models[].SKU = products[].PARENT_SKU).
+  // Supplier model code (catalogue field `modelcode`).
   supplier_code    String   @db.VarChar(64)
+  // The supplier's model id (catalogue field `modelid`, the id of the model
+  // id list). Null on rows written before the WSCLIENTS connector.
+  model_id         String?  @db.VarChar(32)
   // 'roly' | 'stamina' | null when the payload does not say.
   origin           String?  @db.VarChar(16)
   gender           String?  @db.VarChar(64)
   family           String?  @db.VarChar(64)
-  // LASTMODIFIED as sent (its meaning is unconfirmed).
+  // Groups the versions of one design (men / women / kids). The supplier's
+  // API has no such field today: always null until a rule is confirmed.
+  sibling_key      String?  @db.VarChar(64)
+  // Change stamp of the supplier. WSCLIENTS has none: always null, the hash
+  // is the change detection.
   source_modified  String?  @db.VarChar(40)
   // sha256 of the canonical normalized payload (section 2.4).
   source_hash      String   @db.VarChar(64)
-  // Normalized payload: {text: {<lang>: {title, description, composition,
-  // observations}}, images, measure_images, category_ids, outlet, extra}.
+  // Normalized payload: {text: {<lang>: {title_src, description, composition,
+  // observations, family, gender}}, brand, images, images_by_kind,
+  // measure_images, measures, category_ids, collections, outlet, ...}.
   raw              Json
   variant_count    Int      @default(0)
   // 'ACTIVE' | 'MISSING'. Later: ARCHIVED | EXCLUDED.
@@ -4031,6 +4039,8 @@ model SupplierModel {
 
   @@unique([connection_id, supplier_code])
   @@index([store_id])
+  @@index([connection_id, model_id])
+  @@index([connection_id, sibling_key])
 }
 
 // Ledger row per supplier variant (one future ProductVariant).
@@ -4039,18 +4049,26 @@ model SupplierVariant {
   connection_id    String
   store_id         String
   model_code       String   @db.VarChar(64)
-  // products[].CHILD_SKU. Never copied into ProductVariant.sku.
+  // Catalogue field `itemcode`. Never copied into ProductVariant.sku.
   supplier_sku     String   @db.VarChar(64)
   color_code       String?  @db.VarChar(32)
   size_code        String?  @db.VarChar(32)
   ean              String?  @db.VarChar(32)
-  // Supplier price as sent, never a float. Null when unparsable.
+  // The account's own price at the chosen tier, never a float. Null when
+  // the price list has no usable row. Private: never in a public payload.
   cost_amount      Decimal? @db.Decimal(12, 4)
-  // Connector capability (assumed EUR until the probe confirms it).
+  // Currency of the price row (the connector's currency when there is none).
   cost_currency    String   @db.VarChar(3)
+  // The amount the sale price is computed from (connection setting
+  // price_base / price_tier). Private like cost_amount.
+  price_base_amount Decimal? @db.Decimal(12, 4)
+  // Every amount of the price row as sent (tiers, ranges, limits). Private:
+  // left out of every read by default (PRISMA_GLOBAL_OMIT).
+  price_detail     Json?
   source_hash      String   @db.VarChar(64)
-  // {text: {<lang>: {color, size, title}}, color_hex, color_hex2, image,
-  //  weight, box, shop_original, outlet, extra}.
+  // {text: {<lang>: {title_src, color_src, size}}, color_hex, color_hex2,
+  //  image, moq, step_qty, pack_units, box_units, weight, weight_unit,
+  //  outlet, price_state, extra}. No amount.
   raw              Json
   // 'ACTIVE' | 'MISSING'
   state            String   @default("ACTIVE") @db.VarChar(12)
@@ -4074,6 +4092,10 @@ model SupplierCategoryMap {
   parent_cat_id    String?  @db.VarChar(64)
   // {<lang>: name}
   name_src         Json
+  // Brand tree the category belongs to ('roly' | 'stamina').
+  brand            String?  @db.VarChar(16)
+  // Position among its siblings, as the supplier sends it.
+  sort_order       Int?
   source_hash      String   @db.VarChar(64)
   // 'ACTIVE' | 'MISSING'
   state            String   @default("ACTIVE") @db.VarChar(12)

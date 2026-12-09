@@ -1,181 +1,272 @@
 import type { FieldRule, JsonType, LevelShape } from '../shape-check';
+import type { ShapesSource } from '../supplier-connector';
 
 /**
- * Payload shapes of the Roly / Gorfactory API, as ONE declarative table.
+ * Payload shapes of the supplier's client API "WSCLIENTS" (Roly / Stamina),
+ * as ONE declarative table.
  *
- * !! SYNTHETIC !! No real login existed when this was written. The field
- * names come from the supplier's WordPress plugin (rc-manager 1.0.15:
- * admin/api.php, admin/functions.php, admin/class-rc-manager-admin.php) and
- * the public Swagger; the types are assumptions. The connector checks every
+ * !! DOCUMENTED, NOT VERIFIED !! No real answer existed when this was
+ * written. The catalogue row, the colour data and the two category trees are
+ * copied from the supplier's Swagger files (schemas DataArticulosV1_5,
+ * ColorData, SimpleCategoryTree, CategoryTree); the price list and the stock
+ * rows have NO Swagger schema: their field names come from the manual
+ * (v4.17, sections 4.3.2 and 7.1.2), their envelope is unknown and their
+ * names are matched without regard to case. The connector checks every
  * answer against this table and fails loudly on a mismatch.
  *
  * Correcting after the real probe output arrives is three edits:
  *   1. this table (field names, types, envelope keys);
- *   2. ROLY_SHAPES_SOURCE below: 'synthetic' -> 'probe';
+ *   2. ROLY_SHAPES_SOURCE below: 'documented' -> 'probe';
  *   3. new fixtures under __fixtures__/probe-<date>/ (redacted probe output).
  * The normalizer reads fields only through ROLY_FIELDS, so a renamed field
  * is one line here.
  */
-export const ROLY_SHAPES_SOURCE: 'synthetic' | 'probe' = 'synthetic';
+export const ROLY_SHAPES_SOURCE: ShapesSource = 'documented';
+
+/** Fields that exist only in getcatalog v2.4 (the diff to DataArticulosV1_4). */
+export const CATALOG_V2_4_FIELDS = [
+  'uncatalog',
+  'volume',
+  'width',
+  'height',
+  'length',
+] as const;
 
 /** Supplier field name per normalized field. */
 export const ROLY_FIELDS = {
-  token: {
-    accessToken: 'access_token',
-    expiresIn: 'expires_in',
-    tokenType: 'token_type',
+  login: { token: 'token' },
+  catalog: {
+    sku: 'itemcode',
+    title: 'itemname',
+    ean: 'eancode',
+    eanPack: 'eanpack',
+    eanBox: 'eanbox',
+    measures: 'measures',
+    modelCode: 'modelcode',
+    modelId: 'modelid',
+    modelTitle: 'modelname',
+    description: 'description',
+    composition: 'composition',
+    observations: 'observations',
+    moq: 'moq',
+    stepQty: 'stepqty',
+    packUnits: 'packunits',
+    boxUnits: 'boxunits',
+    familyCode: 'familycode',
+    family: 'family',
+    genderCode: 'gendercode',
+    gender: 'gender',
+    sizeCode: 'sizecode',
+    size: 'sizename',
+    colorCode: 'colorcode',
+    color: 'colorname',
+    collections: 'collections',
+    image: 'productimage',
+    modelImage: 'modelimage',
+    childImage: 'childimage',
+    detailsImages: 'detailsimages',
+    viewsImages: 'viewsimages',
+    otherImages: 'otherimages',
+    isForChildren: 'isforchildren',
+    isNovelty: 'isnovelty',
+    isOutlet: 'isoutlet',
+    uncatalog: 'uncatalog',
+    packIncr: 'packincr',
+    unitsIncr: 'unitsincr',
+    boxSize: 'boxsize',
+    weight: 'weight',
+    weightUnit: 'weightunit',
+    volume: 'volume',
+    width: 'width',
+    height: 'height',
+    length: 'length',
+    taric: 'taric',
+    madeIn: 'madein',
+    canonDigital: 'canondigital',
+    brand: 'brand',
+    originalBrand: 'originalbrand',
+    categories: 'categories',
+    categoryIds: 'categoriesids',
+    categoryTree: 'categorytree',
+    colorData: 'colordata',
   },
-  listRow: { code: 'CODE', lastModified: 'LASTMODIFIED' },
-  model: {
-    code: 'SKU',
-    title: 'TITLE',
-    description: 'DESCRIPTION',
-    composition: 'COMPOSITION',
-    observations: 'OBSERVATIONS',
-    gender: 'GENDER',
-    family: 'FAMILY',
-    images: 'IMAGES',
-    measureImages: 'MEASURE_IMAGES',
-    lastModified: 'LASTMODIFIED',
+  colorData: { hex: 'hexcode', compHex: 'comphexcode', url: 'url' },
+  rowCategory: { id: 'id', name: 'category', children: 'subcategory' },
+  tree: {
+    name: 'category',
+    id: 'id',
+    models: 'models',
+    parentName: 'parentCategory',
+    parentId: 'parentId',
+    brand: 'brand',
+    order: 'branchorder',
+    children: 'subcategories',
   },
-  variant: {
-    modelCode: 'PARENT_SKU',
-    sku: 'CHILD_SKU',
-    title: 'TITLE',
-    price: 'PRICE',
-    color: 'COLOR',
-    colorCode: 'COLORCODE',
-    colorHex: 'COLORHEX',
-    colorHex2: 'COLORCOMPHEX',
-    size: 'SIZE',
-    sizeCode: 'SIZECODE',
-    ean: 'EAN',
-    image: 'IMAGE',
-    weight: 'WEIGHT',
-    box: 'BOX',
-    shopOriginal: 'SHOP_ORIGINAL',
-    length: 'LENGTH',
-    height: 'HEIGHT',
-    width: 'WIDTH',
-    // The plugin reads MEASURES on the variant, as an array
-    // (admin/functions.php: count($measures), $measures[0]).
-    measures: 'MEASURES',
+  // Lower case here; the answer's own spelling is matched without regard to
+  // case (the manual prints `Productcode`, `Model`, ... with a capital).
+  price: {
+    sku: 'productcode',
+    model: 'model',
+    size: 'size',
+    color: 'color',
+    outlet: 'outlet',
+    shop: 'shop',
+    currency: 'currency',
+    type: 'type',
+    packIncr: 'packincr',
+    unitsIncr: 'unitsincr',
+    box: 'price_box',
+    pack: 'price_pack',
+    unit: 'price_unit',
+    boxConf: 'price_box_conf',
+    packConf: 'price_pack_conf',
+    unitConf: 'price_unit_conf',
+    boxPvp: 'price_box_pvp',
+    packPvp: 'price_pack_pvp',
+    unitPvp: 'price_unit_pvp',
+    range: ['price_1', 'price_2', 'price_3', 'price_4'],
+    rangeConf: ['price_1_conf', 'price_2_conf', 'price_3_conf', 'price_4_conf'],
+    rangePvp: ['price_1_pvp', 'price_2_pvp', 'price_3_pvp', 'price_4_pvp'],
+    limits: ['limit_1', 'limit_2', 'limit_3'],
   },
-  categoryLink: {
-    modelCode: 'MODEL',
-    id: 'ID',
-    name: 'CATEGORY',
-    parentId: 'PARENT_ID',
-    parentName: 'PARENT_CATEGORY',
+  stock: {
+    sku: 'sku',
+    description: 'description',
+    onhand: 'onhand',
+    incoming: 'incoming',
+    state: 'state',
+    incomingQty: 'canteco',
+    brand: 'brand',
   },
-  category: { id: 'ID', name: 'CATEGORY', parentId: 'PARENT_ID' },
-  stock: { sku: 'PRODUCT', quantity: 'STOCK' },
 } as const;
 
 /** Envelope keys: the arrays each answer must hold. */
 export const ROLY_ENVELOPES = {
-  modelList: { arrayKey: 'data' },
-  details: { models: 'models', variants: 'products', categories: 'categories' },
-  categories: { arrayKey: 'data' },
-  stock: { arrayKey: 'products' },
+  // JSON_Catalog_v1_5: { item: [ ... ] }.
+  catalog: { arrayKey: 'item' },
+  // getmodelsidlist and categories/tree: the document is the array.
+  // pricelist and getuserstock: undocumented; a root array or exactly one
+  // array-valued top-level key is accepted and the report says which.
 } as const;
 
 const TEXT: JsonType[] = ['string', 'null'];
-const CODE: JsonType[] = ['string', 'number'];
-const CODE_OPT: JsonType[] = ['string', 'number', 'null'];
-const NUM_TEXT: JsonType[] = ['string', 'number', 'null'];
+/** No schema: a value may arrive as text or as a JSON number. */
+const LOOSE: JsonType[] = ['string', 'number', 'null'];
+const LOOSE_FLAG: JsonType[] = ['string', 'number', 'boolean', 'null'];
 
 const opt = (types: JsonType[]): FieldRule => ({ types });
 const req = (types: JsonType[]): FieldRule => ({ types, required: true });
 
-const M = ROLY_FIELDS.model;
-const V = ROLY_FIELDS.variant;
-const L = ROLY_FIELDS.categoryLink;
-const C = ROLY_FIELDS.category;
+const C = ROLY_FIELDS.catalog;
+const T = ROLY_FIELDS.tree;
+const P = ROLY_FIELDS.price;
+const S = ROLY_FIELDS.stock;
+
+const catalogFields: Record<string, FieldRule> = {};
+for (const name of Object.values(C)) catalogFields[name] = opt(TEXT);
+// In Swagger every field is optional and nullable; a row without its two
+// key codes cannot be used, so the table requires them.
+catalogFields[C.sku] = req(['string']);
+catalogFields[C.modelCode] = req(['string']);
+catalogFields[C.categoryTree] = opt(['array', 'null']);
+catalogFields[C.colorData] = opt(['object', 'null']);
+
+const priceFields: Record<string, FieldRule> = {
+  [P.sku]: req(['string', 'number']),
+  [P.model]: opt(LOOSE),
+  [P.size]: opt(LOOSE),
+  [P.color]: opt(LOOSE),
+  [P.outlet]: opt(LOOSE_FLAG),
+  [P.shop]: opt(LOOSE),
+  [P.currency]: opt(TEXT),
+  [P.type]: opt(LOOSE),
+  [P.packIncr]: opt(LOOSE),
+  [P.unitsIncr]: opt(LOOSE),
+};
+for (const name of [
+  P.box,
+  P.pack,
+  P.unit,
+  P.boxConf,
+  P.packConf,
+  P.unitConf,
+  P.boxPvp,
+  P.packPvp,
+  P.unitPvp,
+  ...P.range,
+  ...P.rangeConf,
+  ...P.rangePvp,
+  ...P.limits,
+]) {
+  priceFields[name] = opt(LOOSE);
+}
 
 export const ROLY_SHAPES: {
-  listRow: LevelShape;
-  model: LevelShape;
-  variant: LevelShape;
-  categoryLink: LevelShape;
-  category: LevelShape;
+  catalogRow: LevelShape;
+  colorData: LevelShape;
+  rowCategory: LevelShape;
+  tree: LevelShape;
+  price: LevelShape;
   stock: LevelShape;
 } = {
-  listRow: {
-    level: 'model_list.data[]',
-    group: 'list',
-    fields: {
-      [ROLY_FIELDS.listRow.code]: req(CODE),
-      [ROLY_FIELDS.listRow.lastModified]: opt(TEXT),
-    },
+  catalogRow: {
+    level: 'catalog.item[]',
+    group: 'variants',
+    fields: catalogFields,
   },
-  model: {
-    level: 'models[]',
-    group: 'models',
-    fields: {
-      [M.code]: req(CODE),
-      [M.title]: opt(TEXT),
-      [M.description]: opt(TEXT),
-      [M.composition]: opt(TEXT),
-      [M.observations]: opt(TEXT),
-      [M.gender]: opt(TEXT),
-      [M.family]: opt(TEXT),
-      [M.images]: opt(['string', 'array', 'null']),
-      [M.measureImages]: opt(['string', 'array', 'null']),
-      [M.lastModified]: opt(TEXT),
-    },
-  },
-  variant: {
-    level: 'products[]',
+  colorData: {
+    level: 'catalog.item[].colordata',
     group: 'variants',
     fields: {
-      [V.modelCode]: req(CODE),
-      [V.sku]: req(CODE),
-      [V.title]: opt(TEXT),
-      [V.price]: opt(NUM_TEXT),
-      [V.color]: opt(TEXT),
-      [V.colorCode]: opt(CODE_OPT),
-      [V.colorHex]: opt(TEXT),
-      [V.colorHex2]: opt(TEXT),
-      [V.size]: opt(CODE_OPT),
-      [V.sizeCode]: opt(CODE_OPT),
-      [V.ean]: opt(CODE_OPT),
-      [V.image]: opt(TEXT),
-      [V.weight]: opt(NUM_TEXT),
-      [V.box]: opt(NUM_TEXT),
-      [V.shopOriginal]: opt(['string', 'number', 'boolean', 'null']),
-      [V.length]: opt(NUM_TEXT),
-      [V.height]: opt(NUM_TEXT),
-      [V.width]: opt(NUM_TEXT),
-      [V.measures]: opt(['array', 'string', 'object', 'null']),
+      [ROLY_FIELDS.colorData.hex]: opt(TEXT),
+      [ROLY_FIELDS.colorData.compHex]: opt(TEXT),
+      [ROLY_FIELDS.colorData.url]: opt(TEXT),
     },
   },
-  categoryLink: {
-    level: 'categories[]',
+  rowCategory: {
+    level: 'catalog.item[].categorytree[]',
     group: 'categories',
     fields: {
-      [L.modelCode]: opt(CODE_OPT),
-      [L.id]: req(CODE),
-      [L.name]: opt(TEXT),
-      [L.parentId]: opt(CODE_OPT),
-      [L.parentName]: opt(TEXT),
+      [ROLY_FIELDS.rowCategory.id]: opt(TEXT),
+      [ROLY_FIELDS.rowCategory.name]: opt(TEXT),
+      [ROLY_FIELDS.rowCategory.children]: opt(['array', 'null']),
     },
   },
-  category: {
-    level: 'category_tree.data[]',
+  tree: {
+    level: 'tree[]',
     group: 'categories',
+    // The tree schema spells `branchorder`, the flat category schemas
+    // `branchOrder`: both are taken.
+    caseInsensitive: true,
     fields: {
-      [C.id]: req(CODE),
-      [C.name]: opt(TEXT),
-      [C.parentId]: opt(CODE_OPT),
+      [T.name]: opt(TEXT),
+      [T.id]: req(['string']),
+      [T.models]: opt(TEXT),
+      [T.parentName]: opt(TEXT),
+      [T.parentId]: opt(TEXT),
+      [T.brand]: opt(TEXT),
+      [T.order]: opt(TEXT),
+      [T.children]: opt(['array', 'null']),
     },
+  },
+  price: {
+    level: 'pricelist[]',
+    group: 'prices',
+    caseInsensitive: true,
+    fields: priceFields,
   },
   stock: {
-    level: 'stock.products[]',
+    level: 'stock[]',
     group: 'stock',
+    caseInsensitive: true,
     fields: {
-      [ROLY_FIELDS.stock.sku]: req(CODE),
-      [ROLY_FIELDS.stock.quantity]: opt(NUM_TEXT),
+      [S.sku]: req(['string', 'number']),
+      [S.description]: opt(TEXT),
+      [S.onhand]: opt(LOOSE),
+      [S.incoming]: opt(TEXT),
+      [S.state]: opt(LOOSE),
+      [S.incomingQty]: opt(LOOSE),
+      [S.brand]: opt(TEXT),
     },
   },
 };

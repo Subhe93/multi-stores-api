@@ -300,7 +300,41 @@ describe('SupplierSyncController', () => {
         { connector_key: 'roly', config: { detail_batch: 100000 } },
         { connector_key: 'roly', config: { source_langs: ['a', 'b', 'c'] } },
         { connector_key: 'roly', config: { base_url: 'https://evil.example' } },
+        { connector_key: 'roly', config: { host: 'evil.example:2096' } },
+        // The setting's former name.
+        { connector_key: 'roly', config: { catalog: 'roly' } },
+        { connector_key: 'roly', config: { environment: 'e'.repeat(17) } },
+        { connector_key: 'roly', config: { environment: 1 } },
+        { connector_key: 'roly', config: { brand: ['roly'] } },
+        { connector_key: 'roly', config: { warehouses: [] } },
+        { connector_key: 'roly', config: { warehouses: '2010' } },
+        { connector_key: 'roly', config: { warehouses: [2010] } },
+        {
+          connector_key: 'roly',
+          config: { warehouses: ['2010', '2020', '2030', '2040', '2050'] },
+        },
+        { connector_key: 'roly', config: { price_base: 'c'.repeat(17) } },
+        { connector_key: 'roly', config: { price_tier: 'p'.repeat(9) } },
+        { connector_key: 'roly', config: { fetch_mode: true } },
+        { connector_key: 'roly', config: { detail_batch: 51 } },
       ];
+      expect(
+        await errorsOf(SaveConnectionDto, {
+          connector_key: 'roly',
+          config: {
+            environment: 'production',
+            brand: 'roly_stamina',
+            include_outlet: true,
+            source_langs: ['en-GB', 'nb-NO'],
+            warehouses: ['2010', '2020', '2030', '2040'],
+            price_base: 'customer',
+            price_tier: 'pack',
+            fetch_mode: 'brand_stream',
+            pause_ms: 1000,
+            detail_batch: 25,
+          },
+        }),
+      ).toEqual([]);
       for (const body of bad) {
         expect(
           (await errorsOf(SaveConnectionDto, body)).length,
@@ -335,8 +369,15 @@ describe('SupplierSyncController', () => {
             outlet: 'exclude',
             langs: ['en-GB'],
             model_limit: 10,
-            stock_sample: false,
+            stock_check: false,
           },
+        }),
+      ).toEqual([]);
+      expect(
+        await errorsOf(StartRunDto, {
+          kind: 'IMPORT',
+          mode: 'DRY_RUN',
+          options: { outlet: 'include' },
         }),
       ).toEqual([]);
       const bad: object[] = [
@@ -344,6 +385,10 @@ describe('SupplierSyncController', () => {
         { kind: 'STOCK', mode: 'DRY_RUN' },
         { mode: 'DRY_RUN' },
         { kind: 'IMPORT', mode: 'DRY_RUN', options: { outlet: 'all' } },
+        // Options of the supplier's former API are gone.
+        { kind: 'IMPORT', mode: 'DRY_RUN', options: { outlet: 'compare' } },
+        { kind: 'IMPORT', mode: 'DRY_RUN', options: { stock_sample: true } },
+        { kind: 'IMPORT', mode: 'DRY_RUN', options: { stock_check: 'yes' } },
         { kind: 'IMPORT', mode: 'DRY_RUN', options: { model_limit: 0 } },
         { kind: 'IMPORT', mode: 'DRY_RUN', options: { model_limit: 1e9 } },
         { kind: 'IMPORT', mode: 'DRY_RUN', options: { connection_id: 'x' } },
