@@ -103,7 +103,9 @@ maybe('catalog_quote on the load-test database', () => {
   beforeAll(async () => {
     ({ prisma } = await openGuardedPrisma());
     store = await seedEdgeStore(prisma, { slug: SLUG, markets: false });
-    await enableEdgeApp(prisma, store.storeId, 'catalog_quote', {});
+    // Bands off: these specs assert the listed price of each line. The
+    // quantity bands have their own file (catalog-quote.bands.db.spec.ts).
+    await enableEdgeApp(prisma, store.storeId, 'catalog_quote', { tiers: [] });
     await clean();
     const rows = await prisma.productVariant.findMany({
       where: {

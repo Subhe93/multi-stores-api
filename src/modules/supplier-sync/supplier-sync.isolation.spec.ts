@@ -17,6 +17,10 @@ import { DryRunExecutor } from './runs/dry-run.executor';
 import { LedgerWriter } from './runs/ledger-writer';
 import { RunClaimService } from './runs/run-claim.service';
 import { SupplierRunsService } from './runs/supplier-runs.service';
+import { SupplierSyncAvailableGuard } from './storefront/supplier-available.guard';
+import { SupplierFactsService } from './storefront/supplier-facts.service';
+import { SupplierGoService } from './storefront/supplier-go.service';
+import { SupplierStorefrontController } from './storefront/supplier-storefront.controller';
 import { SupplierSyncController } from './supplier-sync.controller';
 import { SupplierSyncModule } from './supplier-sync.module';
 import { SupplierRunner } from './runner/supplier-runner';
@@ -91,11 +95,20 @@ function graph(
   return seen;
 }
 
+// The phase-7 files: the public storefront reads (article-number lookup and
+// product facts). They are part of the module but not of phase 1: they read
+// shop tables, which no phase-1 file may do.
+const STOREFRONT_DIR = 'modules/supplier-sync/storefront/';
+const STOREFRONT = walk(HERE).filter((f) => rel(f).startsWith(STOREFRONT_DIR));
+const STOREFRONT_SOURCES = STOREFRONT.filter((f) => !isTestFile(f));
+const inStorefront = (f: string) => STOREFRONT.includes(f);
+
 // The phase-1 files: everything of the module except the phase-0 listing
-// index and the phase-0 settings file.
+// index, the phase-0 settings file and the phase-7 storefront reads.
 const PHASE1 = walk(HERE).filter(
   (f) =>
     !rel(f).startsWith('modules/supplier-sync/listing-index/') &&
+    !rel(f).startsWith(STOREFRONT_DIR) &&
     !/supplier-sync-settings(\.spec)?\.ts$/.test(f),
 );
 const PHASE1_SOURCES = PHASE1.filter((f) => !isTestFile(f));
@@ -132,11 +145,17 @@ describe('supplier_sync phase 1 isolation', () => {
     it('provides the registry and the two services, and nothing that executes a run', () => {
       expect(Reflect.getMetadata('controllers', SupplierSyncModule)).toEqual([
         SupplierSyncController,
+        SupplierStorefrontController,
       ]);
+      // Phase 7 added the guard and the two read services of the public
+      // storefront routes; still nothing that executes a run.
       expect(Reflect.getMetadata('providers', SupplierSyncModule)).toEqual([
         ConnectorRegistry,
         SupplierConnectionService,
         SupplierRunsService,
+        SupplierSyncAvailableGuard,
+        SupplierGoService,
+        SupplierFactsService,
       ]);
       expect(Reflect.getMetadata('imports', SupplierSyncModule) ?? []).toEqual(
         [],
@@ -177,8 +196,9 @@ describe('supplier_sync phase 1 isolation', () => {
     });
 
     it('has no timer, no schedule and no work at load in the API-side files', () => {
-      const own = [...apiGraph].filter(inPhase1);
+      const own = [...apiGraph].filter((f) => inPhase1(f) || inStorefront(f));
       expect(own.length).toBeGreaterThan(8);
+      expect(own.filter(inStorefront)).toHaveLength(STOREFRONT_SOURCES.length);
       for (const file of own) {
         const text = code(file);
         expect([rel(file), /setInterval\s*\(/.test(text)]).toEqual([
@@ -392,7 +412,7 @@ describe('supplier_sync phase 1 isolation', () => {
   describe('imports across the boundary', () => {
     it('nothing outside the module imports a phase-1 file, except app.module', () => {
       const importers = walk(SRC)
-        .filter((f) => !inPhase1(f))
+        .filter((f) => !inPhase1(f) && !inStorefront(f))
         .filter((f) => importsOf(f).local.some(inPhase1))
         .map(rel);
       expect(importers).toEqual(['app.module.ts']);
@@ -402,7 +422,7 @@ describe('supplier_sync phase 1 isolation', () => {
       const outside = new Set<string>();
       for (const file of PHASE1_SOURCES) {
         for (const i of importsOf(file).local)
-          if (!inPhase1(i)) outside.add(rel(i));
+          if (!inPhase1(i) && !inStorefront(i)) outside.add(rel(i));
       }
       expect([...outside].sort()).toEqual([
         'common/crypto/crypto.module.ts',
@@ -621,6 +641,128 @@ describe('supplier_sync phase 1 isolation', () => {
         );
         expect([name, hit ?? null]).toEqual([name, null]);
       }
+    });
+  });
+
+  describe('phase 7: the public storefront reads', () => {
+    const texts = STOREFRONT_SOURCES.map((f) => [rel(f), code(f)] as const);
+
+    it('are these five files', () => {
+      expect(STOREFRONT_SOURCES.map(rel).sort()).toEqual([
+        'modules/supplier-sync/storefront/supplier-available.guard.ts',
+        'modules/supplier-sync/storefront/supplier-facts.service.ts',
+        'modules/supplier-sync/storefront/supplier-go.service.ts',
+        'modules/supplier-sync/storefront/supplier-storefront.controller.ts',
+        'modules/supplier-sync/storefront/supplier-storefront.views.ts',
+      ]);
+    });
+
+    it('only the module file imports them, and only the module registers them', () => {
+      const importers = walk(SRC)
+        .filter((f) => !inStorefront(f) && !isTestFile(f))
+        .filter((f) => importsOf(f).local.some(inStorefront))
+        .map(rel);
+      expect(importers).toEqual([
+        'modules/supplier-sync/supplier-sync.module.ts',
+      ]);
+      // No order, payment, cart or storefront file names them either.
+      for (const name of ['orders', 'payments', 'storefront', 'cart']) {
+        const dir = join(SRC, 'modules', name);
+        if (!existsSync(dir)) continue;
+        for (const file of walk(dir).filter((f) => !isTestFile(f))) {
+          expect([
+            rel(file),
+            /supplier-(go|facts|storefront|available)|Supplier(Go|Facts|Storefront)/.test(
+              code(file),
+            ),
+          ]).toEqual([rel(file), false]);
+        }
+      }
+    });
+
+    it('import only the database service, the app state service and the app key', () => {
+      const outside = new Set<string>();
+      const packages = new Set<string>();
+      for (const file of STOREFRONT_SOURCES) {
+        const found = importsOf(file);
+        for (const i of found.local) if (!inStorefront(i)) outside.add(rel(i));
+        for (const p of found.packages) packages.add(p);
+      }
+      expect([...outside].sort()).toEqual([
+        'modules/store-apps/store-apps.service.ts',
+        'modules/supplier-sync/supplier-sync.constants.ts',
+        'prisma/prisma.service.ts',
+      ]);
+      expect([...packages].sort()).toEqual([
+        '@nestjs/common',
+        '@nestjs/throttler',
+        '@prisma/client',
+      ]);
+    });
+
+    it('read only: every database call is a find, no raw SQL, no transaction', () => {
+      const calls = new Set<string>();
+      for (const [file, text] of texts) {
+        for (const m of text.matchAll(
+          /\bprisma\s*\.\s*([a-zA-Z$]+)\s*\.\s*([a-zA-Z]+)\s*\(/g,
+        )) {
+          calls.add(`${m[1]}.${m[2]}`);
+        }
+        expect([
+          file,
+          /\$(executeRaw|queryRaw|transaction)|\.(create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(/.test(
+            text,
+          ),
+        ]).toEqual([file, false]);
+      }
+      expect([...calls].sort()).toEqual([
+        'product.findFirst',
+        'product.findMany',
+        'productVariant.findFirst',
+        'store.findUnique',
+        'supplierConnection.findFirst',
+        'supplierConnection.findMany',
+        'supplierModel.findFirst',
+        'supplierModel.findMany',
+        'supplierVariant.findFirst',
+        'supplierVariant.findMany',
+      ]);
+    });
+
+    it('never selects a cost, a price, a stock number or the login', () => {
+      for (const [file, text] of texts) {
+        const hit = text.match(
+          /credentials|\bcost\w*|\bprice\w*|\bstock\w*|password|username/i,
+        );
+        expect([file, hit?.[0] ?? null]).toEqual([file, null]);
+      }
+    });
+
+    it('answer GET only, without a login, behind the neutral guard and a limit', () => {
+      const controller = code(
+        join(HERE, 'storefront', 'supplier-storefront.controller.ts'),
+      );
+      expect(controller).not.toMatch(/@(Post|Put|Patch|Delete|All)\(/);
+      expect(controller).not.toMatch(/JwtAuthGuard|RolesGuard|RequireApp/);
+      expect(controller.match(/@Get\(/g)).toHaveLength(2);
+      expect(controller.match(/@Throttle\(/g)).toHaveLength(2);
+      expect(controller).toMatch(/@UseGuards\(SupplierSyncAvailableGuard\)/);
+    });
+
+    it('make no outgoing call, read no environment value and set no timer', () => {
+      for (const [file, text] of texts) {
+        expect([
+          file,
+          /\bfetch\s*\(|axios|node:https?|process\.env|setInterval|setTimeout/.test(
+            text,
+          ),
+        ]).toEqual([file, false]);
+      }
+    });
+
+    it('the runner process does not load them', () => {
+      const runner = graph(join(HERE, 'runner', 'supplier-runner.main.ts'));
+      expect([...runner].filter(inStorefront)).toEqual([]);
     });
   });
 });

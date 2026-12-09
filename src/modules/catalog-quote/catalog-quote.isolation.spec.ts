@@ -303,6 +303,94 @@ describe('migration', () => {
   });
 });
 
+describe('phase 7: quantity bands', () => {
+  const packageImports = (file: string): string[] =>
+    [
+      ...readFileSync(file, 'utf8').matchAll(
+        /(?:from\s+|import\s*\(\s*|require\s*\(\s*)['"]([^'".][^'"]*)['"]/g,
+      ),
+    ].map((m) => m[1]);
+
+  it('the module uses the shared package for the bands only, in these files', () => {
+    const users = MODULE_FILES.filter((f) =>
+      packageImports(f).some((p) => p.startsWith('@multi-stores/')),
+    );
+    expect(users.map(rel).sort()).toEqual([
+      'modules/catalog-quote/catalog-quote-bands.ts',
+      'modules/catalog-quote/catalog-quote-pricing.ts',
+      'modules/catalog-quote/catalog-quote-settings.ts',
+    ]);
+    for (const file of users) {
+      expect(
+        packageImports(file).filter((p) => p.startsWith('@multi-stores/')),
+      ).toEqual(['@multi-stores/core/quote-bands']);
+    }
+  });
+
+  it('the band file is pure: no database, no settings read, one local import', () => {
+    const file = join(HERE, 'catalog-quote-bands.ts');
+    expect(localImports(file)).toEqual([
+      'modules/catalog-quote/catalog-quote-pricing.ts',
+    ]);
+    expect(code(file)).not.toMatch(/prisma|Injectable|process\.env|Date\.now/);
+  });
+
+  it('one price call for preview and submit, with the band of the settings', () => {
+    const text = code(join(HERE, 'quote-submit.service.ts'));
+    expect(text.match(/priceQuote\(/g)).toHaveLength(1);
+    expect(text.match(/bandResolverFrom\(settings\)/g)).toHaveLength(1);
+    expect(text).not.toMatch(/NO_BAND/);
+  });
+
+  it('no price, discount or band can arrive in a request body', () => {
+    const dto = code(join(HERE, 'dto', 'submit-quote.dto.ts'));
+    expect(dto).not.toMatch(/price|tier|pct|discount|band|total/i);
+    // The band is read from the settings argument, never from the dto.
+    const text = code(join(HERE, 'quote-submit.service.ts'));
+    expect(text).not.toMatch(/dto\.(tiers|tier_scope|pricing|band)/);
+  });
+
+  it('the mails print stored values: the templates import no price function', () => {
+    const file = join(HERE, 'quote-mail.templates.ts');
+    expect(packageImports(file)).toEqual([]);
+    expect(localImports(file)).toEqual([
+      'modules/catalog-quote/catalog-quote-settings.ts',
+    ]);
+    expect(code(file)).not.toMatch(/bandUnitPrice|priceWithBands|priceQuote/);
+  });
+
+  it('no new migration and no new column: the quote models are as phase 6 made them', () => {
+    const dir = join(API_ROOT, 'prisma', 'migrations');
+    const naming = readdirSync(dir).filter((d) =>
+      existsSync(join(dir, d, 'migration.sql'))
+        ? /"Quote(Request|RequestLine|RequestEvent|Counter)"/.test(
+            readFileSync(join(dir, d, 'migration.sql'), 'utf8'),
+          )
+        : false,
+    );
+    expect(naming).toHaveLength(1);
+    expect(naming[0]).toMatch(/catalog_quote_requests$/);
+  });
+
+  it('the registry gained the five public keys inside catalog_quote only', () => {
+    const text = readFileSync(
+      join(SRC, 'common/store-apps/store-apps.registry.ts'),
+      'utf8',
+    );
+    const block = /catalog_quote: \{[\s\S]*?\r?\n {2}\},/.exec(text)?.[0] ?? '';
+    for (const key of [
+      'tiers',
+      'tier_scope',
+      'from_basis',
+      'stock_display',
+      'stock_note',
+    ]) {
+      expect([key, text.split(`'${key}'`).length - 1]).toEqual([key, 1]);
+      expect([key, block.includes(`'${key}'`)]).toEqual([key, true]);
+    }
+  });
+});
+
 describe('edits to shared files stay minimal', () => {
   const linesNaming = (file: string, re: RegExp) =>
     readFileSync(join(SRC, file), 'utf8')

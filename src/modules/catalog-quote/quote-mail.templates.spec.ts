@@ -310,3 +310,154 @@ describe('customer mail', () => {
     expect(sv.html).not.toContain('/creator/');
   });
 });
+
+describe('quantity bands in the mails (phase 7)', () => {
+  // Stored rows of a request priced with the default bands: 24 pieces, 20 %.
+  const BANDED: QuoteMailRequest = {
+    ...REQUEST,
+    total_pieces: 24,
+    estimated_total: 1752,
+    band: { scope: 'basket' },
+    lines: [
+      {
+        ...REQUEST.lines[0],
+        quantity: 10,
+        list_unit_price: 70,
+        unit_price: 56,
+        tier_label: '24-71',
+        tier_pct: 20,
+        line_total: 560,
+      },
+      {
+        ...REQUEST.lines[1],
+        quantity: 14,
+        list_unit_price: 106.5,
+        unit_price: 85.2,
+        tier_label: '24-71',
+        tier_pct: 20,
+        line_total: 1192,
+      },
+    ],
+  };
+  const both = (request: QuoteMailRequest, locale: 'sv' | 'en') => [
+    buildOwnerMail({ request, store: STORE, locale, dashboardUrl: DASH }),
+    buildCustomerMail({ request, store: STORE, locale }),
+  ];
+
+  it('Swedish: band unit price, listed price, the band of the line and of the request', () => {
+    for (const mail of both(BANDED, 'sv')) {
+      expect(mail.html).toContain('56,00 kr');
+      expect(mail.html).toContain('Ordinarie pris: <s>70,00 kr</s>');
+      expect(mail.html).toContain('Ordinarie pris: <s>106,50 kr</s>');
+      expect(mail.html).toContain('Mängdrabatt 24-71 st: -20 %');
+      expect(mail.html).toContain(
+        '<strong>Mängdrabatt:</strong> 24-71 st, -20 %',
+      );
+      expect(mail.text).toContain(
+        '56,00 kr (Ordinarie pris: 70,00 kr, Mängdrabatt 24-71 st: -20 %) = 560,00 kr',
+      );
+      expect(mail.text).toContain(
+        'Antal totalt: 24\nMängdrabatt: 24-71 st, -20 %\nUppskattad summa: 1 752,00 kr (exkl. moms)',
+      );
+    }
+  });
+
+  it('English: the same facts in English', () => {
+    for (const mail of both(BANDED, 'en')) {
+      expect(mail.html).toContain('List price: <s>SEK 70.00</s>');
+      expect(mail.html).toContain('Quantity discount 24-71 pcs: -20 %');
+      expect(mail.text).toContain(
+        'SEK 56.00 (List price: SEK 70.00, Quantity discount 24-71 pcs: -20 %) = SEK 560.00',
+      );
+      expect(mail.text).toContain(
+        'Total pieces: 24\nQuantity discount: 24-71 pcs, -20 %\nEstimated total: SEK 1,752.00 (excl. VAT)',
+      );
+    }
+  });
+
+  it('every amount is a stored value: nothing is recomputed from price, percent or quantity', () => {
+    // Rows that do not add up on purpose: the mail prints them as they are.
+    const odd: QuoteMailRequest = {
+      ...BANDED,
+      estimated_total: 9999,
+      lines: [{ ...BANDED.lines[0], unit_price: 55, line_total: 1234 }],
+    };
+    for (const mail of both(odd, 'sv')) {
+      expect(mail.text).toContain('55,00 kr (Ordinarie pris: 70,00 kr');
+      expect(mail.text).toContain('= 1 234,00 kr');
+      expect(mail.text).toContain('Uppskattad summa: 9 999,00 kr');
+      expect(mail.text).not.toContain('560,00 kr');
+    }
+  });
+
+  it('a percent with decimals follows the mail language', () => {
+    const request: QuoteMailRequest = {
+      ...BANDED,
+      lines: BANDED.lines.map((l) => ({ ...l, tier_pct: 12.5 })),
+    };
+    expect(both(request, 'sv')[0].text).toContain('-12,5 %');
+    expect(both(request, 'en')[0].text).toContain('-12.5 %');
+  });
+
+  it('bands per model: each line names its own band, the totals block says how they are counted', () => {
+    const request: QuoteMailRequest = {
+      ...BANDED,
+      band: { scope: 'model' },
+      lines: [
+        BANDED.lines[0],
+        {
+          ...BANDED.lines[1],
+          unit_price: 106.5,
+          tier_label: '1-7',
+          tier_pct: 0,
+        },
+      ],
+    };
+    const [sv] = both(request, 'sv');
+    expect(sv.text).toContain('Mängdrabatt: räknas per modell');
+    expect(sv.text).toContain('Mängdrabatt 24-71 st: -20 %');
+    // The line without a discount prints its price alone.
+    expect(sv.text).toContain('| 106,50 kr = ');
+    expect(both(request, 'en')[1].text).toContain(
+      'Quantity discount: counted per model',
+    );
+  });
+
+  it('no band text without a discount: no bands, a 0 % band, or a request stored before phase 7', () => {
+    const zeroBand: QuoteMailRequest = {
+      ...REQUEST,
+      band: { scope: 'basket' },
+      lines: REQUEST.lines.map((l) => ({
+        ...l,
+        list_unit_price: l.unit_price,
+        tier_label: '1-7',
+        tier_pct: 0,
+      })),
+    };
+    for (const request of [REQUEST, { ...REQUEST, band: null }, zeroBand]) {
+      for (const locale of ['sv', 'en'] as const) {
+        for (const mail of both(request, locale)) {
+          expect(mail.html).not.toMatch(
+            /Mängdrabatt|Ordinarie pris|Quantity discount|List price|<s>/,
+          );
+          expect(mail.text).not.toMatch(
+            /Mängdrabatt|Ordinarie pris|Quantity discount|List price/,
+          );
+        }
+      }
+    }
+    // Byte for byte the phase 6 mail when the rows carry no band.
+    expect(both({ ...REQUEST, band: null }, 'sv')).toEqual(both(REQUEST, 'sv'));
+  });
+
+  it('a band label is escaped like every stored text', () => {
+    const request: QuoteMailRequest = {
+      ...BANDED,
+      lines: [{ ...BANDED.lines[0], tier_label: '<img src=x>' }],
+    };
+    for (const mail of both(request, 'en')) {
+      expect(mail.html).not.toContain('<img');
+      expect(mail.html).toContain('&lt;img src=x&gt;');
+    }
+  });
+});

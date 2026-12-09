@@ -245,6 +245,11 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
       'org_number_required',
       'form',
       'privacy_path',
+      'tiers',
+      'tier_scope',
+      'from_basis',
+      'stock_display',
+      'stock_note',
     ],
   },
 };

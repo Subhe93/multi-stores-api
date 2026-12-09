@@ -1,11 +1,13 @@
 // The one price function of a quote request (plans/namez-business/
 // PHASE6-DESIGN.md, section 3.4). Pure: no database, no settings read.
 //
-// Preview and submit both call `priceQuote`. Phase 6 passes no band
-// (`NO_BAND`): the unit price is the listed price. Phase 7 passes a
-// `BandResolver` built from the settings on the shared band function, and
-// changes nothing else: the stored columns (`list_unit_price`, `unit_price`,
-// `tier_label`, `tier_pct`, `pricing`) already carry what a band produces.
+// Preview and submit both call `priceQuote`. Without a band (`NO_BAND`) the
+// unit price is the listed price. Phase 7 passes a `BandResolver` built from
+// the settings on the shared band function (catalog-quote-bands.ts); the
+// stored columns (`list_unit_price`, `unit_price`, `tier_label`, `tier_pct`,
+// `pricing`) carry what a band produces. Line totals use the shared
+// `quoteLineTotal`, the function the storefront totals a line with.
+import { quoteLineTotal } from '@multi-stores/core/quote-bands';
 import { roundMoney } from '../../common/money/currency.util';
 
 /** One line as read from the database: what is asked for and its listed price. */
@@ -33,7 +35,7 @@ export interface BandResult {
   unit_price: number;
 }
 
-/** Phase 7 plugs the shared band function in here. */
+/** The band seam: `bandResolverFrom` (catalog-quote-bands.ts) builds one from the settings. */
 export type BandResolver = (
   line: QuoteLineBase,
   ctx: BandContext,
@@ -134,7 +136,7 @@ export function priceQuote(
       validPrice(result.pct) && result.pct <= 100
         ? Math.round(result.pct * 100) / 100
         : 0;
-    const lineTotal = roundMoney(unit * line.quantity, opts.currency);
+    const lineTotal = quoteLineTotal(unit, line.quantity, opts.currency);
     total += lineTotal;
     return {
       variant_id: line.variant_id,

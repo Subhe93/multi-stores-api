@@ -35,7 +35,11 @@ import {
   type CatalogQuoteSettings,
 } from './catalog-quote-settings';
 import {
-  NO_BAND,
+  bandResolverFrom,
+  quotePricingSnapshot,
+  type QuotePricingSnapshot,
+} from './catalog-quote-bands';
+import {
   priceQuote,
   quoteTaxModeOf,
   type PricedQuote,
@@ -88,7 +92,8 @@ export interface PreviewQuoteAnswer {
   unavailable: string[];
   total_pieces: number;
   estimated_total: number;
-  pricing: PricedQuote['pricing'];
+  /** How the lines were priced: band on or off, its scope and the tiers. */
+  pricing: QuotePricingSnapshot;
 }
 
 /** A filled honeypot gets a normal-looking answer and stores nothing. */
@@ -156,6 +161,8 @@ export class QuoteSubmitService {
     dto: PreviewQuoteDto,
   ): Promise<PreviewQuoteAnswer> {
     const lines = this.mergedLines(dto.lines);
+    // The bands come from the store's settings, as in submit: one cached read.
+    const settings = await this.settingsOf(storeId);
     const store = await this.storeOf(storeId);
     const market = await this.markets.resolve(store.id, dto.market_key);
     const resolved = await this.pricing.resolveLines(
@@ -164,7 +171,7 @@ export class QuoteSubmitService {
       lines,
       this.localeOf(dto.locale, store),
     );
-    const priced = this.price(resolved.lines, resolved.currency);
+    const priced = this.price(resolved.lines, resolved.currency, settings);
     return {
       currency: resolved.currency,
       lines: resolved.lines.map((line, i) => ({
@@ -178,7 +185,7 @@ export class QuoteSubmitService {
       unavailable: resolved.unavailable,
       total_pieces: priced.total_pieces,
       estimated_total: priced.estimated_total,
-      pricing: priced.pricing,
+      pricing: quotePricingSnapshot(priced, settings, resolved.currency),
     };
   }
 
@@ -264,7 +271,7 @@ export class QuoteSubmitService {
         unavailable: resolved.unavailable,
       });
     }
-    const priced = this.price(resolved.lines, resolved.currency);
+    const priced = this.price(resolved.lines, resolved.currency, settings);
 
     // 7. One transaction: the number, the request, its lines, the event.
     let created: { id: string; number: string; created_at: Date };
@@ -329,9 +336,19 @@ export class QuoteSubmitService {
 
   // -- Steps -----------------------------------------------------------------
 
-  /** The one price call of preview and submit. Phase 7 changes `band` only. */
-  private price(lines: ResolvedQuoteLine[], currency: string): PricedQuote {
-    const priced = priceQuote(lines, { currency, band: NO_BAND });
+  /**
+   * The one price call of preview and submit. The band is built from the
+   * store's settings; nothing of it is read from the request body.
+   */
+  private price(
+    lines: ResolvedQuoteLine[],
+    currency: string,
+    settings: CatalogQuoteSettings,
+  ): PricedQuote {
+    const priced = priceQuote(lines, {
+      currency,
+      band: bandResolverFrom(settings),
+    });
     // Amounts the columns cannot hold are a too-large request, not an error.
     if (
       priced.estimated_total > MAX_AMOUNT ||
@@ -613,7 +630,10 @@ export class QuoteSubmitService {
           currency,
           total_pieces: priced.total_pieces,
           estimated_total: priced.estimated_total,
-          pricing: { ...priced.pricing, tax_mode: store.tax_mode },
+          pricing: {
+            ...quotePricingSnapshot(priced, ctx.settings, currency),
+            tax_mode: store.tax_mode,
+          } as unknown as Prisma.InputJsonValue,
           ip_hash: ctx.ipHash,
           idempotency_key: ctx.idempotencyKey,
           payload_hash: ctx.payloadHash,

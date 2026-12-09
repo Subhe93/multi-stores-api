@@ -9,6 +9,7 @@ import {
   MAIL_EVENT_OWNER,
 } from './catalog-quote.constants';
 import { parseCatalogQuoteSettings } from './catalog-quote-settings';
+import { quoteBandOfSnapshot } from './catalog-quote-bands';
 import { quoteTaxModeOfSnapshot } from './catalog-quote-pricing';
 import {
   buildCustomerMail,
@@ -136,6 +137,7 @@ export class QuoteMailService {
       estimated_total: Number(request.estimated_total),
       host: request.host,
       tax_mode: quoteTaxModeOfSnapshot(request.pricing),
+      band: quoteBandOfSnapshot(request.pricing),
       lines: request.lines.map((l) => ({
         title: l.title,
         model_ref: l.model_ref,
@@ -145,6 +147,10 @@ export class QuoteMailService {
         quantity: l.quantity,
         unit_price: Number(l.unit_price),
         line_total: Number(l.line_total),
+        // Stored values of the line: the mail never recomputes a price.
+        list_unit_price: Number(l.list_unit_price),
+        tier_label: l.tier_label,
+        tier_pct: Number(l.tier_pct),
       })),
     };
     const notification = store.notification_email?.trim() || null;

@@ -113,7 +113,13 @@ function build(
   } = {},
 ) {
   const mem = buildQuoteMemory(opts.memory);
-  const apps = appsDouble(opts.settings === undefined ? {} : opts.settings);
+  // Without settings of its own a test runs with the bands switched off
+  // (`tiers: []`): the phase 6 expectations below state listed prices. The
+  // bands, and the defaults of an empty settings object, have their own
+  // tests in "quantity bands".
+  const apps = appsDouble(
+    opts.settings === undefined ? { tiers: [] } : opts.settings,
+  );
   const markets = {
     resolve: jest.fn((_storeId: string, _key?: string) =>
       Promise.resolve(opts.market ?? null),
@@ -203,7 +209,14 @@ describe('quote request submit', () => {
       total_pieces: 8,
       estimated_total: 837.5,
       // The store prices without tax (tax_pricing_mode), kept with the request.
-      pricing: { v: 1, band: 'none', tax_mode: 'EXCLUSIVE' },
+      pricing: {
+        v: 2,
+        band: 'none',
+        scope: 'basket',
+        tiers: [],
+        round_step: 1,
+        tax_mode: 'EXCLUSIVE',
+      },
     });
     expect((mem.requests[0].needed_by as Date).toISOString()).toBe(
       '2027-02-01T00:00:00.000Z',
@@ -1024,6 +1037,334 @@ describe('quote request submit', () => {
     });
   });
 
+  describe('quantity bands (phase 7)', () => {
+    const DEFAULT_TIERS = [
+      { min: 1, max: 7, pct: 0 },
+      { min: 8, max: 23, pct: 10 },
+      { min: 24, max: 71, pct: 20 },
+      { min: 72, max: 143, pct: 25 },
+      { min: 144, max: 0, pct: 30 },
+    ];
+    // Two products, so the two scopes differ: 6 + 2 pieces of p1, 4 of p2.
+    const V3 = 'aaaaaaaa-0000-4000-8000-000000000006';
+    const twoProducts: MemoryOptions = {
+      products: [
+        { id: 'p1', base_price: 100 },
+        { id: 'p2', base_price: 70 },
+      ],
+      variants: [
+        { id: V1, product_id: 'p1' },
+        { id: V2, product_id: 'p1', price_adjustment: 12.5 },
+        { id: V3, product_id: 'p2' },
+      ],
+    };
+    const twelve = [
+      { variant_id: V1, quantity: 6 },
+      { variant_id: V2, quantity: 2 },
+      { variant_id: V3, quantity: 4 },
+    ];
+    // `object`: the preview lines are an interface type without an index
+    // signature, the memory rows are records; both are read by key here.
+    const priceColumns = (rows: readonly object[]) =>
+      (rows as readonly Record<string, unknown>[]).map((l) => [
+        l.variant_id,
+        l.quantity,
+        l.list_unit_price,
+        l.unit_price,
+        l.tier_label,
+        l.tier_pct,
+        l.line_total,
+      ]);
+
+    it('settings without tiers mean the default bands: 8 pieces get 10 %, rounded up to a whole krona', async () => {
+      const { mem, submit } = build({ settings: {} });
+      const { answer } = await submit();
+      expect(priceColumns(mem.lines)).toEqual([
+        // 100 x 0.9 = 90
+        [V1, 5, 100, 90, '8-23', 10, 450],
+        // 112.50 x 0.9 = 101.25 -> 102
+        [V2, 3, 112.5, 102, '8-23', 10, 306],
+      ]);
+      expect(answer).toMatchObject({ total_pieces: 8, estimated_total: 756 });
+      expect(mem.requests[0]).toMatchObject({
+        total_pieces: 8,
+        estimated_total: 756,
+        pricing: {
+          v: 2,
+          band: 'tiers',
+          scope: 'basket',
+          tiers: DEFAULT_TIERS,
+          round_step: 1,
+          tax_mode: 'EXCLUSIVE',
+        },
+      });
+    });
+
+    it('below the first discount band the listed price stays, and the band is still named', async () => {
+      const { mem, submit } = build({ settings: {} });
+      await submit(body({ lines: [{ variant_id: V1, quantity: 7 }] }));
+      expect(priceColumns(mem.lines)).toEqual([
+        [V1, 7, 100, 100, '1-7', 0, 700],
+      ]);
+      expect(mem.requests[0].pricing).toMatchObject({ v: 2, band: 'tiers' });
+    });
+
+    it('basket scope counts the whole request, model scope each product alone', async () => {
+      const basket = build({ settings: {}, memory: twoProducts });
+      await basket.submit(body({ lines: twelve }));
+      // 12 pieces: every line gets 10 %.
+      expect(priceColumns(basket.mem.lines)).toEqual([
+        [V1, 6, 100, 90, '8-23', 10, 540],
+        [V2, 2, 112.5, 102, '8-23', 10, 204],
+        [V3, 4, 70, 63, '8-23', 10, 252],
+      ]);
+      expect(basket.mem.requests[0].estimated_total).toBe(996);
+
+      const model = build({
+        settings: { tier_scope: 'model' },
+        memory: twoProducts,
+      });
+      await model.submit(body({ lines: twelve }));
+      // p1 has 8 pieces (10 %), p2 has 4 (first band, 0 %).
+      expect(priceColumns(model.mem.lines)).toEqual([
+        [V1, 6, 100, 90, '8-23', 10, 540],
+        [V2, 2, 112.5, 102, '8-23', 10, 204],
+        [V3, 4, 70, 70, '1-7', 0, 280],
+      ]);
+      expect(model.mem.requests[0]).toMatchObject({
+        estimated_total: 1024,
+        pricing: { v: 2, band: 'tiers', scope: 'model' },
+      });
+    });
+
+    it('preview and submit give the same lines, totals and band description', async () => {
+      for (const settings of [{}, { tier_scope: 'model' }, { tiers: [] }]) {
+        const { mem, service, submit } = build({
+          settings,
+          memory: twoProducts,
+        });
+        const preview = await service.preview(STORE_ID, { lines: twelve });
+        expect(mem.writes).toEqual([]);
+        const { answer } = await submit(body({ lines: twelve }));
+        expect(priceColumns(preview.lines)).toEqual(priceColumns(mem.lines));
+        expect(preview.total_pieces).toBe(answer.total_pieces);
+        expect(preview.estimated_total).toBe(answer.estimated_total);
+        expect(preview.estimated_total).toBe(mem.requests[0].estimated_total);
+        expect(mem.requests[0].pricing).toEqual({
+          ...preview.pricing,
+          tax_mode: 'EXCLUSIVE',
+        });
+      }
+    });
+
+    it("the store's own bands are used, with their own percentages", async () => {
+      const tiers = [
+        { min: 1, max: 4, pct: 0 },
+        { min: 5, max: 0, pct: 12.5 },
+      ];
+      const { mem, submit } = build({ settings: { tiers } });
+      await submit();
+      expect(priceColumns(mem.lines)).toEqual([
+        // 100 x 0.875 = 87.5 -> 88
+        [V1, 5, 100, 88, '5+', 12.5, 440],
+        // 112.50 x 0.875 = 98.4375 -> 99
+        [V2, 3, 112.5, 99, '5+', 12.5, 297],
+      ]);
+      expect(mem.requests[0].pricing).toMatchObject({ tiers });
+    });
+
+    it('an empty band list switches the bands off; the snapshot says so', async () => {
+      const { mem, submit } = build({ settings: { tiers: [] } });
+      await submit(body({ lines: [{ variant_id: V1, quantity: 500 }] }));
+      expect(priceColumns(mem.lines)).toEqual([
+        [V1, 500, 100, 100, null, 0, 50000],
+      ]);
+      expect(mem.requests[0].pricing).toEqual({
+        v: 2,
+        band: 'none',
+        scope: 'basket',
+        tiers: [],
+        round_step: 1,
+        tax_mode: 'EXCLUSIVE',
+      });
+    });
+
+    it('a broken stored band list gives no discount at all (never the defaults)', async () => {
+      for (const tiers of [
+        'x',
+        [{ min: 1, max: 0, pct: 95 }],
+        [{ min: 1, max: 7, pct: 50 }],
+        [
+          { min: 1, max: 7, pct: 0 },
+          { min: 9, max: 0, pct: 50 },
+        ],
+      ]) {
+        const { mem, submit } = build({ settings: { tiers } });
+        await submit(body({ lines: [{ variant_id: V1, quantity: 500 }] }));
+        expect(priceColumns(mem.lines)).toEqual([
+          [V1, 500, 100, 100, null, 0, 50000],
+        ]);
+        expect(mem.requests[0].pricing).toMatchObject({ band: 'none' });
+      }
+    });
+
+    it('nothing of the body changes a price or a band: forged fields are refused by the pipe and ignored by the service', async () => {
+      const forged = {
+        ...body(),
+        tiers: [{ min: 1, max: 0, pct: 90 }],
+        tier_scope: 'model',
+        pricing: { v: 2, band: 'none' },
+        lines: [
+          {
+            variant_id: V1,
+            quantity: 5,
+            unit_price: 1,
+            list_unit_price: 1,
+            tier_pct: 90,
+            tier_label: '1+',
+            line_total: 5,
+          },
+          { variant_id: V2, quantity: 3, pct: 90 },
+        ],
+      };
+      // The global pipe (whitelist + forbidNonWhitelisted) refuses the body.
+      const errors = await validate(
+        plainToInstance(SubmitQuoteRequestDto, forged),
+        { whitelist: true, forbidNonWhitelisted: true },
+      );
+      const refused = allStrings(errors).join(' ');
+      for (const field of ['tiers', 'tier_scope', 'pricing']) {
+        expect(refused).toContain(`property ${field} should not exist`);
+      }
+      expect(JSON.stringify(errors)).toMatch(/unit_price|tier_pct/);
+      const previewErrors = await validate(
+        plainToInstance(PreviewQuoteDto, {
+          lines: forged.lines,
+          tiers: forged.tiers,
+        }),
+        { whitelist: true, forbidNonWhitelisted: true },
+      );
+      expect(previewErrors.length).toBeGreaterThan(0);
+
+      // Even handed to the service as is, the numbers are the server's own.
+      const { mem, submit, service, apps } = build({ settings: {} });
+      const preview = await service.preview(
+        STORE_ID,
+        forged as unknown as PreviewQuoteDto,
+      );
+      await submit(forged as unknown as SubmitQuoteRequestDto);
+      const expected = [
+        [V1, 5, 100, 90, '8-23', 10, 450],
+        [V2, 3, 112.5, 102, '8-23', 10, 306],
+      ];
+      expect(priceColumns(preview.lines)).toEqual(expected);
+      expect(priceColumns(mem.lines)).toEqual(expected);
+      expect(mem.requests[0]).toMatchObject({
+        estimated_total: 756,
+        pricing: { band: 'tiers', scope: 'basket', tiers: DEFAULT_TIERS },
+      });
+      // The bands were read from the store's settings on the server.
+      expect(apps.getSettings).toHaveBeenCalledWith(STORE_ID, 'catalog_quote');
+    });
+
+    it('with a market: the band rounds to the step of the market currency (EUR 0.05)', async () => {
+      const { mem, submit } = build({ settings: {}, market: EU_MARKET });
+      const { answer } = await submit(body({ market_key: 'eu' }));
+      expect(priceColumns(mem.lines)).toEqual([
+        // 10.00 x 0.9 = 9.00
+        [V1, 5, 10, 9, '8-23', 10, 45],
+        // 11.25 x 0.9 = 10.125 -> 10.15
+        [V2, 3, 11.25, 10.15, '8-23', 10, 30.45],
+      ]);
+      expect(answer).toMatchObject({ currency: 'EUR', estimated_total: 75.45 });
+      expect(mem.requests[0].pricing).toMatchObject({ round_step: 0.05 });
+    });
+
+    it('both mails print the stored band prices: the same amounts as the request rows, with the band named', async () => {
+      const { mem, submit, mail } = build({ settings: {} });
+      await submit();
+      await settle();
+      expect(mail.sent).toHaveLength(2);
+      const [owner, customer] = mail.sent;
+      // Owner mail in the store language (sv), customer mail in the request's (sv).
+      for (const m of [owner, customer]) {
+        const text = m.text ?? '';
+        for (const amount of [
+          '90,00 kr',
+          '102,00 kr',
+          '450,00 kr',
+          '306,00 kr',
+        ]) {
+          expect(m.html).toContain(amount);
+          expect(text).toContain(amount);
+        }
+        // Listed prices and the band of the lines.
+        expect(m.html).toContain('Ordinarie pris: <s>100,00 kr</s>');
+        expect(m.html).toContain('Ordinarie pris: <s>112,50 kr</s>');
+        expect(m.html).toContain('Mängdrabatt 8-23 st: -10 %');
+        expect(text).toContain(
+          '90,00 kr (Ordinarie pris: 100,00 kr, Mängdrabatt 8-23 st: -10 %) = 450,00 kr',
+        );
+        // Totals block: pieces, band, estimated total.
+        expect(text).toContain(
+          'Antal totalt: 8\nMängdrabatt: 8-23 st, -10 %\nUppskattad summa: 756,00 kr (exkl. moms)',
+        );
+        expect(m.html).toContain(
+          '<strong>Mängdrabatt:</strong> 8-23 st, -10 %',
+        );
+        expect(m.html).toContain('756,00 kr (exkl. moms)');
+      }
+      expect(mem.requests[0].estimated_total).toBe(756);
+
+      // English customer mail for an English request.
+      const en = build({ settings: {} });
+      await en.submit(body({ locale: 'en' }));
+      await settle();
+      const mailEn = en.mail.sent[1];
+      expect(mailEn.text).toContain(
+        'SEK 90.00 (List price: SEK 100.00, Quantity discount 8-23 pcs: -10 %) = SEK 450.00',
+      );
+      expect(mailEn.text).toContain('Quantity discount: 8-23 pcs, -10 %');
+      expect(mailEn.html).toContain('List price: <s>SEK 112.50</s>');
+      expect(mailEn.text).toContain('Estimated total: SEK 756.00 (excl. VAT)');
+    });
+
+    it('without a discount the mails look as before: no band line, no listed price', async () => {
+      for (const settings of [{ tiers: [] }, {}]) {
+        const { submit, mail } = build({ settings });
+        // 7 pieces: first band of the defaults, 0 %.
+        await submit(body({ lines: [{ variant_id: V1, quantity: 7 }] }));
+        await settle();
+        for (const m of mail.sent) {
+          expect(m.html).not.toMatch(/Mängdrabatt|Ordinarie pris|<s>/);
+          expect(m.text).not.toMatch(/Mängdrabatt|Ordinarie pris/);
+          expect(m.text).toContain('Uppskattad summa: 700,00 kr (exkl. moms)');
+        }
+      }
+    });
+
+    it('reads the settings once per preview and once per submit, and nothing more from the database', async () => {
+      const off = build({ settings: { tiers: [] } });
+      await off.service.preview(STORE_ID, { lines: twelve.slice(0, 1) });
+      const on = build({ settings: {} });
+      await on.service.preview(STORE_ID, { lines: twelve.slice(0, 1) });
+      // Bands on or off: the same database reads.
+      expect(on.mem.calls).toEqual(off.mem.calls);
+      expect(on.apps.getSettings).toHaveBeenCalledTimes(1);
+    });
+
+    it('a preview of a store whose app went off between the guard and the read is the neutral 404', async () => {
+      const { service } = build({ settings: null });
+      expect(
+        await errorOf(
+          service.preview(STORE_ID, {
+            lines: [{ variant_id: V1, quantity: 1 }],
+          }),
+        ),
+      ).toMatchObject({ status: 404, code: 'QUOTE_REQUESTS_NOT_AVAILABLE' });
+    });
+  });
+
   describe('preview', () => {
     it('answers priced lines and the unavailable ids, and writes nothing', async () => {
       const { mem, service, mail } = build();
@@ -1041,7 +1382,13 @@ describe('quote request submit', () => {
         unavailable: [V_INACTIVE],
         total_pieces: 13,
         estimated_total: 1337.5,
-        pricing: { v: 1, band: 'none' },
+        pricing: {
+          v: 2,
+          band: 'none',
+          scope: 'basket',
+          tiers: [],
+          round_step: 1,
+        },
       });
       expect(
         answer.lines.map((l) => [

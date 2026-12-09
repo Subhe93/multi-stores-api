@@ -7,6 +7,10 @@
 // company or the contact name), so the form cannot be used to send chosen
 // text to a third party's address: its subject and intro fill {number} and
 // {store} only.
+//
+// Phase 7: a line priced with a quantity band prints the band unit price,
+// the listed price and the band; the totals block names the band. Every
+// amount is a stored value of the request, nothing is recomputed here.
 import type { QuoteMailLocale, QuoteMailTexts } from './catalog-quote-settings';
 
 export const SUBJECT_MAX = 150;
@@ -20,6 +24,12 @@ export interface QuoteMailLine {
   quantity: number;
   unit_price: number;
   line_total: number;
+  /** Listed unit price before the band (absent = the unit price). */
+  list_unit_price?: number;
+  /** Band of the line as stored: '8-23', '144+'; null / absent without one. */
+  tier_label?: string | null;
+  /** Discount of the band in percent (0 / absent = none). */
+  tier_pct?: number;
 }
 
 export interface QuoteMailRequest {
@@ -43,6 +53,11 @@ export interface QuoteMailRequest {
    * Null when unknown: the total is then printed without a VAT note.
    */
   tax_mode: 'INCLUSIVE' | 'EXCLUSIVE' | null;
+  /**
+   * Set when the request was priced with quantity bands (snapshot of the
+   * request): which pieces chose the band. Null / absent without bands.
+   */
+  band?: { scope: 'basket' | 'model' } | null;
   lines: QuoteMailLine[];
 }
 
@@ -113,6 +128,10 @@ const TEXT = {
     lineTotal: 'Radsumma',
     totalPieces: 'Antal totalt',
     estimatedTotal: 'Uppskattad summa',
+    listPrice: 'Ordinarie pris',
+    band: 'Mängdrabatt',
+    pieces: 'st',
+    bandPerModel: 'räknas per modell',
     exclVat: 'exkl. moms',
     inclVat: 'inkl. moms',
     estimateNote:
@@ -154,6 +173,10 @@ const TEXT = {
     lineTotal: 'Line total',
     totalPieces: 'Total pieces',
     estimatedTotal: 'Estimated total',
+    listPrice: 'List price',
+    band: 'Quantity discount',
+    pieces: 'pcs',
+    bandPerModel: 'counted per model',
     exclVat: 'excl. VAT',
     inclVat: 'incl. VAT',
     estimateNote:
@@ -200,6 +223,34 @@ function money(amount: number, currency: string, locale: QuoteMailLocale) {
   }
 }
 
+/** A discount percent as text: '20', '12,5' (sv), '12.5' (en). */
+function pctText(pct: number, locale: QuoteMailLocale): string {
+  return new Intl.NumberFormat(locale === 'sv' ? 'sv-SE' : 'en-GB', {
+    maximumFractionDigits: 2,
+  }).format(pct);
+}
+
+/** Whether a band lowered the price of the line (stored values only). */
+function isBanded(l: QuoteMailLine): boolean {
+  return (
+    typeof l.tier_pct === 'number' &&
+    l.tier_pct > 0 &&
+    typeof l.list_unit_price === 'number' &&
+    l.list_unit_price > l.unit_price
+  );
+}
+
+/** 'Mängdrabatt 24-71 st: -20 %' / 'Quantity discount 24-71 pcs: -20 %'. */
+function bandText(
+  label: string | null | undefined,
+  pct: number,
+  t: Phrases,
+  locale: QuoteMailLocale,
+): string {
+  const range = label ? ` ${label} ${t.pieces}` : '';
+  return `${t.band}${range}: -${pctText(pct, locale)} %`;
+}
+
 const dateText = (d: Date | null): string =>
   d ? d.toISOString().slice(0, 10) : '';
 
@@ -226,6 +277,13 @@ function linesTable(
   ]
     .map(([label, style]) => `<th style="${style}">${esc(label)}</th>`)
     .join('');
+  const unitCell = (l: QuoteMailLine): string => {
+    const unit = esc(money(l.unit_price, r.currency, locale));
+    if (!isBanded(l)) return unit;
+    return `${unit}<br><small style="color:#6b7280;">${esc(t.listPrice)}: <s>${esc(
+      money(l.list_unit_price as number, r.currency, locale),
+    )}</s><br>${esc(bandText(l.tier_label, l.tier_pct as number, t, locale))}</small>`;
+  };
   const rows = r.lines
     .map(
       (l) =>
@@ -235,9 +293,7 @@ function linesTable(
           l.colour ?? '',
         )}</td><td style="${CELL}">${esc(l.size ?? '')}</td><td style="${NUM}">${
           l.quantity
-        }</td><td style="${NUM}">${esc(
-          money(l.unit_price, r.currency, locale),
-        )}</td><td style="${NUM}">${esc(
+        }</td><td style="${NUM}">${unitCell(l)}</td><td style="${NUM}">${esc(
           money(l.line_total, r.currency, locale),
         )}</td></tr>`,
     )
@@ -245,13 +301,21 @@ function linesTable(
   return `<table style="border-collapse:collapse;width:100%;font-size:14px;"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-function linesText(r: QuoteMailRequest, locale: QuoteMailLocale): string {
+function linesText(
+  r: QuoteMailRequest,
+  t: Phrases,
+  locale: QuoteMailLocale,
+): string {
   return r.lines
     .map((l) =>
       [
         `- ${l.quantity} x ${l.title}`,
         [l.supplier_ref, l.colour, l.size].filter(Boolean).join(' / '),
-        `${money(l.unit_price, r.currency, locale)} = ${money(l.line_total, r.currency, locale)}`,
+        `${money(l.unit_price, r.currency, locale)}${
+          isBanded(l)
+            ? ` (${t.listPrice}: ${money(l.list_unit_price as number, r.currency, locale)}, ${bandText(l.tier_label, l.tier_pct as number, t, locale)})`
+            : ''
+        } = ${money(l.line_total, r.currency, locale)}`,
       ]
         .filter(Boolean)
         .join(' | '),
@@ -272,12 +336,41 @@ function totals(
         : null;
   const amount = money(r.estimated_total, r.currency, locale);
   const total = vat ? `${amount} (${vat})` : amount;
+  const band = bandSummary(r, t, locale);
   return {
     html: `<p style="font-size:14px;"><strong>${esc(t.totalPieces)}:</strong> ${
       r.total_pieces
+    }${
+      band ? `<br><strong>${esc(t.band)}:</strong> ${esc(band)}` : ''
     }<br><strong>${esc(t.estimatedTotal)}:</strong> ${esc(total)}</p>`,
-    text: `${t.totalPieces}: ${r.total_pieces}\n${t.estimatedTotal}: ${total}`,
+    text: [
+      `${t.totalPieces}: ${r.total_pieces}`,
+      ...(band ? [`${t.band}: ${band}`] : []),
+      `${t.estimatedTotal}: ${total}`,
+    ].join('\n'),
   };
+}
+
+/**
+ * The band line of the totals block, from the stored rows. Whole-request
+ * bands: the one band every line got ('24-71 st, -20 %'), nothing when it
+ * gives no discount. Bands per model: a note, the lines name their own.
+ */
+function bandSummary(
+  r: QuoteMailRequest,
+  t: Phrases,
+  locale: QuoteMailLocale,
+): string | null {
+  if (!r.band) return null;
+  const banded = r.lines.filter(isBanded);
+  if (banded.length === 0) return null;
+  if (r.band.scope === 'model') return t.bandPerModel;
+  const first = banded[0];
+  const same = banded.every(
+    (l) => l.tier_label === first.tier_label && l.tier_pct === first.tier_pct,
+  );
+  if (!same || !first.tier_label) return null;
+  return `${first.tier_label} ${t.pieces}, -${pctText(first.tier_pct as number, locale)} %`;
 }
 
 const wrap = (body: string): string =>
@@ -341,7 +434,7 @@ export function buildOwnerMail(input: {
     ...contact.map(([k, v]) => `${k}: ${v}`),
     ...(r.message ? ['', `${t.message}:`, r.message] : []),
     '',
-    linesText(r, locale),
+    linesText(r, t, locale),
     '',
     sum.text,
     '',
@@ -389,7 +482,7 @@ export function buildCustomerMail(input: {
     '',
     `${t.number} ${r.number}`,
     '',
-    linesText(r, locale),
+    linesText(r, t, locale),
     '',
     sum.text,
     t.estimateNote,
