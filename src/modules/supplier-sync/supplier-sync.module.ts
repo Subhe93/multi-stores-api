@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
+import { SupplierCategoriesService } from './categories/supplier-categories.service';
 import { SupplierConnectionService } from './connection/supplier-connection.service';
 import { ConnectorRegistry } from './connectors/connector-registry';
+import { SupplierModelsService } from './models/supplier-models.service';
 import { SupplierRunsService } from './runs/supplier-runs.service';
 import { SupplierSyncAvailableGuard } from './storefront/supplier-available.guard';
 import { SupplierFactsService } from './storefront/supplier-facts.service';
@@ -22,6 +24,12 @@ import { SupplierSyncController } from './supplier-sync.controller';
  * article-number lookup and the supplier facts of a product page. Reads
  * only, behind their own guard (a neutral 404 without the app).
  *
+ * Import writer (plans/namez-business/PHASE2-DESIGN.md, sections 9.2 and
+ * 17): the run service also queues an APPLY run after its coded checks, and
+ * two more owner services read and edit the app's own ledger rows (models,
+ * category mapping). Still no executor, no planner and no writer here: shop
+ * products are written by the runner process only.
+ *
  * Prisma, Crypto, Security (ReauthService, SecurityAuditService) and
  * StoreApps (RequireAppGuard's service) are global modules.
  */
@@ -31,6 +39,8 @@ import { SupplierSyncController } from './supplier-sync.controller';
     ConnectorRegistry,
     SupplierConnectionService,
     SupplierRunsService,
+    SupplierModelsService,
+    SupplierCategoriesService,
     SupplierSyncAvailableGuard,
     SupplierGoService,
     SupplierFactsService,

@@ -18,7 +18,9 @@ import {
   MAX_DETAIL_BATCH,
   MAX_PAUSE_MS,
   MAX_WAREHOUSES,
+  MAX_WRITE_PAUSE_MS,
   MIN_PAUSE_MS,
+  MIN_WRITE_PAUSE_MS,
 } from '../supplier-sync.constants';
 
 // Only type and length validators: a validation message names the property
@@ -83,6 +85,25 @@ export class ConnectionConfigDto {
   @Min(1)
   @Max(MAX_DETAIL_BATCH)
   detail_batch?: number;
+
+  // -- Import writer (PHASE2-DESIGN 9.2) --------------------------------------
+
+  /**
+   * Platform category every imported product is filed under; null clears
+   * it. That it names an active category is checked in the service.
+   */
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  platform_category_id?: string | null;
+
+  /** Pause between two model transactions of an apply, in ms. */
+  @IsOptional()
+  @IsInt()
+  @Min(MIN_WRITE_PAUSE_MS)
+  @Max(MAX_WRITE_PAUSE_MS)
+  write_pause_ms?: number;
 }
 
 /** PUT /stores/my/supplier-sync/connection (+ step-up when a login is sent). */

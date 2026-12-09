@@ -3927,10 +3927,11 @@ model SupplierConnection {
   created_at         DateTime  @default(now())
   updated_at         DateTime  @updatedAt
 
-  runs       SupplierSyncRun[]
-  models     SupplierModel[]
-  variants   SupplierVariant[]
-  categories SupplierCategoryMap[]
+  runs             SupplierSyncRun[]
+  models           SupplierModel[]
+  variants         SupplierVariant[]
+  categories       SupplierCategoryMap[]
+  auto_collections SupplierAutoCollection[]
 
   @@unique([store_id, connector_key])
 }
@@ -4026,12 +4027,29 @@ model SupplierModel {
   // measure_images, measures, category_ids, collections, outlet, ...}.
   raw              Json
   variant_count    Int      @default(0)
-  // 'ACTIVE' | 'MISSING'. Later: ARCHIVED | EXCLUDED.
+  // 'ACTIVE' | 'MISSING' | 'ARCHIVED' | 'EXCLUDED'. A fetch that sees the
+  // model writes 'ACTIVE' again: what the import decided is kept in `applied`.
   state            String   @default("ACTIVE") @db.VarChar(12)
   missing_count    Int      @default(0)
   first_seen_run_id String?
   last_seen_run_id  String?
   last_seen_at     DateTime @default(now())
+  // -- import writer (plans/namez-business/PHASE2-DESIGN.md, section 4) --
+  // The shop product written for this model. A plain id on purpose: no
+  // foreign key, so no lock and no referential check on the shop table. An
+  // id whose row is gone means the owner deleted the product.
+  product_id       String?
+  // Hash of the managed product state as last written.
+  applied_hash     String?  @db.VarChar(64)
+  // What the import last wrote (apply/apply.types.ts, AppliedState).
+  applied          Json?
+  // Field groups the owner has edited: {<group>: {at, run_id}}.
+  locks            Json?
+  applied_at       DateTime?
+  // Outcome of the model in its last apply run: CREATE | UPDATE | UNCHANGED
+  // | SKIP | ERROR | ARCHIVE | RESTORE. The counts of a run are read from here.
+  last_apply_run_id String?
+  last_apply_action String? @db.VarChar(12)
   created_at       DateTime @default(now())
   updated_at       DateTime @updatedAt
 
@@ -4041,6 +4059,7 @@ model SupplierModel {
   @@index([store_id])
   @@index([connection_id, model_id])
   @@index([connection_id, sibling_key])
+  @@index([product_id])
 }
 
 // Ledger row per supplier variant (one future ProductVariant).
@@ -4074,6 +4093,10 @@ model SupplierVariant {
   state            String   @default("ACTIVE") @db.VarChar(12)
   last_seen_run_id String?
   last_seen_at     DateTime @default(now())
+  // The shop variant written for this row (plain id, no foreign key).
+  variant_id       String?
+  // True when the import, not the owner, set the shop variant inactive.
+  sync_deactivated Boolean?
   created_at       DateTime @default(now())
   updated_at       DateTime @updatedAt
 
@@ -4083,7 +4106,7 @@ model SupplierVariant {
   @@index([connection_id, model_code])
 }
 
-// Supplier category (the mapping to a collection is added in phase 2).
+// Supplier category and its mapping to a collection of the store.
 model SupplierCategoryMap {
   id               String   @id @default(uuid())
   connection_id    String
@@ -4100,12 +4123,40 @@ model SupplierCategoryMap {
   // 'ACTIVE' | 'MISSING'
   state            String   @default("ACTIVE") @db.VarChar(12)
   last_seen_run_id String?
+  // The collection of the store (plain id, no foreign key).
+  creator_category_id String?
+  // null = 'AUTO' (the import creates and maintains the collection) |
+  // 'MAPPED' (the owner chose an existing collection) | 'IGNORED'.
+  mode             String?  @db.VarChar(8)
+  // Hash of the name and parent the import last wrote to the collection.
+  applied_hash     String?  @db.VarChar(64)
   created_at       DateTime @default(now())
   updated_at       DateTime @updatedAt
 
   connection SupplierConnection @relation(fields: [connection_id], references: [id], onDelete: Cascade)
 
   @@unique([connection_id, supplier_cat_id])
+}
+
+// Collections the import derives from a rule, not from a supplier category:
+// the brand and audience groups (rule_key 'brands', 'brand:roly',
+// 'audience:kids', ...). Its own table, so the sweep that marks unseen
+// supplier categories MISSING never touches a rule row.
+model SupplierAutoCollection {
+  id                  String   @id @default(uuid())
+  connection_id       String
+  store_id            String
+  rule_key            String   @db.VarChar(64)
+  // The collection of the store (plain id, no foreign key).
+  creator_category_id String?
+  // Hash of the name and parent the import last wrote to the collection.
+  applied_hash        String?  @db.VarChar(64)
+  created_at          DateTime @default(now())
+  updated_at          DateTime @updatedAt
+
+  connection SupplierConnection @relation(fields: [connection_id], references: [id], onDelete: Cascade)
+
+  @@unique([connection_id, rule_key])
 }
 
 // -- catalog_quote app: quote requests ----------------------------------------

@@ -651,6 +651,37 @@ describe('dry run on the WSCLIENTS connector (in memory)', () => {
       expect(issuesOf(id, 'MISSING_SWEEP_SKIPPED')).toHaveLength(1);
     });
 
+    it('an import that wrote from the ledger is not "the read before": a short list after it still marks nothing (R1)', async () => {
+      const first = await fullRun();
+      // What SupplierRunsService queues for `source: 'ledger'`: a SUCCEEDED
+      // run without a model limit that made no read (no list count).
+      db.runs.push({
+        id: 'run-ledger-apply',
+        connection_id: CONNECTION,
+        store_id: STORE,
+        mode: 'APPLY',
+        status: 'SUCCEEDED',
+        claimed_by: null,
+        options: {
+          ...(runRow(first.id).options as Json),
+          source: 'ledger',
+        },
+        cursor: null,
+        stats: { listed: 0, calls: { total: 0 } },
+        progress: null,
+        issue_count: 0,
+        cancel_requested_at: null,
+        attempt: 1,
+      });
+      const ids = db.models
+        .map((x) => String(x.model_id))
+        .slice(0, Math.ceil(keptModels / 4));
+      for (const modelId of ids) fake.removedModels.add(modelId);
+      const { result } = await fullRun();
+      expect(result.stats.missing_sweep).toBe('short_list');
+      expect(db.models.filter((x) => x.state === 'MISSING')).toEqual([]);
+    });
+
     it('a run whose connection settings differ from the ones it was queued with stops before any call', async () => {
       const id = queue({}, { environment: 'development' });
       const before = fake.count();

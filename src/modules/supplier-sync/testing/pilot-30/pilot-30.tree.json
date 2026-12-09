@@ -1,0 +1,399 @@
+{
+ "notice": "INVENTED DATA in the DOCUMENTED shapes. Built from the supplier Swagger schemas and manual by generate.mjs; no value was ever compared with real data, and no real model text, price, EAN or login is in here. There are no prices in this file.",
+ "langs": [
+  "en-GB",
+  "nb-NO"
+ ],
+ "answers": {
+  "roly": {
+   "en-GB": [
+    {
+     "category": "T-shirts",
+     "id": "100",
+     "models": "7",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "1",
+     "subcategories": [
+      {
+       "category": "Short sleeve",
+       "id": "110",
+       "models": "7",
+       "parentCategory": "T-shirts",
+       "parentId": "100",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Polo shirts",
+     "id": "200",
+     "models": "6",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "2",
+     "subcategories": [
+      {
+       "category": "Classic polos",
+       "id": "210",
+       "models": "6",
+       "parentCategory": "Polo shirts",
+       "parentId": "200",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Sweatshirts",
+     "id": "300",
+     "models": "6",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "3",
+     "subcategories": [
+      {
+       "category": "Hooded",
+       "id": "310",
+       "models": "6",
+       "parentCategory": "Sweatshirts",
+       "parentId": "300",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Jackets",
+     "id": "400",
+     "models": "2",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "4",
+     "subcategories": []
+    },
+    {
+     "category": "Trousers",
+     "id": "450",
+     "models": "3",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "5",
+     "subcategories": [
+      {
+       "category": "Sport trousers",
+       "id": "460",
+       "models": "2",
+       "parentCategory": "Trousers",
+       "parentId": "450",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Special lines",
+     "id": "900",
+     "models": "1",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "6",
+     "subcategories": [
+      {
+       "category": "Limited",
+       "id": "910",
+       "models": "1",
+       "parentCategory": "Special lines",
+       "parentId": "900",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": [
+        {
+         "category": "Capsule",
+         "id": "920",
+         "models": "1",
+         "parentCategory": "Limited",
+         "parentId": "910",
+         "brand": "roly",
+         "branchorder": "1",
+         "subcategories": [
+          {
+           "category": "Archive",
+           "id": "930",
+           "models": "1",
+           "parentCategory": "Capsule",
+           "parentId": "920",
+           "brand": "roly",
+           "branchorder": "1",
+           "subcategories": [
+            {
+             "category": "Vault",
+             "id": "940",
+             "models": "1",
+             "parentCategory": "Archive",
+             "parentId": "930",
+             "brand": "roly",
+             "branchorder": "1",
+             "subcategories": []
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "nb-NO": [
+    {
+     "category": "T-skjorter",
+     "id": "100",
+     "models": "7",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "1",
+     "subcategories": [
+      {
+       "category": "Kort erm",
+       "id": "110",
+       "models": "7",
+       "parentCategory": "T-skjorter",
+       "parentId": "100",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Piqueskjorter",
+     "id": "200",
+     "models": "6",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "2",
+     "subcategories": [
+      {
+       "category": "Klassiske pique",
+       "id": "210",
+       "models": "6",
+       "parentCategory": "Piqueskjorter",
+       "parentId": "200",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Gensere",
+     "id": "300",
+     "models": "6",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "3",
+     "subcategories": [
+      {
+       "category": "Med hette",
+       "id": "310",
+       "models": "6",
+       "parentCategory": "Gensere",
+       "parentId": "300",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Jakker",
+     "id": "400",
+     "models": "2",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "4",
+     "subcategories": []
+    },
+    {
+     "category": "Bukser",
+     "id": "450",
+     "models": "3",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "5",
+     "subcategories": [
+      {
+       "category": "Sportsbukser",
+       "id": "460",
+       "models": "2",
+       "parentCategory": "Bukser",
+       "parentId": "450",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Spesialserier",
+     "id": "900",
+     "models": "1",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "roly",
+     "branchorder": "6",
+     "subcategories": [
+      {
+       "category": "Begrenset",
+       "id": "910",
+       "models": "1",
+       "parentCategory": "Spesialserier",
+       "parentId": "900",
+       "brand": "roly",
+       "branchorder": "1",
+       "subcategories": [
+        {
+         "category": "Kapsel",
+         "id": "920",
+         "models": "1",
+         "parentCategory": "Begrenset",
+         "parentId": "910",
+         "brand": "roly",
+         "branchorder": "1",
+         "subcategories": [
+          {
+           "category": "Arkiv",
+           "id": "930",
+           "models": "1",
+           "parentCategory": "Kapsel",
+           "parentId": "920",
+           "brand": "roly",
+           "branchorder": "1",
+           "subcategories": [
+            {
+             "category": "Hvelv",
+             "id": "940",
+             "models": "1",
+             "parentCategory": "Arkiv",
+             "parentId": "930",
+             "brand": "roly",
+             "branchorder": "1",
+             "subcategories": []
+            }
+           ]
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  "stamina": {
+   "en-GB": [
+    {
+     "category": "Bags",
+     "id": "500",
+     "models": "2",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "stamina",
+     "branchorder": "1",
+     "subcategories": [
+      {
+       "category": "Backpacks",
+       "id": "510",
+       "models": "2",
+       "parentCategory": "Bags",
+       "parentId": "500",
+       "brand": "stamina",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Caps",
+     "id": "600",
+     "models": "2",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "stamina",
+     "branchorder": "2",
+     "subcategories": []
+    },
+    {
+     "category": "Mugs",
+     "id": "700",
+     "models": "2",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "stamina",
+     "branchorder": "3",
+     "subcategories": []
+    }
+   ],
+   "nb-NO": [
+    {
+     "category": "Bags",
+     "id": "500",
+     "models": "2",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "stamina",
+     "branchorder": "1",
+     "subcategories": [
+      {
+       "category": "Backpacks",
+       "id": "510",
+       "models": "2",
+       "parentCategory": "Bags",
+       "parentId": "500",
+       "brand": "stamina",
+       "branchorder": "1",
+       "subcategories": []
+      }
+     ]
+    },
+    {
+     "category": "Caps",
+     "id": "600",
+     "models": "2",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "stamina",
+     "branchorder": "2",
+     "subcategories": []
+    },
+    {
+     "category": "Mugs",
+     "id": "700",
+     "models": "2",
+     "parentCategory": null,
+     "parentId": null,
+     "brand": "stamina",
+     "branchorder": "3",
+     "subcategories": []
+    }
+   ]
+  }
+ }
+}

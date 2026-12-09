@@ -38,6 +38,7 @@ import {
   CURSOR_MAX_BYTES,
   MAX_CALLS_PER_RUN,
   MAX_ISSUES_PER_RUN,
+  RUN_MODE_APPLY,
   type ConnectionConfig,
   type FetchMode,
   type IssueLevel,
@@ -472,11 +473,15 @@ export class DryRunExecutor {
       },
       orderBy: { created_at: 'desc' },
       take: 20,
-      select: { options: true, stats: true },
+      select: { mode: true, options: true, stats: true },
     });
     for (const row of rows) {
       const o = (row.options ?? {}) as Record<string, unknown>;
       if (typeof o.model_limit === 'number' && o.model_limit > 0) continue;
+      // An import that wrote from the stored ledger made no read: its list
+      // count is zero and must never stand in for "the read before" (the
+      // short-list rule of the sweep would compare with nothing, R1).
+      if (row.mode === RUN_MODE_APPLY && o.source === 'ledger') continue;
       const queued = storedRunSettings(row.options);
       const stats = (row.stats ?? {}) as { listed?: unknown; read?: unknown };
       // What the run itself recorded at its end comes first; a run stored

@@ -48,6 +48,8 @@ const STORE_B = 'nb-p1-store-b';
 const TABLES = [
   'SupplierSyncIssue',
   'SupplierSyncRun',
+  // Added by the import writer (phase 2 migration).
+  'SupplierAutoCollection',
   'SupplierVariant',
   'SupplierModel',
   'SupplierCategoryMap',
@@ -209,7 +211,7 @@ describeDb('supplier ledger and dry run on the database', () => {
   });
 
   describe('L1: the migration', () => {
-    it('created the six tables and the partial unique index', async () => {
+    it('created the seven tables and the partial unique index', async () => {
       const tables = await prisma.$queryRawUnsafe<{ tablename: string }[]>(
         `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'Supplier%' AND tablename NOT LIKE 'SupplierListing%'`,
       );
@@ -233,7 +235,9 @@ describeDb('supplier ledger and dry run on the database', () => {
       const ours = fks.filter(
         (f) => TABLES.includes(names(f.src)) || TABLES.includes(names(f.dst)),
       );
-      expect(ours).toHaveLength(5);
+      // Five of the ledger migration, one of the import writer's table
+      // (SupplierAutoCollection -> SupplierConnection).
+      expect(ours).toHaveLength(6);
       for (const f of ours) {
         expect(TABLES).toContain(names(f.src));
         expect(TABLES).toContain(names(f.dst));

@@ -35,6 +35,8 @@ import {
   PRICE_BASES,
   PRICE_TIERS,
   RUNNER_SEEN_WINDOW_MS,
+  SYNC_JOB_NAME,
+  SYNC_PROCESS_SEEN_WINDOW_MS,
   VERIFY_COOLDOWN_MS,
   type ConnectionConfig,
 } from '../supplier-sync.constants';
@@ -59,7 +61,14 @@ import {
 export interface SupplierOverview {
   connectors: ConnectorView[];
   connection: ConnectionView | null;
+  /** Last heartbeat of a run of this connection (a hand-started runner too). */
   runner: { last_seen_at: Date | null; seen_recently: boolean };
+  /**
+   * The beacon of the sync process in loop mode (one row per instance in the
+   * platform's worker status table). Not per store: it says whether queued
+   * runs are picked up at all.
+   */
+  sync_process: { last_seen_at: Date | null; seen_recently: boolean };
   active_run: RunView | null;
   last_finished_run: RunView | null;
 }
@@ -243,6 +252,38 @@ export class SupplierConnectionService {
     if (active > 0) throw this.busy();
   }
 
+  /** When the sync process last ticked (any instance); one small read. */
+  private async syncProcess(): Promise<SupplierOverview['sync_process']> {
+    const tick = await this.prisma.opsJobTick.aggregate({
+      where: { job: SYNC_JOB_NAME },
+      _max: { ticked_at: true },
+    });
+    const at = tick._max.ticked_at ?? null;
+    return {
+      last_seen_at: at,
+      seen_recently:
+        at !== null && Date.now() - at.getTime() < SYNC_PROCESS_SEEN_WINDOW_MS,
+    };
+  }
+
+  /**
+   * The platform category of the import must exist and be active when it is
+   * chosen (an apply checks it again before it is queued).
+   */
+  private async assertPlatformCategory(id: string): Promise<void> {
+    const category = await this.prisma.category.findUnique({
+      where: { id },
+      select: { is_active: true },
+    });
+    if (!category?.is_active) {
+      throw new BadRequestException({
+        code: 'SUPPLIER_CONFIG_INVALID',
+        message: 'Invalid supplier setting: platform_category_id',
+        field: 'platform_category_id',
+      });
+    }
+  }
+
   // -- Routes ----------------------------------------------------------------
 
   async overview(storeId: string): Promise<SupplierOverview> {
@@ -254,11 +295,12 @@ export class SupplierConnectionService {
         connectors,
         connection: null,
         runner: { last_seen_at: null, seen_recently: false },
+        sync_process: await this.syncProcess(),
         active_run: null,
         last_finished_run: null,
       };
     }
-    const [active, finished, beat] = await Promise.all([
+    const [active, finished, beat, syncProcess] = await Promise.all([
       this.prisma.supplierSyncRun.findFirst({
         where: { connection_id: row.id, status: { in: ACTIVE_RUN_STATUSES } },
         orderBy: { created_at: 'desc' },
@@ -276,6 +318,7 @@ export class SupplierConnectionService {
         where: { connection_id: row.id },
         _max: { heartbeat_at: true },
       }),
+      this.syncProcess(),
     ]);
     const lastSeen = beat._max.heartbeat_at ?? null;
     return {
@@ -287,6 +330,7 @@ export class SupplierConnectionService {
           lastSeen !== null &&
           Date.now() - lastSeen.getTime() < RUNNER_SEEN_WINDOW_MS,
       },
+      sync_process: syncProcess,
       active_run: active ? toRunView(active) : null,
       last_finished_run: finished ? toRunView(finished) : null,
     };
@@ -363,8 +407,21 @@ export class SupplierConnectionService {
         canonicalJson(config);
     if (existing && (withCredentials || configChanged)) {
       // The login and the settings of a queued or running run must not
-      // change under it.
+      // change under it. The two import settings (platform category, write
+      // pause) are part of the config, so they are refused here as well.
       await this.assertNoActiveRun(existing.id);
+    }
+    // A newly chosen platform category is checked; a stored one is not
+    // checked again on every unrelated save.
+    const chosenCategory = config.platform_category_id ?? null;
+    if (
+      chosenCategory !== null &&
+      chosenCategory !==
+        (existing
+          ? (resolveConfig(existing.config, caps).platform_category_id ?? null)
+          : null)
+    ) {
+      await this.assertPlatformCategory(chosenCategory);
     }
 
     if (withCredentials) {

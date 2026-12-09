@@ -1,29 +1,40 @@
 import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import { PrismaService } from '../../../prisma/prisma.service';
+import { SYNC_WORKER_ENV } from '../supplier-sync.constants';
+import { registerSyncTickSink } from './job-tick.sink';
+import { RUNNER_USAGE, parseRunnerArgs, syncWorkerOn } from './runner-args';
 import { SupplierRunner } from './supplier-runner';
 import { SupplierRunnerModule } from './supplier-runner.module';
 
 /**
- * Entry of the supplier sync runner (design 3.2). Started by hand by the
- * platform operator:
+ * Entry of the supplier sync runner (PHASE1-DESIGN 3.2, PHASE2-DESIGN 13).
  *
  *   npm run supplier:runner              claim at most one QUEUED run, exit
  *   npm run supplier:runner -- --run=ID  only that run
+ *   npm run supplier:sync                the sync process: pass, wait, pass
  *
  * Its own process: no HTTP port, a minimal Nest context (NOT AppModule), a
- * bounded heap (--max-old-space-size=768 in the npm script, as plan 3.4 sets for the sync process). On SIGTERM /
+ * bounded heap (--max-old-space-size=768 in the npm scripts). On SIGTERM /
  * SIGINT the run is handed back (QUEUED, cursor kept) and the process exits.
+ *
+ * `--loop` starts only when SUPPLIER_SYNC_WORKER is exactly `on` in the
+ * environment of this process: otherwise one log line and exit code 0,
+ * before anything is loaded or connected. The two hand modes do not ask.
  */
 async function main(): Promise<number> {
   const logger = new Logger('SupplierRunnerMain');
-  const args = process.argv.slice(2);
-  const runArg = args.find((a) => a.startsWith('--run='));
-  const runId = runArg ? runArg.slice('--run='.length).trim() : undefined;
-  const unknown = args.filter((a) => a !== '--once' && !a.startsWith('--run='));
-  if (unknown.length || (runArg && !runId)) {
-    logger.error('Usage: supplier-runner [--once] [--run=<run id>]');
+  const args = parseRunnerArgs(process.argv.slice(2));
+  if (!args.ok) {
+    logger.error(RUNNER_USAGE);
     return 2;
+  }
+  if (args.mode === 'loop' && !syncWorkerOn(process.env)) {
+    logger.log(
+      `${SYNC_WORKER_ENV} is not "on": the sync process does not start.`,
+    );
+    return 0;
   }
 
   const app = await NestFactory.createApplicationContext(SupplierRunnerModule, {
@@ -33,13 +44,25 @@ async function main(): Promise<number> {
   const stop = () => controller.abort('shutdown');
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
+  const runner = app.get(SupplierRunner);
+  let removeSink: (() => void) | null = null;
   try {
-    const result = await app
-      .get(SupplierRunner)
-      .runOnce({ runId, signal: controller.signal });
+    if (args.mode === 'loop') {
+      removeSink = registerSyncTickSink(app.get(PrismaService));
+      logger.log('Sync process started.');
+      const { passes } = await runner.runLoop({ signal: controller.signal });
+      logger.log(`Sync process stopped after ${passes} pass(es).`);
+      return 0;
+    }
+    const result = await runner.runOnce({
+      runId: args.runId,
+      signal: controller.signal,
+    });
     if (result.outcome === 'idle') logger.log('No queued run.');
     return result.outcome === 'finished' && result.status === 'FAILED' ? 1 : 0;
   } finally {
+    removeSink?.();
+    // Closing the context flushes a storefront revalidation still waiting.
     await app.close();
   }
 }

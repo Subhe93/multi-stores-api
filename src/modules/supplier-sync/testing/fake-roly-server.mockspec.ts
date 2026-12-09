@@ -196,6 +196,22 @@ function parseForm(
   return null;
 }
 
+/**
+ * Other answers for the fake than the documented fixture files: the same
+ * calls and checks, another catalogue. Used by the apply end-to-end spec to
+ * serve the invented 30-model pilot (testing/pilot-30).
+ */
+export interface FakeRolySource {
+  /** Language -> catalogue rows. An unknown language answers the first one. */
+  catalog: Record<string, Row[]>;
+  /** Brand -> model ids of its list. */
+  modelIds: { roly: string[]; stamina: string[] };
+  /** The category tree answer of a brand in a language. */
+  tree(brand: string, lang: string): unknown;
+  /** Rows of the price list call (may be empty: no variant gets a price). */
+  pricelist: Row[];
+}
+
 export class FakeRoly {
   readonly calls: RecordedCall[] = [];
   /** `host:port` of every request the client put on the wire. */
@@ -229,16 +245,22 @@ export class FakeRoly {
   private readonly modelIds: Record<string, string[]>;
   private readonly brandOfSku = new Map<string, string>();
 
-  constructor() {
-    for (const lang of manifest().langs) {
-      this.catalog[lang] = readFixture<{ item: Row[] }>(
-        `catalog.${lang}.documented.json`,
-      ).item;
+  constructor(private readonly source?: FakeRolySource) {
+    if (source) {
+      Object.assign(this.catalog, source.catalog);
+      this.catalog['en-GB'] ??= Object.values(source.catalog)[0] ?? [];
+      this.modelIds = source.modelIds;
+    } else {
+      for (const lang of manifest().langs) {
+        this.catalog[lang] = readFixture<{ item: Row[] }>(
+          `catalog.${lang}.documented.json`,
+        ).item;
+      }
+      this.modelIds = {
+        roly: readFixture<string[]>('models.roly.documented.json'),
+        stamina: readFixture<string[]>('models.stamina.documented.json'),
+      };
     }
-    this.modelIds = {
-      roly: readFixture<string[]>('models.roly.documented.json'),
-      stamina: readFixture<string[]>('models.stamina.documented.json'),
-    };
     for (const row of this.catalog['en-GB']) {
       this.brandOfSku.set(String(row.itemcode), String(row.originalbrand));
     }
@@ -453,7 +475,9 @@ export class FakeRoly {
         : 'en-GB';
       json(
         200,
-        readFixture(`tree.${query.brand}.${lang}.documented.json`),
+        this.source
+          ? this.source.tree(query.brand, lang)
+          : readFixture(`tree.${query.brand}.${lang}.documented.json`),
         gzip,
       );
       return;
@@ -464,7 +488,10 @@ export class FakeRoly {
         json(400, { message: 'Incorrect parameter' });
         return;
       }
-      const rows = readFixture<Row[]>('pricelist.documented.json')
+      const rows = (
+        this.source?.pricelist ??
+        readFixture<Row[]>('pricelist.documented.json')
+      )
         .filter((p) => {
           const sku = String(p.Productcode);
           const outlet = String(p.Outlet) === '1';

@@ -6,8 +6,11 @@ import type { SupplierConnector } from './connectors/supplier-connector';
 import {
   DEFAULT_DETAIL_BATCH,
   DEFAULT_PAUSE_MS,
+  DEFAULT_WRITE_PAUSE_MS,
   FETCH_MODES,
   MAX_WAREHOUSES,
+  MAX_WRITE_PAUSE_MS,
+  MIN_WRITE_PAUSE_MS,
   PRICE_BASES,
   PRICE_TIERS,
   type ConnectionConfig,
@@ -176,6 +179,9 @@ export function toConnectorView(connector: SupplierConnector): ConnectorView {
   };
 }
 
+/** Longest id the setting `platform_category_id` may hold. */
+export const PLATFORM_CATEGORY_ID_MAX = 64;
+
 const oneOf = <T extends string>(
   value: unknown,
   list: readonly T[],
@@ -234,6 +240,20 @@ export function resolveConfig(
             Math.max(1, Math.floor(o.detail_batch)),
           )
         : Math.min(caps.detailBatchSize, DEFAULT_DETAIL_BATCH),
+    // Import writer (PHASE2-DESIGN 9.2): null until the owner chose one.
+    platform_category_id:
+      typeof o.platform_category_id === 'string' &&
+      o.platform_category_id.length > 0 &&
+      o.platform_category_id.length <= PLATFORM_CATEGORY_ID_MAX
+        ? o.platform_category_id
+        : null,
+    write_pause_ms:
+      typeof o.write_pause_ms === 'number' && Number.isFinite(o.write_pause_ms)
+        ? Math.min(
+            MAX_WRITE_PAUSE_MS,
+            Math.max(MIN_WRITE_PAUSE_MS, Math.floor(o.write_pause_ms)),
+          )
+        : DEFAULT_WRITE_PAUSE_MS,
   };
 }
 

@@ -22,9 +22,13 @@ import { UserThrottlerGuard } from '../../common/guards/user-throttler.guard';
 import { VerifiedAccountGuard } from '../../common/guards/verified-account.guard';
 import { STORE_APPS } from '../../common/store-apps/store-apps.registry';
 import type { StoreAppsService } from '../store-apps/store-apps.service';
+import type { SupplierCategoriesService } from './categories/supplier-categories.service';
 import type { SupplierConnectionService } from './connection/supplier-connection.service';
+import { UpdateCategoryMapDto } from './dto/categories.dto';
 import { SaveConnectionDto } from './dto/connection.dto';
+import { ModelsQueryDto, UnlockModelDto } from './dto/models.dto';
 import { StartRunDto } from './dto/run.dto';
+import type { SupplierModelsService } from './models/supplier-models.service';
 import type { SupplierRunsService } from './runs/supplier-runs.service';
 import { SupplierSyncController } from './supplier-sync.controller';
 import { FAKE_PASSWORD, FAKE_USER } from './testing/fake-roly-server.mockspec';
@@ -52,6 +56,21 @@ const ROUTES: [Handler, RequestMethod, string, number | undefined][] = [
   ['report', RequestMethod.GET, 'runs/:id/report', undefined],
   ['issues', RequestMethod.GET, 'runs/:id/issues', undefined],
   ['cancel', RequestMethod.POST, 'runs/:id/cancel', 200],
+  // Import writer (PHASE2-DESIGN 17).
+  ['listModels', RequestMethod.GET, 'models', undefined],
+  ['excludeModel', RequestMethod.POST, 'models/:code/exclude', 200],
+  ['includeModel', RequestMethod.POST, 'models/:code/include', 200],
+  ['unlockModel', RequestMethod.POST, 'models/:code/unlock', 200],
+  ['listCategories', RequestMethod.GET, 'categories', undefined],
+  ['updateCategory', RequestMethod.PUT, 'categories/:id', undefined],
+];
+
+/** The owner actions of the import writer: one per click. */
+const MAPPING_ACTIONS: Handler[] = [
+  'excludeModel',
+  'includeModel',
+  'unlockModel',
+  'updateCategory',
 ];
 
 describe('SupplierSyncController', () => {
@@ -82,7 +101,7 @@ describe('SupplierSyncController', () => {
       );
     });
 
-    it('declares exactly the ten routes of the design, none without the class gates', () => {
+    it('declares exactly the sixteen routes of the designs, none without the class gates', () => {
       const handlers = Object.getOwnPropertyNames(proto).filter(
         (n) =>
           n !== 'constructor' && Reflect.hasMetadata(PATH_METADATA, proto[n]),
@@ -117,6 +136,44 @@ describe('SupplierSyncController', () => {
         );
         expect(Reflect.getMetadata('THROTTLER:TTLdefault', proto[name])).toBe(
           60000,
+        );
+      }
+    });
+
+    it('throttles the owner actions on models and categories per user', () => {
+      for (const name of MAPPING_ACTIONS) {
+        const guards = Reflect.getMetadata(
+          GUARDS_METADATA,
+          proto[name],
+        ) as unknown[];
+        expect(guards).toContain(UserThrottlerGuard);
+        expect(Reflect.getMetadata('THROTTLER:LIMITdefault', proto[name])).toBe(
+          60,
+        );
+        expect(Reflect.getMetadata('THROTTLER:TTLdefault', proto[name])).toBe(
+          60000,
+        );
+      }
+    });
+
+    it('puts the new routes behind the same class gates: no handler has its own guard list that drops them', () => {
+      // Class guards always run before handler guards; a handler can only
+      // add one. The new handlers add the throttler and nothing else.
+      for (const name of [
+        'listModels',
+        'listCategories',
+        ...MAPPING_ACTIONS,
+      ] as Handler[]) {
+        const own = (Reflect.getMetadata(GUARDS_METADATA, proto[name]) ??
+          []) as unknown[];
+        expect(own.filter((g) => g !== UserThrottlerGuard)).toEqual([]);
+        expect(Reflect.getMetadata(ROLES_KEY, proto[name])).toBeUndefined();
+        expect(
+          Reflect.getMetadata(REQUIRE_APP_KEY, proto[name]),
+        ).toBeUndefined();
+        // The store comes from the guard, never from the path.
+        expect(Reflect.getMetadata(PATH_METADATA, proto[name])).not.toMatch(
+          /store/i,
         );
       }
     });
@@ -207,9 +264,21 @@ describe('SupplierSyncController', () => {
       issues: jest.fn().mockResolvedValue('issues'),
       cancel: jest.fn().mockResolvedValue('cancelled'),
     };
+    const models = {
+      list: jest.fn().mockResolvedValue('models'),
+      exclude: jest.fn().mockResolvedValue('excluded'),
+      include: jest.fn().mockResolvedValue('included'),
+      unlock: jest.fn().mockResolvedValue('unlocked'),
+    };
+    const categories = {
+      list: jest.fn().mockResolvedValue('categories'),
+      update: jest.fn().mockResolvedValue('category'),
+    };
     const controller = new SupplierSyncController(
       connection as unknown as SupplierConnectionService,
       runs as unknown as SupplierRunsService,
+      models as unknown as SupplierModelsService,
+      categories as unknown as SupplierCategoriesService,
     );
     const user = { id: 'user-1' } as never;
     const meta = { ip: '203.0.113.9' } as never;
@@ -253,6 +322,52 @@ describe('SupplierSyncController', () => {
       expect(runs.report).toHaveBeenCalledWith('s1', 'r1');
       expect(runs.issues).toHaveBeenCalledWith('s1', 'r1', { level: 'WARN' });
       expect(runs.cancel).toHaveBeenCalledWith('s1', 'r1');
+    });
+
+    it('passes the guard-resolved store to the models and categories services', async () => {
+      await expect(
+        controller.listModels('s1', { state: 'EXCLUDED', page: 2 }),
+      ).resolves.toBe('models');
+      await expect(controller.excludeModel('s1', 'CA6554')).resolves.toBe(
+        'excluded',
+      );
+      await expect(controller.includeModel('s1', 'CA6554')).resolves.toBe(
+        'included',
+      );
+      await expect(
+        controller.unlockModel('s1', 'CA6554', { field: 'title' }),
+      ).resolves.toBe('unlocked');
+      await expect(controller.listCategories('s1')).resolves.toBe('categories');
+      await expect(
+        controller.updateCategory('s1', '10', {
+          mode: 'MAPPED',
+          creator_category_id: 'col-1',
+          store_id: 'dropped',
+        } as never),
+      ).resolves.toBe('category');
+
+      expect(models.list).toHaveBeenCalledWith('s1', {
+        state: 'EXCLUDED',
+        page: 2,
+      });
+      expect(models.exclude).toHaveBeenCalledWith('s1', 'CA6554');
+      expect(models.include).toHaveBeenCalledWith('s1', 'CA6554');
+      expect(models.unlock).toHaveBeenCalledWith('s1', 'CA6554', 'title');
+      expect(categories.list).toHaveBeenCalledWith('s1');
+      expect(categories.update).toHaveBeenCalledWith('s1', '10', {
+        mode: 'MAPPED',
+        creator_category_id: 'col-1',
+      });
+    });
+
+    it('queues an apply through the same route as a dry run', async () => {
+      const dto = {
+        kind: 'IMPORT',
+        mode: 'APPLY',
+        options: { source: 'ledger', model_codes: ['CA6554'] },
+      } as StartRunDto;
+      await controller.startRun('user-1', 's1', dto);
+      expect(runs.start).toHaveBeenLastCalledWith('user-1', 's1', dto);
     });
   });
 
@@ -342,6 +457,34 @@ describe('SupplierSyncController', () => {
       }
     });
 
+    it('takes the two settings of the import writer, bounded', async () => {
+      const save = (config: object) =>
+        errorsOf(SaveConnectionDto, { connector_key: 'roly', config });
+      for (const config of [
+        { platform_category_id: 'c'.repeat(64), write_pause_ms: 0 },
+        { write_pause_ms: 2000 },
+        // Null clears the chosen category.
+        { platform_category_id: null },
+      ]) {
+        expect(await save(config)).toEqual([]);
+      }
+      for (const config of [
+        { platform_category_id: 'c'.repeat(65) },
+        { platform_category_id: '' },
+        { platform_category_id: 7 },
+        { platform_category_id: ['cat-1'] },
+        { write_pause_ms: -1 },
+        { write_pause_ms: 2001 },
+        { write_pause_ms: 1.5 },
+        { write_pause_ms: '50' },
+        // Not settings of the connection.
+        { creator_id: 'x' },
+        { category_id: 'x' },
+      ]) {
+        expect((await save(config)).length).toBeGreaterThan(0);
+      }
+    });
+
     it('never repeats a sent value in a validation message', async () => {
       const errors = await errorsOf(SaveConnectionDto, {
         connector_key: 'roly',
@@ -357,7 +500,7 @@ describe('SupplierSyncController', () => {
       expect(text).not.toContain(FAKE_PASSWORD);
     });
 
-    it('accepts only a dry-run import and bounded run options', async () => {
+    it('accepts only an import, as a dry run or an apply, and bounded run options', async () => {
       expect(
         await errorsOf(StartRunDto, { kind: 'IMPORT', mode: 'DRY_RUN' }),
       ).toEqual([]);
@@ -380,8 +523,62 @@ describe('SupplierSyncController', () => {
           options: { outlet: 'include' },
         }),
       ).toEqual([]);
+      // The import writer: mode APPLY and its six options.
+      expect(
+        await errorsOf(StartRunDto, { kind: 'IMPORT', mode: 'APPLY' }),
+      ).toEqual([]);
+      for (const mode of ['DRY_RUN', 'APPLY']) {
+        expect(
+          await errorsOf(StartRunDto, {
+            kind: 'IMPORT',
+            mode,
+            options: {
+              source: 'ledger',
+              model_codes: Array.from({ length: 200 }, (_, i) => `M${i}`),
+              origin: 'stamina',
+              image_mode: 'supplier_url',
+              publish: 'when_ready',
+              refresh_text: true,
+            },
+          }),
+        ).toEqual([]);
+      }
       const bad: object[] = [
-        { kind: 'IMPORT', mode: 'APPLY' },
+        { kind: 'IMPORT', mode: 'apply' },
+        { kind: 'IMPORT', mode: 'REPRICE' },
+        { kind: 'IMPORT' },
+        { kind: 'IMPORT', mode: 'APPLY', store_id: 'x' },
+        { kind: 'IMPORT', mode: 'APPLY', options: { source: 5 } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { source: 's'.repeat(9) } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { model_codes: [] } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { model_codes: 'CA6554' } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { model_codes: [6554] } },
+        {
+          kind: 'IMPORT',
+          mode: 'APPLY',
+          options: { model_codes: ['x'.repeat(65)] },
+        },
+        {
+          kind: 'IMPORT',
+          mode: 'APPLY',
+          options: {
+            model_codes: Array.from({ length: 201 }, (_, i) => `M${i}`),
+          },
+        },
+        { kind: 'IMPORT', mode: 'APPLY', options: { origin: ['roly'] } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { image_mode: true } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { publish: 'p'.repeat(17) } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { refresh_text: 'yes' } },
+        // Nothing of the write side can be chosen by the request.
+        { kind: 'IMPORT', mode: 'APPLY', options: { creator_id: 'x' } },
+        {
+          kind: 'IMPORT',
+          mode: 'APPLY',
+          options: { platform_category_id: 'x' },
+        },
+        { kind: 'IMPORT', mode: 'APPLY', options: { ledger_run_id: 'x' } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { dry_run_id: 'x' } },
+        { kind: 'IMPORT', mode: 'APPLY', options: { queued: {} } },
         { kind: 'STOCK', mode: 'DRY_RUN' },
         { mode: 'DRY_RUN' },
         { kind: 'IMPORT', mode: 'DRY_RUN', options: { outlet: 'all' } },
@@ -397,6 +594,72 @@ describe('SupplierSyncController', () => {
       for (const body of bad) {
         expect((await errorsOf(StartRunDto, body)).length).toBeGreaterThan(0);
       }
+    });
+    it('bounds the models query and the two bodies of the import writer', async () => {
+      const ok: [new () => object, object][] = [
+        [ModelsQueryDto, {}],
+        [
+          ModelsQueryDto,
+          { state: 'EXCLUDED', q: 'CA65', page: '3', limit: '100' },
+        ],
+        [UnlockModelDto, { field: 'title' }],
+        [UpdateCategoryMapDto, { mode: 'IGNORED' }],
+        [
+          UpdateCategoryMapDto,
+          { mode: 'MAPPED', creator_category_id: 'col-1' },
+        ],
+      ];
+      for (const [cls, body] of ok) {
+        expect(await errorsOf(cls, body)).toEqual([]);
+      }
+      const bad: [new () => object, object][] = [
+        [ModelsQueryDto, { state: 's'.repeat(13) }],
+        [ModelsQueryDto, { q: 'q'.repeat(65) }],
+        [ModelsQueryDto, { page: '0' }],
+        [ModelsQueryDto, { page: '100001' }],
+        [ModelsQueryDto, { limit: '101' }],
+        [ModelsQueryDto, { limit: 'all' }],
+        [ModelsQueryDto, { store_id: 'another-store' }],
+        [ModelsQueryDto, { connection_id: 'x' }],
+        [UnlockModelDto, {}],
+        [UnlockModelDto, { field: 5 }],
+        [UnlockModelDto, { field: 'f'.repeat(17) }],
+        [UnlockModelDto, { field: 'title', product_id: 'x' }],
+        [UpdateCategoryMapDto, {}],
+        [UpdateCategoryMapDto, { mode: 'm'.repeat(9) }],
+        [UpdateCategoryMapDto, { mode: ['AUTO'] }],
+        [UpdateCategoryMapDto, { mode: 'MAPPED', creator_category_id: 7 }],
+        [
+          UpdateCategoryMapDto,
+          { mode: 'MAPPED', creator_category_id: 'c'.repeat(65) },
+        ],
+        [UpdateCategoryMapDto, { mode: 'AUTO', creator_id: 'another' }],
+        [UpdateCategoryMapDto, { mode: 'AUTO', applied_hash: 'x' }],
+      ];
+      for (const [cls, body] of bad) {
+        expect((await errorsOf(cls, body)).length).toBeGreaterThan(0);
+      }
+    });
+
+    it('never repeats a sent value of the new bodies in a validation message', async () => {
+      const mark = 'SENT-VALUE-MARK';
+      const errors = [
+        ...(await errorsOf(UnlockModelDto, { field: mark.repeat(3) })),
+        ...(await errorsOf(UpdateCategoryMapDto, {
+          mode: mark,
+          creator_category_id: mark.repeat(6),
+        })),
+        ...(await errorsOf(ModelsQueryDto, { q: mark.repeat(6) })),
+        ...(await errorsOf(StartRunDto, {
+          kind: 'IMPORT',
+          mode: 'APPLY',
+          options: { source: mark, model_codes: [mark.repeat(6)] },
+        })),
+      ];
+      expect(errors.length).toBeGreaterThanOrEqual(5);
+      expect(
+        allStrings(JSON.parse(JSON.stringify(errors))).join(' '),
+      ).not.toContain(mark);
     });
   });
 });

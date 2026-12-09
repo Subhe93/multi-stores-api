@@ -14,6 +14,11 @@ import {
 } from '../testing/fake-roly-server.mockspec';
 import { MemoryPrisma } from '../testing/memory-prisma.mockspec';
 import {
+  emptyShop,
+  ownerPrisma,
+  type OwnerShop,
+} from '../testing/owner-memory.mockspec';
+import {
   allStrings,
   expectNoSecrets,
   testCrypto,
@@ -45,6 +50,9 @@ const DEFAULT_CONFIG = {
   fetch_mode: 'batched',
   pause_ms: 1000,
   detail_batch: 25,
+  // The two settings of the import writer: no platform category chosen yet.
+  platform_category_id: null,
+  write_pause_ms: 50,
 };
 
 async function failure(
@@ -62,6 +70,7 @@ async function failure(
 describe('SupplierConnectionService', () => {
   const fake = new FakeRoly();
   let db: MemoryPrisma;
+  let shop: OwnerShop;
   let crypto: CryptoService;
   let reauth: { verify: jest.Mock };
   let audit: { record: jest.Mock };
@@ -92,6 +101,7 @@ describe('SupplierConnectionService', () => {
   beforeEach(() => {
     fake.reset();
     db = new MemoryPrisma();
+    shop = emptyShop();
     db.stores.set(STORE, { store_type: 'INDEPENDENT' });
     db.stores.set(OTHER, { store_type: 'INDEPENDENT' });
     db.stores.set('store-creator', { store_type: 'CREATOR' });
@@ -99,7 +109,7 @@ describe('SupplierConnectionService', () => {
     reauth = { verify: jest.fn().mockResolvedValue(undefined) };
     audit = { record: jest.fn().mockResolvedValue(undefined) };
     service = new SupplierConnectionService(
-      db.asService(),
+      ownerPrisma(db, shop),
       crypto,
       reauth as unknown as ReauthService,
       audit as unknown as SecurityAuditService,
@@ -152,6 +162,10 @@ describe('SupplierConnectionService', () => {
       expect(out.connection).toBeNull();
       expect(out.active_run).toBeNull();
       expect(out.runner).toEqual({ last_seen_at: null, seen_recently: false });
+      expect(out.sync_process).toEqual({
+        last_seen_at: null,
+        seen_recently: false,
+      });
       expect(out.connectors).toHaveLength(1);
       expect(out.connectors[0]).toEqual({
         key: 'roly',
@@ -694,7 +708,7 @@ describe('SupplierConnectionService', () => {
       // While our verify is in flight, our lease "expires" and another
       // holder takes the row.
       const slow = new SupplierConnectionService(
-        db.asService(),
+        ownerPrisma(db, shop),
         crypto,
         reauth as unknown as ReauthService,
         audit as unknown as SecurityAuditService,
@@ -978,5 +992,153 @@ describe('SupplierConnectionService', () => {
     await service.removeCredentials(USER, STORE, { current_password: STEP_UP });
     // Reaching this line means no other delegate was touched.
     expect(db.supplierConnection.writes.length).toBeGreaterThan(0);
+  });
+
+  // PHASE2-DESIGN 9.2, 11, 21 R3: the two settings of the import writer and
+  // the beacon of the sync process.
+  describe('import settings and the sync process', () => {
+    const settings = (config: object): SaveConnectionDto =>
+      ({ connector_key: 'roly', config }) as SaveConnectionDto;
+
+    beforeEach(async () => {
+      shop.categories.set('cat-1', true);
+      shop.categories.set('cat-off', false);
+      await service.save(USER, STORE, dto());
+      shop.reads.length = 0;
+    });
+
+    it('saves the platform category and the write pause, without a step-up', async () => {
+      const view = await service.save(
+        USER,
+        STORE,
+        settings({ platform_category_id: 'cat-1', write_pause_ms: 250 }),
+      );
+      expect(view.config).toEqual({
+        ...DEFAULT_CONFIG,
+        platform_category_id: 'cat-1',
+        write_pause_ms: 250,
+      });
+      expect(db.supplierConnection.rows[0].config).toEqual(view.config);
+      expect(reauth.verify).toHaveBeenCalledTimes(1);
+      // The login is untouched: the connection needs no new verify.
+      expect(db.supplierConnection.rows[0].credentials_set_at).not.toBeNull();
+      // One read of the platform category, by its id, and no write to it.
+      expect(shop.reads).toEqual([
+        {
+          call: 'category.findUnique',
+          args: { where: { id: 'cat-1' }, select: { is_active: true } },
+        },
+      ]);
+      // An unrelated save does not check the stored category again.
+      shop.reads.length = 0;
+      await service.save(USER, STORE, settings({ pause_ms: 900 }));
+      expect(shop.reads).toEqual([]);
+      // Null clears the choice.
+      const cleared = await service.save(
+        USER,
+        STORE,
+        settings({ platform_category_id: null }),
+      );
+      expect(cleared.config).toMatchObject({
+        platform_category_id: null,
+        write_pause_ms: 250,
+        pause_ms: 900,
+      });
+    });
+
+    it('refuses a platform category that does not exist or is switched off', async () => {
+      for (const id of ['cat-off', 'no-such-category']) {
+        expect(
+          await failure(
+            service.save(USER, STORE, settings({ platform_category_id: id })),
+          ),
+        ).toEqual({ status: 400, code: 'SUPPLIER_CONFIG_INVALID' });
+      }
+      expect(db.supplierConnection.rows[0].config).toEqual(DEFAULT_CONFIG);
+    });
+
+    it('reads stored values outside the bounds as the defaults', async () => {
+      db.supplierConnection.rows[0].config = {
+        platform_category_id: 'x'.repeat(65),
+        write_pause_ms: 'fast',
+      };
+      expect((await service.overview(STORE)).connection!.config).toEqual(
+        DEFAULT_CONFIG,
+      );
+      db.supplierConnection.rows[0].config = {
+        platform_category_id: 7,
+        write_pause_ms: 99999,
+      };
+      expect((await service.overview(STORE)).connection!.config).toMatchObject({
+        platform_category_id: null,
+        write_pause_ms: 2000,
+      });
+    });
+
+    it('refuses both settings while a run is queued or running (R3)', async () => {
+      const id = db.supplierConnection.rows[0].id;
+      await db.supplierSyncRun.create({
+        data: {
+          connection_id: id,
+          store_id: STORE,
+          kind: 'IMPORT',
+          mode: 'APPLY',
+          status: 'QUEUED',
+        },
+      });
+      for (const status of ['QUEUED', 'RUNNING']) {
+        db.supplierSyncRun.rows[0].status = status;
+        for (const config of [
+          { platform_category_id: 'cat-1' },
+          { write_pause_ms: 0 },
+        ]) {
+          expect(
+            await failure(service.save(USER, STORE, settings(config))),
+          ).toEqual({ status: 409, code: 'SUPPLIER_BUSY' });
+        }
+      }
+      expect(db.supplierConnection.rows[0].config).toEqual(DEFAULT_CONFIG);
+      // A save that changes nothing is not a change under the run.
+      await expect(
+        service.save(USER, STORE, settings({ write_pause_ms: 50 })),
+      ).resolves.toMatchObject({ config: DEFAULT_CONFIG });
+      db.supplierSyncRun.rows[0].status = 'SUCCEEDED';
+      await expect(
+        service.save(USER, STORE, settings({ write_pause_ms: 0 })),
+      ).resolves.toMatchObject({ config: { write_pause_ms: 0 } });
+    });
+
+    it('shows when the sync process last ticked, apart from the run heartbeats', async () => {
+      const read = async () => (await service.overview(STORE)).sync_process;
+      expect(await read()).toEqual({
+        last_seen_at: null,
+        seen_recently: false,
+      });
+      // Another job's beacon is not ours.
+      shop.ticks.push({ job: 'retention', ticked_at: new Date() });
+      expect((await read()).seen_recently).toBe(false);
+      const old = new Date(Date.now() - 121_000);
+      shop.ticks.push({ job: 'supplier_sync', ticked_at: old });
+      expect(await read()).toEqual({ last_seen_at: old, seen_recently: false });
+      // Any instance counts: the newest tick wins.
+      const fresh = new Date(Date.now() - 5_000);
+      shop.ticks.push({ job: 'supplier_sync', ticked_at: fresh });
+      expect(await read()).toEqual({
+        last_seen_at: fresh,
+        seen_recently: true,
+      });
+      // It is the same answer for a store without a connection.
+      expect((await service.overview(OTHER)).sync_process).toEqual({
+        last_seen_at: fresh,
+        seen_recently: true,
+      });
+      const beacon = shop.reads.filter(
+        (r) => r.call === 'opsJobTick.aggregate',
+      );
+      expect(beacon[0].args).toEqual({
+        where: { job: 'supplier_sync' },
+        _max: { ticked_at: true },
+      });
+    });
   });
 });

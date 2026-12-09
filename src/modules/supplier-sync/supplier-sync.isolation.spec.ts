@@ -10,8 +10,10 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { ReauthService } from '../security/reauth.service';
 import { SecurityAuditService } from '../security/security-audit.service';
 import { StoreAppsService } from '../store-apps/store-apps.service';
+import { SupplierCategoriesService } from './categories/supplier-categories.service';
 import { SupplierConnectionService } from './connection/supplier-connection.service';
 import { ConnectorRegistry } from './connectors/connector-registry';
+import { SupplierModelsService } from './models/supplier-models.service';
 import { SupplierRunnerModule } from './runner/supplier-runner.module';
 import { DryRunExecutor } from './runs/dry-run.executor';
 import { LedgerWriter } from './runs/ledger-writer';
@@ -24,12 +26,20 @@ import { SupplierStorefrontController } from './storefront/supplier-storefront.c
 import { SupplierSyncController } from './supplier-sync.controller';
 import { SupplierSyncModule } from './supplier-sync.module';
 import { SupplierRunner } from './runner/supplier-runner';
+import { isPhase2 } from './testing/phase2-files.mockspec';
 
 /*
  * Isolation of phase 1 (design section 6), checked on the source itself:
  * what the live API loads, what the runner loads, which tables are written,
  * and who may import whom. These checks are static on purpose: they fail in
  * review, before anything runs.
+ *
+ * The import writer (PHASE2-DESIGN) added files that write shop tables on
+ * purpose. They are judged by their own spec
+ * (supplier-sync.apply.isolation.spec.ts) and are left out of the phase 1
+ * file list below; the phase 1 files that phase 2 edited (the two modules,
+ * the runner, the services) are still judged here, against what they hold
+ * now.
  */
 
 const SRC = resolve(__dirname, '..', '..');
@@ -103,13 +113,22 @@ const STOREFRONT = walk(HERE).filter((f) => rel(f).startsWith(STOREFRONT_DIR));
 const STOREFRONT_SOURCES = STOREFRONT.filter((f) => !isTestFile(f));
 const inStorefront = (f: string) => STOREFRONT.includes(f);
 
+// The phase-2 files (the import writer): see testing/phase2-files.mockspec.ts.
+const MODULE_DIR = 'modules/supplier-sync/';
+const PHASE2 = walk(HERE).filter((f) =>
+  isPhase2(rel(f).slice(MODULE_DIR.length)),
+);
+const inPhase2 = (f: string) => PHASE2.includes(f);
+
 // The phase-1 files: everything of the module except the phase-0 listing
-// index, the phase-0 settings file and the phase-7 storefront reads.
+// index, the phase-0 settings file, the phase-7 storefront reads and the
+// phase-2 import writer.
 const PHASE1 = walk(HERE).filter(
   (f) =>
     !rel(f).startsWith('modules/supplier-sync/listing-index/') &&
     !rel(f).startsWith(STOREFRONT_DIR) &&
-    !/supplier-sync-settings(\.spec)?\.ts$/.test(f),
+    !/supplier-sync-settings(\.spec)?\.ts$/.test(f) &&
+    !inPhase2(f),
 );
 const PHASE1_SOURCES = PHASE1.filter((f) => !isTestFile(f));
 const inPhase1 = (f: string) => PHASE1.includes(f);
@@ -148,11 +167,14 @@ describe('supplier_sync phase 1 isolation', () => {
         SupplierStorefrontController,
       ]);
       // Phase 7 added the guard and the two read services of the public
-      // storefront routes; still nothing that executes a run.
+      // storefront routes; phase 2 the two owner services of the ledger
+      // (models, category mapping). Still nothing that executes a run.
       expect(Reflect.getMetadata('providers', SupplierSyncModule)).toEqual([
         ConnectorRegistry,
         SupplierConnectionService,
         SupplierRunsService,
+        SupplierModelsService,
+        SupplierCategoriesService,
         SupplierSyncAvailableGuard,
         SupplierGoService,
         SupplierFactsService,
@@ -189,9 +211,14 @@ describe('supplier_sync phase 1 isolation', () => {
           ),
         )
         .map(rel);
+      // Phase 2: the apply executor runs the dry run's stages first, and
+      // its run store reads the run-lost error class. Both are loaded by
+      // the runner only (supplier-sync.apply.isolation.spec.ts).
       expect(importers.sort()).toEqual([
         'modules/supplier-sync/runner/supplier-runner.module.ts',
         'modules/supplier-sync/runner/supplier-runner.ts',
+        'modules/supplier-sync/runs/apply-run.store.ts',
+        'modules/supplier-sync/runs/apply.executor.ts',
       ]);
     });
 
@@ -325,24 +352,119 @@ describe('supplier_sync phase 1 isolation', () => {
         (f) =>
           f.startsWith('modules/') && !f.startsWith('modules/supplier-sync/'),
       );
-      // The shared address policy of the SSRF guard (pure functions, no Nest).
-      expect(foreign).toEqual(['modules/importer/media/ip-policy.ts']);
-      expect(files.filter((f) => f.includes('listing-index'))).toEqual([]);
+      // Phase 1 reached one file: the shared address policy of the SSRF
+      // guard (pure functions, no Nest). The import writer keeps the
+      // listing index of its store current (PHASE2-DESIGN section 10), so
+      // the runner now also loads the app's own index builder and what that
+      // builder reads: the market services, the app registry and the pure
+      // settings, query and validator files below. The whole list on
+      // purpose: a new file shows up here, in review.
+      expect([...foreign].sort()).toEqual([
+        'modules/ab-testing/ab-testing-settings.ts',
+        'modules/b2b/b2b-settings.ts',
+        'modules/b2b/b2b.types.ts',
+        'modules/b2b/vat-number.util.ts',
+        'modules/b2b/vies/vies.parse.ts',
+        'modules/b2b/vies/vies.types.ts',
+        'modules/catalog-quote/catalog-quote-settings.ts',
+        'modules/creator-categories/product-order.ts',
+        'modules/designer/designer-settings.ts',
+        'modules/feeds/feeds-settings.ts',
+        'modules/importer/media/ip-policy.ts',
+        'modules/invoices/invoice-settings.ts',
+        'modules/invoices/invoices.types.ts',
+        'modules/markets/fx.service.ts',
+        'modules/markets/locale-paths.ts',
+        'modules/markets/market-context.ts',
+        'modules/markets/market-pricing.service.ts',
+        'modules/markets/market.types.ts',
+        'modules/markets/markets-context.service.ts',
+        'modules/markets/payment-methods.ts',
+        'modules/markets/pricing.util.ts',
+        'modules/personalization/personalization-config.validator.ts',
+        'modules/personalization/personalization-settings.ts',
+        'modules/personalization/personalization.errors.ts',
+        'modules/production/production-settings.ts',
+        'modules/reviews/reviews-settings.ts',
+        'modules/store-apps/dto/store-app.dto.ts',
+        'modules/store-apps/store-apps.service.ts',
+        'modules/store-apps/storefront-apps.ts',
+        'modules/storefront/product-list-facets.ts',
+        'modules/storefront/product-list-query.ts',
+        'modules/taxes/tax-territory.ts',
+      ]);
+      // No module, no controller, and of services only the four classes the
+      // runner builds by hand for the index (runner/listing-index.runner.ts:
+      // they are not Nest providers there, so their start-up hooks never
+      // run; runner/supplier-runner.module.spec.ts proves it).
+      expect(
+        foreign.filter((f) => /\.(module|controller)\.ts$/.test(f)),
+      ).toEqual([]);
+      expect(foreign.filter((f) => f.endsWith('.service.ts')).sort()).toEqual([
+        'modules/markets/fx.service.ts',
+        'modules/markets/market-pricing.service.ts',
+        'modules/markets/markets-context.service.ts',
+        'modules/store-apps/store-apps.service.ts',
+      ]);
+      // Of the listing index: its builder, never its Nest module.
+      const index = files.filter((f) => f.includes('listing-index/'));
+      expect(index.length).toBeGreaterThan(0);
+      expect(index.filter((f) => f.endsWith('.module.ts'))).toEqual([]);
       for (const f of files) {
         expect(f).not.toMatch(
-          /retention|backup|designer|importer\/(?!media\/ip-policy)|storefront|orders|payments|cart/,
+          /retention|backup|designer\/(?!designer-settings\.ts$)|importer\/(?!media\/ip-policy)|modules\/storefront\/(?!product-list-(facets|query)\.ts$)|supplier-sync\/storefront\/|orders|payments|cart|products\.service|creator-categories\.service|mail/,
         );
       }
     });
 
     it('declares only its own providers', () => {
-      expect(Reflect.getMetadata('providers', SupplierRunnerModule)).toEqual([
+      type Entry =
+        | { name: string }
+        | {
+            provide: { name: string };
+            useClass?: { name: string };
+            useFactory?: { name: string };
+          };
+      const providers = Reflect.getMetadata(
+        'providers',
+        SupplierRunnerModule,
+      ) as Entry[];
+      const named = providers.map((p) =>
+        'provide' in p
+          ? `${p.provide.name} <- ${(p.useClass ?? p.useFactory)?.name}`
+          : p.name,
+      );
+      // Phase 1: the first four and the runner. The import writer added the
+      // apply executor, its run store, the seven ports bound to their
+      // classes, and the two things an apply touches outside its writers
+      // (listing index, storefront revalidation).
+      expect(named).toEqual([
+        'ConnectorRegistry',
+        'LedgerWriter',
+        'RunClaimService',
+        'DryRunExecutor',
+        'ApplyCollectionRules <- CollectionRules',
+        'ApplyPlanner <- ModelPlanner',
+        'ApplyTxRunner <- ApplyTx',
+        'ApplyShopReader <- ShopReader',
+        'ApplyProductWriter <- ProductWriter',
+        'ApplyCollectionWriter <- CollectionWriter',
+        'PriceResolver <- NoPriceResolver',
+        'RevalidationService',
+        'ListingIndexRebuildService <- buildListingIndexRebuild',
+        'ApplyListingIndex <- RunnerListingIndex',
+        'ApplyRevalidation <- RunnerRevalidation',
+        'ApplyRunStore',
+        'ApplyExecutor',
+        'SupplierRunner',
+      ]);
+      expect(providers.slice(0, 4)).toEqual([
         ConnectorRegistry,
         LedgerWriter,
         RunClaimService,
         DryRunExecutor,
-        SupplierRunner,
       ]);
+      expect(providers[providers.length - 1]).toBe(SupplierRunner);
       expect(
         Reflect.getMetadata('controllers', SupplierRunnerModule) ?? [],
       ).toEqual([]);
@@ -399,11 +521,17 @@ describe('supplier_sync phase 1 isolation', () => {
       expect(pkg.scripts['supplier:runner']).toBe(
         'node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js',
       );
+      // The sync process of phase 2: the same entry file with `--loop`,
+      // which starts only when its worker flag is on.
+      expect(pkg.scripts['supplier:sync']).toBe(
+        'node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --loop',
+      );
       // No other script starts it (not part of start, build or deploy).
       const others = Object.entries(pkg.scripts).filter(
         ([name, cmd]) =>
           name !== 'supplier:runner' &&
-          /supplier-runner|supplier:runner/.test(cmd),
+          name !== 'supplier:sync' &&
+          /supplier-runner|supplier:(runner|sync)/.test(cmd),
       );
       expect(others).toEqual([]);
     });
@@ -412,7 +540,7 @@ describe('supplier_sync phase 1 isolation', () => {
   describe('imports across the boundary', () => {
     it('nothing outside the module imports a phase-1 file, except app.module', () => {
       const importers = walk(SRC)
-        .filter((f) => !inPhase1(f) && !inStorefront(f))
+        .filter((f) => !inPhase1(f) && !inStorefront(f) && !inPhase2(f))
         .filter((f) => importsOf(f).local.some(inPhase1))
         .map(rel);
       expect(importers).toEqual(['app.module.ts']);
@@ -422,8 +550,11 @@ describe('supplier_sync phase 1 isolation', () => {
       const outside = new Set<string>();
       for (const file of PHASE1_SOURCES) {
         for (const i of importsOf(file).local)
-          if (!inPhase1(i) && !inStorefront(i)) outside.add(rel(i));
+          if (!inPhase1(i) && !inStorefront(i) && !inPhase2(i))
+            outside.add(rel(i));
       }
+      // `revalidation.service` since phase 2: the runner module provides it
+      // for the one storefront flush at the end of an apply.
       expect([...outside].sort()).toEqual([
         'common/crypto/crypto.module.ts',
         'common/crypto/crypto.service.ts',
@@ -433,6 +564,7 @@ describe('supplier_sync phase 1 isolation', () => {
         'common/guards/user-throttler.guard.ts',
         'common/guards/verified-account.guard.ts',
         'common/ops/job-log.ts',
+        'common/revalidation/revalidation.service.ts',
         'modules/importer/media/ip-policy.ts',
         'modules/security/dto/security.dto.ts',
         'modules/security/reauth.service.ts',
@@ -496,9 +628,20 @@ describe('supplier_sync phase 1 isolation', () => {
           used.get(m[1])!.add(m[2]);
         }
       }
+      // Phase 2 added two reads of existing tables to the API-side services:
+      // the platform category an import files products under (does it exist
+      // and is it active), and the worker status row of the sync process.
       expect([...used.keys()].sort()).toEqual(
-        [...SUPPLIER_DELEGATES, 'store', 'storeApp'].sort(),
+        [
+          ...SUPPLIER_DELEGATES,
+          'category',
+          'opsJobTick',
+          'store',
+          'storeApp',
+        ].sort(),
       );
+      expect([...used.get('category')!]).toEqual(['findUnique']);
+      expect([...used.get('opsJobTick')!]).toEqual(['aggregate']);
       expect([...used.get('store')!]).toEqual(['findUnique']);
       // The runner's own "is the app still on" check: one read, no write.
       expect([...used.get('storeApp')!]).toEqual(['findUnique']);
@@ -621,21 +764,21 @@ describe('supplier_sync phase 1 isolation', () => {
       const models = [...schema.matchAll(/^model (\w+) \{([\s\S]*?)^\}/gm)];
       const supplier = models.filter((m) => SUPPLIER_TABLES.includes(m[1]));
       expect(supplier).toHaveLength(6);
+      // The seventh table of the app (phase 2, its own migration): the rule
+      // collections, related to the connection only. It is judged with the
+      // others in supplier-sync.apply.isolation.spec.ts.
+      const APP_TABLES = [...SUPPLIER_TABLES, 'SupplierAutoCollection'];
       const known = new Set(models.map((m) => m[1]));
       for (const [, name, body] of supplier) {
         for (const line of body.split('\n')) {
           const type = /^\s+\w+\s+(\w+)/.exec(line)?.[1];
           if (type && known.has(type)) {
-            expect([name, SUPPLIER_TABLES.includes(type)]).toEqual([
-              name,
-              true,
-            ]);
+            expect([name, APP_TABLES.includes(type)]).toEqual([name, true]);
           }
         }
       }
       for (const [, name, body] of models) {
-        if (SUPPLIER_TABLES.includes(name) || name === 'SupplierListing')
-          continue;
+        if (APP_TABLES.includes(name) || name === 'SupplierListing') continue;
         const hit = SUPPLIER_TABLES.find((t) =>
           new RegExp(`\\b${t}\\b`).test(body),
         );

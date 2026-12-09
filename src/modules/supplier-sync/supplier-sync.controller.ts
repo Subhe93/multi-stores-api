@@ -31,14 +31,20 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { UserThrottlerGuard } from '../../common/guards/user-throttler.guard';
 import { VerifiedAccountGuard } from '../../common/guards/verified-account.guard';
 import { ReqMeta, type RequestMeta } from '../security/request-meta';
+import { SupplierCategoriesService } from './categories/supplier-categories.service';
 import { SupplierConnectionService } from './connection/supplier-connection.service';
+import { UpdateCategoryMapDto } from './dto/categories.dto';
 import { RemoveCredentialsDto, SaveConnectionDto } from './dto/connection.dto';
+import { ModelsQueryDto, UnlockModelDto } from './dto/models.dto';
 import { IssuesQueryDto, RunsQueryDto, StartRunDto } from './dto/run.dto';
+import { SupplierModelsService } from './models/supplier-models.service';
 import { SupplierRunsService } from './runs/supplier-runs.service';
 import { SUPPLIER_SYNC_APP_KEY } from './supplier-sync.constants';
 
 /** 10 supplier-touching or sensitive calls per minute per signed-in user. */
 const SUPPLIER_THROTTLE = { default: { limit: 10, ttl: 60000 } };
+/** Owner actions on models and categories: one per click, 60 per minute. */
+const MAPPING_THROTTLE = { default: { limit: 60, ttl: 60000 } };
 
 /** The store RequireAppGuard resolved from the creator's JWT. */
 export const AppStoreId = createParamDecorator(
@@ -63,6 +69,11 @@ export const AppStoreId = createParamDecorator(
  * No answer holds the supplier login, its encrypted form or a token: only
  * "saved", a masked user name and the last verified time. Request bodies
  * are never logged here.
+ *
+ * Import writer (PHASE2-DESIGN 17): the same gates cover the models and
+ * categories routes. They read and write the app's own ledger rows; no
+ * answer holds a cost or a price. Products are written by the runner
+ * process only: POST /runs with mode APPLY just queues the run.
  */
 @Controller('stores/my/supplier-sync')
 @UseGuards(AuthGuard('jwt'), RolesGuard, RequireAppGuard)
@@ -72,6 +83,8 @@ export class SupplierSyncController {
   constructor(
     private readonly connection: SupplierConnectionService,
     private readonly runs: SupplierRunsService,
+    private readonly models: SupplierModelsService,
+    private readonly categories: SupplierCategoriesService,
   ) {}
 
   /** Connectors, the connection, runner liveness, active and last run. */
@@ -121,7 +134,7 @@ export class SupplierSyncController {
     );
   }
 
-  /** Queues a dry run; the runner process executes it. */
+  /** Queues a dry run or an import; the runner process executes it. */
   @Post('runs')
   @HttpCode(202)
   @Throttle(SUPPLIER_THROTTLE)
@@ -162,5 +175,67 @@ export class SupplierSyncController {
   @HttpCode(200)
   cancel(@AppStoreId() storeId: string, @Param('id') id: string) {
     return this.runs.cancel(storeId, id);
+  }
+
+  // -- Models ------------------------------------------------------------------
+
+  /** Ledger models with their state, product, locks and last action. */
+  @Get('models')
+  listModels(@AppStoreId() storeId: string, @Query() query: ModelsQueryDto) {
+    return this.models.list(storeId, query);
+  }
+
+  /** Leaves a model out of the import. */
+  @Post('models/:code/exclude')
+  @HttpCode(200)
+  @Throttle(MAPPING_THROTTLE)
+  @UseGuards(UserThrottlerGuard)
+  excludeModel(@AppStoreId() storeId: string, @Param('code') code: string) {
+    return this.models.exclude(storeId, code);
+  }
+
+  /** Takes a model into the import again. */
+  @Post('models/:code/include')
+  @HttpCode(200)
+  @Throttle(MAPPING_THROTTLE)
+  @UseGuards(UserThrottlerGuard)
+  includeModel(@AppStoreId() storeId: string, @Param('code') code: string) {
+    return this.models.include(storeId, code);
+  }
+
+  /** Releases the lock of one field group. */
+  @Post('models/:code/unlock')
+  @HttpCode(200)
+  @Throttle(MAPPING_THROTTLE)
+  @UseGuards(UserThrottlerGuard)
+  unlockModel(
+    @AppStoreId() storeId: string,
+    @Param('code') code: string,
+    @Body() dto: UnlockModelDto,
+  ) {
+    return this.models.unlock(storeId, code, dto.field);
+  }
+
+  // -- Categories --------------------------------------------------------------
+
+  /** Supplier categories with mode, collection and model count. */
+  @Get('categories')
+  listCategories(@AppStoreId() storeId: string) {
+    return this.categories.list(storeId);
+  }
+
+  /** The owner's choice for one supplier category (`:id` is its supplier id). */
+  @Put('categories/:id')
+  @Throttle(MAPPING_THROTTLE)
+  @UseGuards(UserThrottlerGuard)
+  updateCategory(
+    @AppStoreId() storeId: string,
+    @Param('id') id: string,
+    @Body() dto: UpdateCategoryMapDto,
+  ) {
+    return this.categories.update(storeId, id, {
+      mode: dto.mode,
+      creator_category_id: dto.creator_category_id,
+    });
   }
 }

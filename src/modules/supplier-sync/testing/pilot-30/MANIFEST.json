@@ -1,0 +1,132 @@
+{
+ "source": "documented",
+ "notice": "INVENTED DATA in the DOCUMENTED shapes. Built from the supplier Swagger schemas and manual by generate.mjs; no value was ever compared with real data, and no real model text, price, EAN or login is in here. There are no prices in this file.",
+ "built_from": {
+  "swagger": [
+   "wsclients-swagger-v1.json",
+   "wsclients-swagger-v2.json"
+  ],
+  "schemas": [
+   "DataArticulosV1_5",
+   "ColorData",
+   "SimpleCategoryTree",
+   "CategoryTree"
+  ],
+  "schema_copy": "connectors/roly/__fixtures__/documented/swagger-extract.json",
+  "manual": "GOR_WSClients_EN_v4.17"
+ },
+ "compared_with_real_data": false,
+ "assumed": {
+  "flags": "The words of the yes / no fields (\"1\" / \"0\") are ASSUMED.",
+  "lists": "The separator inside the list fields (\",\") is ASSUMED; one model uses \";\".",
+  "gender_codes": "The code list is unknown: 00..03 and 99 are invented; GENDER_CODE_MAP is empty, so every code is unmapped.",
+  "category_ids": "Ids never collide between the two brand trees (unknown at the supplier).",
+  "languages": "en-GB and nb-NO, as the connector fixtures; whether sv-SE is answered is unknown."
+ },
+ "date": "2026-12-09",
+ "generator": "generate.mjs",
+ "files": {
+  "rows": "pilot-30.rows.json: { answers: { <lang>: { item: [...] } } }",
+  "tree": "pilot-30.tree.json: { answers: { <brand>: { <lang>: [...] } } }",
+  "ledger": "pilot-30.ledger.json: LedgerSeedFile (apply/apply.types.ts) plus `notice`"
+ },
+ "ledger_notes": [
+  "Derived from the rows by a mirror of the connector normaliser, not by the normaliser itself.",
+  "source_hash is sha256 of canonical JSON of the stored text and facts, NOT equal to the connector hash (which includes prices): do not compare it.",
+  "Left out of raw on purpose: ean_pack, ean_box, price_state, extra. No cost, price or EAN anywhere.",
+  "A description of the literal text NULL is empty for the normaliser: the ledger holds null for it. A description over 8,000 characters is cut at 8,000 (the normaliser cap): the ledger holds exactly 8,000.",
+  "Foreign-host and non-https image addresses of the rows are dropped by the normaliser: the ledger does not hold them.",
+  "Every row is state ACTIVE with missing_count 0 (a first import)."
+ ],
+ "counts": {
+  "models": 30,
+  "models_roly": 24,
+  "models_stamina": 6,
+  "variants": 677,
+  "catalog_rows_per_language": 677,
+  "categories": 18,
+  "categories_roly": 14,
+  "categories_stamina": 4,
+  "outlet_variants": 8,
+  "uncatalog_variants": 4,
+  "variants_with_two_tone": 2,
+  "variants_without_hex": 7,
+  "min_variants_per_model": 1,
+  "max_variants_per_model": 400
+ },
+ "cases": {
+  "one_variant_model": "PA0001",
+  "middle_model_160": "CQ5076",
+  "large_model_400": "CA1500",
+  "mixed_children_model": "CA6424",
+  "kids_models": [
+   "CQ5074",
+   "PA0666"
+  ],
+  "unmapped_gender_model": "SU1091",
+  "unmapped_gender_code": "99",
+  "two_tone_colour_model": "CA6554",
+  "swatch_only_colour_code": "238",
+  "colour_without_hex_code": "239",
+  "duplicate_colour_name_model": "CA6696",
+  "model_without_colour_codes": "SU1068",
+  "outlet_only_model": "CA0407",
+  "outlet_partial_model": "CA6532",
+  "uncatalog_model": "SU1070",
+  "novelty_model": "SU1087",
+  "category_level_4_model": "CQ5090",
+  "category_level_4_id": "940",
+  "two_categories_model": "CA6502",
+  "unknown_category_model": "PO6603",
+  "unknown_category_id": "999",
+  "markup_text_model": "PO6609",
+  "long_description_model": "SU1067",
+  "null_text_model": "PO6638",
+  "empty_title_model": "PO6402",
+  "foreign_images_model": "PO6614",
+  "no_image_model": "PO6634",
+  "semicolon_list_model": "MD4007",
+  "long_code_model": "ZQABCDEFGHIJKLMNOPQRSTUVWXYZ0123",
+  "long_item_code_length": 64,
+  "untranslated_stamina_models": [
+   "BO7501",
+   "BO7502",
+   "GO7008",
+   "MD4005",
+   "MD4007",
+   "ZQABCDEFGHIJKLMNOPQRSTUVWXYZ0123"
+  ]
+ },
+ "variants_per_model": {
+  "CA6424": 10,
+  "CA6502": 6,
+  "CA6554": 10,
+  "CA6696": 6,
+  "CA0407": 6,
+  "CA6532": 6,
+  "CA1500": 400,
+  "PO6614": 4,
+  "PO6634": 4,
+  "PO6603": 4,
+  "PO6402": 4,
+  "PO6638": 4,
+  "PO6609": 4,
+  "SU1070": 4,
+  "SU1087": 4,
+  "SU1067": 4,
+  "SU1091": 4,
+  "SU1068": 3,
+  "CQ5074": 4,
+  "CQ5076": 160,
+  "CQ5090": 4,
+  "PA0460": 4,
+  "PA0666": 4,
+  "PA0001": 1,
+  "BO7501": 2,
+  "BO7502": 2,
+  "GO7008": 3,
+  "MD4005": 2,
+  "MD4007": 2,
+  "ZQABCDEFGHIJKLMNOPQRSTUVWXYZ0123": 2
+ }
+}
