@@ -53,6 +53,11 @@ const TABLES = [
   // Added by the sale prices (phase 3 migration 20261217120000).
   'SupplierPriceRuleSet',
   'SupplierPendingPrice',
+  // Added by the stock schedule (phase 4 migration 20261218120000).
+  'SupplierSyncSchedule',
+  // Added by the supplier media (phase 5 migration 20261219120000).
+  'SupplierMediaSource',
+  'SupplierMediaBlob',
   'SupplierVariant',
   'SupplierModel',
   'SupplierCategoryMap',
@@ -214,7 +219,7 @@ describeDb('supplier ledger and dry run on the database', () => {
   });
 
   describe('L1: the migration', () => {
-    it('created the nine tables and the partial unique index', async () => {
+    it('created the twelve tables and the partial unique index', async () => {
       const tables = await prisma.$queryRawUnsafe<{ tablename: string }[]>(
         `SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename LIKE 'Supplier%' AND tablename NOT LIKE 'SupplierListing%'`,
       );
@@ -241,8 +246,11 @@ describeDb('supplier ledger and dry run on the database', () => {
       // Five of the ledger migration, one of the import writer's table
       // (SupplierAutoCollection -> SupplierConnection), two of the sale
       // prices (SupplierPriceRuleSet and SupplierPendingPrice ->
-      // SupplierConnection; PHASE3-DESIGN: no key to a shop table).
-      expect(ours).toHaveLength(8);
+      // SupplierConnection; PHASE3-DESIGN: no key to a shop table), one of
+      // the stock schedule (SupplierSyncSchedule -> SupplierConnection) and
+      // one of the supplier media (SupplierMediaSource -> SupplierConnection;
+      // SupplierMediaBlob has no foreign key at all).
+      expect(ours).toHaveLength(10);
       for (const f of ours) {
         expect(TABLES).toContain(names(f.src));
         expect(TABLES).toContain(names(f.dst));
@@ -422,7 +430,7 @@ describeDb('supplier ledger and dry run on the database', () => {
       expect(report).toMatchObject({
         v: 2,
         complete: true,
-        shapes_source: 'documented',
+        shapes_source: 'probe',
         connector: 'roly',
         environment: 'development',
         brand: 'roly_stamina',

@@ -66,14 +66,24 @@ const svColor = (en: unknown): string | null =>
  * (invented) Swedish, odd models the English text again (the supplier's
  * fallback), so the "really Swedish" test refuses their description.
  */
-function swedishLedger(): { file: LedgerSeedFile; swedish: Set<string> } {
+function swedishLedger(): {
+  file: LedgerSeedFile;
+  swedish: Set<string>;
+  textless: Set<string>;
+} {
   const file = loadPilotLedger();
   const swedish = new Set<string>();
+  const textless = new Set<string>();
   file.langs = LANGS;
   file.models.forEach((m, i) => {
     const en = m.raw.text?.[EN] ?? {};
     const real = i % 2 === 0;
     if (real) swedish.add(m.supplier_code);
+    // An English fall-back model without a description (pilot PO6638): the
+    // resolver has nothing to refuse (no field is missing in either
+    // language, the short family name is not tested), so it is complete.
+    else if (typeof en.description !== 'string' || en.description === '')
+      textless.add(m.supplier_code);
     m.raw.text = {
       [EN]: en,
       [SV]: real
@@ -98,7 +108,7 @@ function swedishLedger(): { file: LedgerSeedFile; swedish: Set<string> } {
   for (const c of file.categories) {
     c.name_src = { [EN]: c.name_src[EN] ?? null, [SV]: c.name_src[EN] ?? null };
   }
-  return { file, swedish };
+  return { file, swedish, textless };
 }
 
 const blockOf = (result: ExecuteResult): ApplyReportBlock =>
@@ -107,10 +117,12 @@ const blockOf = (result: ExecuteResult): ApplyReportBlock =>
 describeDb('phase 8 (a): supplier Swedish on a real database', () => {
   let db: ApplyDb;
   let swedish: Set<string>;
+  let textless: Set<string>;
 
   beforeAll(async () => {
     const ledger = swedishLedger();
     swedish = ledger.swedish;
+    textless = ledger.textless;
     db = await openApplyDb('nb-p8a-text', {
       ledger: ledger.file,
       queued: { source_langs: LANGS, translation: TRANSLATION },
@@ -162,8 +174,17 @@ describeDb('phase 8 (a): supplier Swedish on a real database', () => {
       expect(r.count).toBeGreaterThan(0);
       expect(r.name.trim()).not.toBe('');
     }
-    const order = rows.map((r) => `${r.kind}|${r.code}|${r.name}`);
-    expect([...order].sort()).toEqual(order);
+    // The statement orders column by column in byte order (COLLATE "C"):
+    // compare the same way, not one joined string ("14" sorts before
+    // "143", while "14|GREY" sorts after "143|...").
+    const byte = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+    for (let i = 1; i < rows.length; i += 1) {
+      const a = rows[i - 1];
+      const b = rows[i];
+      const cmp =
+        byte(a.kind, b.kind) || byte(a.code, b.code) || byte(a.name, b.name);
+      expect(cmp).toBeLessThanOrEqual(0);
+    }
   });
 
   it('writes Swedish models in Swedish and the others as English drafts', async () => {
@@ -192,6 +213,10 @@ describeDb('phase 8 (a): supplier Swedish on a real database', () => {
         expect(typeof product.text_rev).toBe('string');
         expect(t.title).toContain('T-Tröjor');
         expect(t.description).toContain('Påhittad beskrivning');
+      } else if (textless.has(row.supplier_code)) {
+        expect(product.text_lang).toBe(SV);
+        expect(product.text_origin).toBe('supplier');
+        expect(t.description ?? '').not.toContain('Invented description');
       } else {
         expect(product.text_lang).toBe(EN);
         expect(product.text_rev).toBeUndefined();
@@ -254,6 +279,7 @@ describeDb('phase 8 (a): supplier Swedish on a real database', () => {
     expect(issues.length).toBeGreaterThan(0);
     for (const i of issues) {
       expect(swedish.has(i.supplier_ref!)).toBe(false);
+      expect(textless.has(i.supplier_ref!)).toBe(false);
       expect(i.message).not.toContain('Invented');
     }
     expect(blockOf(result).models.CREATE).toBe(ledger.length);

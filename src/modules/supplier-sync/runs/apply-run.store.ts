@@ -6,6 +6,8 @@ import {
   LEDGER_MODEL_SELECT,
   LEDGER_VARIANT_SELECT,
   modelRef,
+  TX_MAX_WAIT_MS,
+  TX_TIMEOUT_MS,
   type LastApplyAction,
 } from '../apply/apply.constants';
 import {
@@ -425,24 +427,31 @@ export class ApplyRunStore {
       progress?: ApplyProgress;
     },
   ): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
-      await this.storeIssues(tx, run, data.stats, data.issues);
-      const res = await tx.supplierSyncRun.updateMany({
-        where: { id: run.id, status: 'RUNNING', claimed_by: owner },
-        data: {
-          stats: pgSafeJson(data.stats) as unknown as Prisma.InputJsonValue,
-          issue_count: data.stats.issues.total,
-          heartbeat_at: new Date(),
-          ...(data.cursor
-            ? { cursor: data.cursor as unknown as Prisma.InputJsonValue }
-            : {}),
-          ...(data.progress
-            ? { progress: data.progress as unknown as Prisma.InputJsonValue }
-            : {}),
-        },
-      });
-      if (res.count !== 1) throw new RunLostError();
-    });
+    // The limits of the model transactions (apply/tx.ts), not Prisma's
+    // defaults (2 s to start, 5 s in all): this bookkeeping commit runs after
+    // every model and batch, and a busy database that delays it for a few
+    // seconds must not fail a run whose shop writes all went through.
+    await this.prisma.$transaction(
+      async (tx) => {
+        await this.storeIssues(tx, run, data.stats, data.issues);
+        const res = await tx.supplierSyncRun.updateMany({
+          where: { id: run.id, status: 'RUNNING', claimed_by: owner },
+          data: {
+            stats: pgSafeJson(data.stats) as unknown as Prisma.InputJsonValue,
+            issue_count: data.stats.issues.total,
+            heartbeat_at: new Date(),
+            ...(data.cursor
+              ? { cursor: data.cursor as unknown as Prisma.InputJsonValue }
+              : {}),
+            ...(data.progress
+              ? { progress: data.progress as unknown as Prisma.InputJsonValue }
+              : {}),
+          },
+        });
+        if (res.count !== 1) throw new RunLostError();
+      },
+      { maxWait: TX_MAX_WAIT_MS, timeout: TX_TIMEOUT_MS },
+    );
   }
 
   /**

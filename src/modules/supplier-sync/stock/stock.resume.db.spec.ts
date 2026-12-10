@@ -18,6 +18,7 @@
 import { modelRef } from '../apply/apply.constants';
 import { listingDbSpecsEnabled } from '../listing-index/testing/loadtest-db.mockspec';
 import { RunLostError } from '../runs/dry-run.executor';
+import { STOCK_LEDGER_CHUNK } from './stock.types';
 import { openStockDb, stockRow, type StockDb } from './stock-db.mockspec';
 
 const describeDb = listingDbSpecsEnabled() ? describe : describe.skip;
@@ -60,6 +61,11 @@ describeDb('a STOCK run resumed after a crash (T-D3)', () => {
   it('killed in the ledger stage: the next attempt ends where a clean run ends', async () => {
     s.answers.MU = await answer(1);
     s.db.revalidation.calls = [];
+    // Every ledger row changes on this first stock run (no stock yet, or
+    // absent and marked unknown): more rows than one ledger chunk, so the
+    // kill below lands between two chunks.
+    const ledgerRows = (await s.ledgerStock()).length;
+    expect(ledgerRows).toBeGreaterThan(STOCK_LEDGER_CHUNK);
     const run = await s.newRun('APPLY');
     await expect(
       s.execute(run, {
@@ -77,8 +83,11 @@ describeDb('a STOCK run resumed after a crash (T-D3)', () => {
     await s.db.finish(again, result);
     expect(result.error).toBeNull();
     expect(result.status).toBe('SUCCEEDED');
-    // The rows written by the first attempt compare as unchanged.
-    expect(result.stats.stock_run?.changes.ledger_rows).toBe(0);
+    // The rows written by the first attempt (its one committed chunk)
+    // compare as unchanged: the next attempt writes only the rest.
+    expect(result.stats.stock_run?.changes.ledger_rows).toBe(
+      ledgerRows - STOCK_LEDGER_CHUNK,
+    );
     const imported = await s.imported();
     const shop = await s.shopStock();
     imported.forEach((r, i) => expect(shop.get(r.variant_id!)).toBe(i + 1));

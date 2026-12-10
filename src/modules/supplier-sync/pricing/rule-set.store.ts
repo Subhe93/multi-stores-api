@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { TX_MAX_WAIT_MS, TX_TIMEOUT_MS } from '../apply/apply.constants';
 import { ApplyRunLostError, type WriteScope } from '../apply/apply.types';
 import { pgSafeJson, pgSafeText } from '../connectors/normalize.util';
 import {
@@ -230,54 +231,59 @@ export class PrismaRuleSetStore extends RuleSetStore {
 
   async markApplied(scope: WriteScope, version: number): Promise<void> {
     if (!isVersion(version)) throw new RuleSetMissingError();
-    await this.prisma.$transaction(async (tx) => {
-      // The claim check of every writing transaction of a run: a runner
-      // that lost the run marks nothing. It also locks the run row until
-      // the commit.
-      const claim = await tx.supplierSyncRun.updateMany({
-        where: {
-          id: scope.run_id,
-          connection_id: scope.connection_id,
-          status: 'RUNNING',
-          claimed_by: scope.owner,
-        },
-        data: { heartbeat_at: new Date() },
-      });
-      if (claim.count !== 1) throw new ApplyRunLostError();
-
-      const row = await tx.supplierPriceRuleSet.findUnique({
-        where: {
-          connection_id_version: {
+    // The model transactions' limits (apply/tx.ts), not Prisma's 2 s / 5 s
+    // defaults: the last step of a run must not fail on a busy database.
+    await this.prisma.$transaction(
+      async (tx) => {
+        // The claim check of every writing transaction of a run: a runner
+        // that lost the run marks nothing. It also locks the run row until
+        // the commit.
+        const claim = await tx.supplierSyncRun.updateMany({
+          where: {
+            id: scope.run_id,
             connection_id: scope.connection_id,
-            version,
+            status: 'RUNNING',
+            claimed_by: scope.owner,
           },
-        },
-        select: { id: true, status: true, frozen_at: true },
-      });
-      if (!row) throw new RuleSetMissingError();
-      if (row.status === 'APPLIED') return;
+          data: { heartbeat_at: new Date() },
+        });
+        if (claim.count !== 1) throw new ApplyRunLostError();
 
-      const now = new Date();
-      // First the set applied before, then this one: the table allows one
-      // APPLIED row per connection at any moment.
-      await tx.supplierPriceRuleSet.updateMany({
-        where: {
-          connection_id: scope.connection_id,
-          status: 'APPLIED',
-          id: { not: row.id },
-        },
-        data: { status: 'SUPERSEDED' },
-      });
-      await tx.supplierPriceRuleSet.updateMany({
-        where: { id: row.id, connection_id: scope.connection_id },
-        data: {
-          status: 'APPLIED',
-          applied_at: now,
-          applied_run_id: scope.run_id,
-          frozen_at: row.frozen_at ?? now,
-        },
-      });
-    });
+        const row = await tx.supplierPriceRuleSet.findUnique({
+          where: {
+            connection_id_version: {
+              connection_id: scope.connection_id,
+              version,
+            },
+          },
+          select: { id: true, status: true, frozen_at: true },
+        });
+        if (!row) throw new RuleSetMissingError();
+        if (row.status === 'APPLIED') return;
+
+        const now = new Date();
+        // First the set applied before, then this one: the table allows one
+        // APPLIED row per connection at any moment.
+        await tx.supplierPriceRuleSet.updateMany({
+          where: {
+            connection_id: scope.connection_id,
+            status: 'APPLIED',
+            id: { not: row.id },
+          },
+          data: { status: 'SUPERSEDED' },
+        });
+        await tx.supplierPriceRuleSet.updateMany({
+          where: { id: row.id, connection_id: scope.connection_id },
+          data: {
+            status: 'APPLIED',
+            applied_at: now,
+            applied_run_id: scope.run_id,
+            frozen_at: row.frozen_at ?? now,
+          },
+        });
+      },
+      { maxWait: TX_MAX_WAIT_MS, timeout: TX_TIMEOUT_MS },
+    );
   }
 
   async unfinishedVersion(connectionId: string): Promise<number | null> {

@@ -17,6 +17,9 @@ import { openStockDb, stockRow, type StockDb } from './stock-db.mockspec';
 const describeDb = listingDbSpecsEnabled() ? describe : describe.skip;
 jest.setTimeout(600_000);
 
+/** A model the published set may hold (the pilot's big ones have 160 and 400). */
+const SMALL_MODEL_VARIANTS = 10;
+
 describeDb('listing index and cache after a STOCK run (T-D4)', () => {
   let s: StockDb;
 
@@ -43,10 +46,20 @@ describeDb('listing index and cache after a STOCK run (T-D4)', () => {
   });
 
   it('published products: index rows equal a full rebuild, one flush, no rank refresh', async () => {
-    // The owner publishes five models; the platform builds the index.
-    const codes = [
-      ...new Set((await s.imported()).map((r) => r.model_code)),
-    ].slice(0, 5);
+    // The owner publishes five small models; the platform builds the index.
+    // Small: their variants going out of stock must stay under the zero
+    // share guard (STOCK_ZERO_SHARE, 40 % of the variants with stock), or
+    // the run is refused as it should be. The pilot's first five models in
+    // sku order hold CA1500 (400 variants): 420 of 673.
+    const perModel = new Map<string, number>();
+    for (const r of await s.imported()) {
+      perModel.set(r.model_code, (perModel.get(r.model_code) ?? 0) + 1);
+    }
+    const codes = [...perModel.entries()]
+      .filter(([, n]) => n <= SMALL_MODEL_VARIANTS)
+      .map(([code]) => code)
+      .slice(0, 5);
+    expect(codes).toHaveLength(5);
     await s.db.prisma.product.updateMany({
       where: {
         creator_id: s.db.creatorId,
@@ -68,9 +81,9 @@ describeDb('listing index and cache after a STOCK run (T-D4)', () => {
     expect(result.error).toBeNull();
     expect(result.status).toBe('SUCCEEDED');
     expect(s.listing.calls.length).toBeGreaterThan(0);
-    expect(
-      s.listing.calls.every((c) => c.startsWith('rebuildProducts:')),
-    ).toBe(true);
+    expect(s.listing.calls.every((c) => c.startsWith('rebuildProducts:'))).toBe(
+      true,
+    );
     expect(s.db.revalidation.calls).toEqual([s.db.storeId]);
     expect(result.stats.stock_run).toMatchObject({
       revalidated: true,
