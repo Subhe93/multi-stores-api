@@ -14,6 +14,12 @@ import type {
 import { displayName, modelText, safeLine, safeLines } from '../apply/text';
 import { canonicalJson } from '../connectors/normalize.util';
 import {
+  familyOverrideOf,
+  NO_FAMILY,
+  overrideOf,
+  type TermOverrides,
+} from './term-overrides';
+import {
   REALLY_TARGET_MIN_WORDS,
   TEXT_RESOLVER_REV,
   type TextModelField,
@@ -52,6 +58,11 @@ import {
 // text when the target has no usable value (composition is mostly fibre
 // names and numbers; the gender name is not written to the product). Such
 // a model is complete with text origin 'mixed'.
+//
+// Curated overrides (translate/term-overrides.ts) win over the supplier's
+// own target names: colour and size names by code, the family name by its
+// normalised source or target name, the gender name by gender code. A
+// family the list drops (a season or collection) is written as no family.
 //
 // Nothing here logs, and no result carries a price.
 
@@ -174,8 +185,14 @@ const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
  * supplier sent its English name again) counts only for a code that has no
  * other name: English fall-back rows must not outvote the real Swedish
  * name ("Orange" may stay "Orange", but "White" never beats "Vit").
+ *
+ * A curated override of a code wins over every supplier name (also for a
+ * code no row carries) and the code is not listed in `varies`.
  */
-export function buildTermMap(rows: readonly TermNameCount[]): TextTermMap {
+export function buildTermMap(
+  rows: readonly TermNameCount[],
+  overrides?: TermOverrides | null,
+): TextTermMap {
   const map = emptyTextTermMap();
   // Own-key-only maps: a supplier code may be `__proto__` or `constructor`.
   map.colors = Object.create(null) as Record<string, string>;
@@ -226,12 +243,30 @@ export function buildTermMap(rows: readonly TermNameCount[]): TextTermMap {
       if (names.length > 1) varies.push(code);
     }
   }
+  if (overrides) {
+    for (const kind of ['color', 'size'] as const) {
+      const out = kind === 'color' ? map.colors : map.sizes;
+      const curated = kind === 'color' ? overrides.colors : overrides.sizes;
+      const overridden = new Set<string>();
+      for (const code of Object.keys(curated).sort(byText)) {
+        const name = overrideOf(curated, code);
+        if (name === null) continue;
+        out[code] = name;
+        overridden.add(code);
+      }
+      if (kind === 'color') {
+        map.varies.colors = map.varies.colors.filter((c) => !overridden.has(c));
+      } else {
+        map.varies.sizes = map.varies.sizes.filter((c) => !overridden.has(c));
+      }
+    }
+  }
   return map;
 }
 
 /**
- * The target name of a colour or size code for one model: the connection
- * map, else the name a variant of the model itself carries in the target
+ * The target name of a colour or size code for one model: a curated
+ * override, else the connection map, else the name a variant of the model itself carries in the target
  * language, else (sizes only) a code-like source label. Null: no name.
  */
 export function termFor(
@@ -241,7 +276,15 @@ export function termFor(
   terms: TextTermMap,
   targetLang: string,
   sourceLang: string,
+  overrides?: TermOverrides | null,
 ): string | null {
+  if (overrides) {
+    const curated = overrideOf(
+      axis === 'color' ? overrides.colors : overrides.sizes,
+      code,
+    );
+    if (curated !== null) return curated;
+  }
   const map = axis === 'color' ? terms.colors : terms.sizes;
   if (Object.hasOwn(map, code)) {
     const fromMap = map[code];
@@ -269,6 +312,34 @@ export function termFor(
   return null;
 }
 
+/**
+ * The curated value of a model field: the family by its normalised source
+ * or target name, the gender by the model's gender code. `{ value: null }`
+ * when the curated list drops the family (a season or collection, not a
+ * product type). Null when nothing is curated for the field.
+ */
+function curatedField(
+  field: TextModelField,
+  model: LedgerModelView,
+  src: string | null,
+  tgt: string | null,
+  overrides: TermOverrides | null,
+): { value: string | null } | null {
+  if (overrides === null) return null;
+  if (field === 'family') {
+    for (const name of [src, tgt]) {
+      const v = familyOverrideOf(overrides.families, name);
+      if (v !== null) return { value: v === NO_FAMILY ? null : v };
+    }
+    return null;
+  }
+  if (field === 'gender') {
+    const v = overrideOf(overrides.genders, model.gender);
+    return v === null ? null : { value: v };
+  }
+  return null;
+}
+
 const sha256 = (text: string): string =>
   createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -280,6 +351,7 @@ const sha256 = (text: string): string =>
  */
 export function resolveModel(input: ResolveModelInput): ResolveModelResult {
   const { model, variants, terms } = input;
+  const overrides = input.overrides ?? null;
   const source = modelText(model, input.source_lang);
   const target = modelText(model, input.target_lang);
   const origins: Partial<Record<ResolvedField, FieldOrigin>> = {};
@@ -299,6 +371,14 @@ export function resolveModel(input: ResolveModelInput): ResolveModelResult {
   for (const field of [...REQUIRED_TEXT_FIELDS, ...SOFT_TEXT_FIELDS]) {
     const src = fieldText(source, field);
     const tgt = fieldText(target, field);
+    const curated = curatedField(field, model, src, tgt, overrides);
+    if (curated !== null) {
+      // A dropped family (value null) is a curated decision, not a missing
+      // field: the model stays complete and the title is the model name.
+      values[field] = curated.value;
+      origins[field] = 'supplier';
+      continue;
+    }
     if (tgt !== null && isReallyTarget(tgt, src)) {
       values[field] = tgt;
       origins[field] = 'supplier';
@@ -338,6 +418,7 @@ export function resolveModel(input: ResolveModelInput): ResolveModelResult {
       terms,
       input.target_lang,
       input.source_lang,
+      overrides,
     );
     if (name === null) missing.colors.push(code);
     else colors[code] = name;
@@ -350,6 +431,7 @@ export function resolveModel(input: ResolveModelInput): ResolveModelResult {
       terms,
       input.target_lang,
       input.source_lang,
+      overrides,
     );
     if (name === null) missing.sizes.push(code);
     else sizes[code] = name;

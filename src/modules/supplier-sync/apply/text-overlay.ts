@@ -87,14 +87,30 @@ function namedVariant(
   if (color !== null) {
     const name = Object.hasOwn(resolved.text.colors, color)
       ? resolved.text.colors[color]
-      : termFor('color', color, all, input.terms, target, source);
+      : termFor(
+          'color',
+          color,
+          all,
+          input.terms,
+          target,
+          source,
+          input.overrides,
+        );
     if (name !== null) entry.color_src = name;
   }
   const size = codeOf(v.size_code);
   if (size !== null) {
     const name = Object.hasOwn(resolved.text.sizes, size)
       ? resolved.text.sizes[size]
-      : termFor('size', size, all, input.terms, target, source);
+      : termFor(
+          'size',
+          size,
+          all,
+          input.terms,
+          target,
+          source,
+          input.overrides,
+        );
     if (name !== null) entry.size = name;
   }
   return {
@@ -124,6 +140,7 @@ export function overlayText(input: TextOverlayInput): TextOverlayResult {
       terms: input.terms,
       source_lang: source,
       target_lang: target,
+      overrides: input.overrides ?? null,
     });
     resolved.set(code, result);
     const already = model.applied?.product?.text_lang === target;

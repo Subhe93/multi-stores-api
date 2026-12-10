@@ -51,6 +51,10 @@ import {
 import { REPORT_KEY_TEXT } from '../translate/translate.constants';
 import { buildTermMap } from '../translate/resolver';
 import {
+  termOverridesFor,
+  type TermOverrides,
+} from '../translate/term-overrides';
+import {
   emptyTextTermMap,
   SupplierTermSource,
   type TextTermMap,
@@ -150,6 +154,8 @@ interface Session {
 interface TextContext {
   queued: TextQueuedSettings;
   terms: TextTermMap;
+  /** Curated names of the connector and target language; null when none. */
+  overrides: TermOverrides | null;
 }
 
 /** The settings and facts of a run, read once per attempt. */
@@ -548,6 +554,9 @@ export class ApplyExecutor {
       : (own ?? queued.source_langs[0]);
     const textLangIsPrimary =
       primary !== null && languageOf(textLang) === languageOf(primary);
+    const overrides = textOn
+      ? termOverridesFor(connection.connector_key, translation.target_lang)
+      : null;
     const text: TextContext | null = textOn
       ? {
           queued: translation,
@@ -558,8 +567,12 @@ export class ApplyExecutor {
                   translation.target_lang,
                   translation.source_lang,
                 ),
+                overrides,
               )
-            : emptyTextTermMap(),
+            : overrides
+              ? buildTermMap([], overrides)
+              : emptyTextTermMap(),
+          overrides,
         }
       : null;
 
@@ -813,6 +826,7 @@ export class ApplyExecutor {
           variants: ledgerVariants,
           terms: text.terms,
           queued: text.queued,
+          overrides: text.overrides,
         })
       : null;
     const models = overlay ? overlay.models : ledgerModels;

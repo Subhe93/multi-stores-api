@@ -124,6 +124,13 @@ describe('apply executor with supplier Swedish text', () => {
         source_name: 'WHITE',
         count: 9,
       },
+      {
+        kind: 'size',
+        code: 'M',
+        name: 'MEDEL',
+        source_name: 'M',
+        count: 9,
+      },
     ]);
     const h = setup(terms);
     const result = await h.executor.execute(
@@ -131,7 +138,11 @@ describe('apply executor with supplier Swedish text', () => {
     );
     expect(terms.calls).toEqual([['conn-1', SV, EN]]);
     const m0 = h.planner.inputs.find((i) => i.model.supplier_code === 'M000')!;
-    expect(m0.variants[0].raw.text?.[SV]?.color_src).toBe('Snövit');
+    // Size 'M' has no curated name: the term source's name is used.
+    expect(m0.variants[0].raw.text?.[SV]?.size).toBe('MEDEL');
+    // The connection is Roly into Swedish: the curated colour name of code
+    // '01' wins over the term source's name (translate/term-overrides.ts).
+    expect(m0.variants[0].raw.text?.[SV]?.color_src).toBe('Vit');
     const text = (result.report as Record<string, unknown>).text as Record<
       string,
       unknown
@@ -146,6 +157,42 @@ describe('apply executor with supplier Swedish text', () => {
       Buffer.byteLength(JSON.stringify(result.report)),
     );
     expect(JSON.stringify(result.report)).not.toContain('Kortärmad');
+  });
+
+  it('another connector: the term source names are used, no curated overrides', async () => {
+    const terms = new RecordingTerms([
+      {
+        kind: 'color',
+        code: '01',
+        name: 'SNÖVIT',
+        source_name: 'WHITE',
+        count: 9,
+      },
+    ]);
+    const h = setup(terms);
+    const job = h.run({
+      queued: { source_langs: [EN, SV], translation: TRANSLATION },
+    });
+    // Register the same fake connector under a second key.
+    const registry = (
+      h.executor as unknown as {
+        connectors: { find(key: string): unknown };
+      }
+    ).connectors;
+    const roly = registry.find('roly');
+    jest
+      .spyOn(registry, 'find')
+      .mockImplementation((key) =>
+        key === 'other-supplier' ? roly : undefined,
+      );
+    job.connection = { ...job.connection, connector_key: 'other-supplier' };
+    const result = await h.executor.execute(job);
+    expect(result.status).toBe('SUCCEEDED');
+    expect(terms.calls).toEqual([['conn-1', SV, EN]]);
+    const m0 = h.planner.inputs.find((i) => i.model.supplier_code === 'M000')!;
+    // The Roly list would say 'Vit'; any other connector keeps the source name.
+    expect(m0.variants[0].raw.text?.[SV]?.color_src).toBe('Snövit');
+    expect(m0.model.raw.text?.[SV]?.family).toBe('T-Tröja');
   });
 
   it('without translation: phase 2 language choice, no overlay, no text block', async () => {

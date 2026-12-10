@@ -11,6 +11,8 @@ import type {
 } from './apply.types';
 import { makeModel, makeVariant } from './planner-fixtures.mockspec';
 import { overlayResolution, overlayText } from './text-overlay';
+import { buildTitle } from './text';
+import { cleanTermOverrides } from '../translate/term-overrides';
 
 // T-U9 (branch (a) form): the overlay of the supplier's Swedish text over
 // the ledger views (PHASE8-DESIGN 7.1).
@@ -197,5 +199,74 @@ describe('overlayText', () => {
     run([model({ ...SV_FULL, family: null })], vs);
     expect(JSON.stringify({ m, vs })).toBe(before);
     expect(overlayResolution(m)).toBeUndefined();
+  });
+});
+
+describe('overlayText with curated overrides', () => {
+  const overrides = cleanTermOverrides({
+    colors: { '01': 'Snövit' },
+    sizes: { '1': 'Liten' },
+    families: { 'T-SHIRT': 'T-tröja' },
+    genders: { H: 'Herr' },
+  });
+  const noFamily = cleanTermOverrides({ families: { 'T-SHIRT': '' } });
+
+  it('writes the curated family, gender and option names; the title uses the family', () => {
+    const m = model(SV_FULL, { gender: 'H' });
+    const vs = [variant('01', '1', { color_src: 'BLANCO', size: 'S' })];
+    const out = overlayText({
+      models: [m],
+      variants: new Map([[m.supplier_code, vs]]),
+      terms: buildTermMap([], overrides),
+      queued,
+      overrides,
+    });
+    const view = out.models[0];
+    expect(view.text_status).toBe('complete');
+    expect(view.raw.text?.[SV]).toMatchObject({
+      family: 'T-tröja',
+      gender: 'Herr',
+    });
+    expect(buildTitle(view, SV)).toBe('Beagle T-tröja');
+    expect(out.variants.get(m.supplier_code)![0].raw.text?.[SV]).toEqual({
+      color_src: 'Snövit',
+      size: 'Liten',
+    });
+  });
+
+  it('a dropped family: complete, no family written, the title is the model name', () => {
+    const m = model(SV_FULL, { gender: 'H' });
+    const vs = [variant('01', '1', { color_src: 'VIT', size: 'S' })];
+    const out = overlayText({
+      models: [m],
+      variants: new Map([[m.supplier_code, vs]]),
+      terms: emptyTextTermMap(),
+      queued,
+      overrides: noFamily,
+    });
+    const view = out.models[0];
+    expect(view.text_status).toBe('complete');
+    expect(view.raw.text?.[SV]?.family).toBeNull();
+    expect(buildTitle(view, SV)).toBe('Beagle');
+  });
+
+  it('names the variants of a held model with the overrides too', () => {
+    const m = model(
+      { ...SV_FULL, description: null },
+      { applied: appliedIn(SV) },
+    );
+    const vs = [variant('01', '1', { color_src: 'BLANCO', size: 'S' })];
+    const out = overlayText({
+      models: [m],
+      variants: new Map([[m.supplier_code, vs]]),
+      terms: emptyTextTermMap(),
+      queued,
+      overrides,
+    });
+    expect(out.models[0].text_status).toBe('held');
+    expect(out.variants.get(m.supplier_code)![0].raw.text?.[SV]).toEqual({
+      color_src: 'Snövit',
+      size: 'Liten',
+    });
   });
 });

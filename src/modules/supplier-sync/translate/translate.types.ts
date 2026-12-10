@@ -58,7 +58,9 @@ export const DEFAULT_TEXT_SETTINGS: Readonly<TextSettings> = Object.freeze({
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 const langOf = (v: unknown, fallback: string): string =>
-  typeof v === 'string' && v.trim() && v.trim().length <= 10 ? v.trim() : fallback;
+  typeof v === 'string' && v.trim() && v.trim().length <= 10
+    ? v.trim()
+    : fallback;
 
 /** `config.translation` with every default filled in. Lenient, never throws. */
 export function resolveTextSettings(config: unknown): TextSettings {
@@ -149,6 +151,8 @@ export interface ResolveModelInput {
   terms: TextTermMap;
   source_lang: string;
   target_lang: string;
+  /** Curated names of the connector and target language (term-overrides.ts). */
+  overrides?: TermOverrides | null;
 }
 
 // =============================================================================
@@ -166,6 +170,19 @@ export interface TextTermMap {
   sizes: Record<string, string>;
   /** Codes with more than one target name (TERM_NAME_VARIES, counted). */
   varies: { colors: string[]; sizes: string[] };
+}
+
+/**
+ * Curated names of one connector and target language
+ * (translate/term-overrides.ts). They win over the supplier's own target
+ * names. Keys: colour code, size code, normalised upper-case family name,
+ * gender code.
+ */
+export interface TermOverrides {
+  colors: Record<string, string>;
+  sizes: Record<string, string>;
+  families: Record<string, string>;
+  genders: Record<string, string>;
 }
 
 export const emptyTextTermMap = (): TextTermMap => ({
@@ -208,6 +225,8 @@ export interface TextOverlayInput {
   variants: Map<string, LedgerVariantView[]>;
   terms: TextTermMap;
   queued: TextQueuedSettings;
+  /** Curated names of the connector and target language (term-overrides.ts). */
+  overrides?: TermOverrides | null;
 }
 
 export interface TextOverlayResult {

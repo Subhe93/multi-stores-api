@@ -32,7 +32,8 @@ export const TEXT_VARIANT_FIELDS = ['color_src', 'size'] as const;
 export type TextVariantField = (typeof TEXT_VARIANT_FIELDS)[number];
 
 /** Revision tag of the resolver rules (part of ResolvedModelText.rev). */
-export const TEXT_RESOLVER_REV = 'a1';
+// 'a2': curated term overrides (translate/term-overrides.ts).
+export const TEXT_RESOLVER_REV = 'a2';
 
 /** Issue codes of the overlay and the term pass (stored with the run's issues). */
 export const TEXT_ISSUE_CODES = [
