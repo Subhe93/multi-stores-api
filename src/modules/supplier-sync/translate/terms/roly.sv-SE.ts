@@ -9,6 +9,8 @@
 // ("Aneto Sweatshirt"), and "" drops the family for seasons and collections
 // (title = model name only, see term-overrides.ts NO_FAMILY).
 
+import { ROLY_SV_CATEGORY_NAMES } from './roly.sv-SE.categories';
+
 export const ROLY_SV_TERMS = {
   colors: {
     '00': 'Transparent',
@@ -615,9 +617,12 @@ export const ROLY_SV_TERMS = {
     MU: 'Dam',
     UN: 'Unisex',
   },
+  // Collection names by supplier category id ("novelty_roly"); filled later.
+  categories: ROLY_SV_CATEGORY_NAMES,
 } as const satisfies {
   colors: Record<string, string>;
   sizes: Record<string, string>;
   families: Record<string, string>;
   genders: Record<string, string>;
+  categories: Record<string, string>;
 };

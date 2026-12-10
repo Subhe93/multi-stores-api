@@ -556,6 +556,62 @@ describe('collection rules: supplier categories', () => {
     ]);
   });
 
+  it('names a category from the curated list before the supplier name', () => {
+    const names = Object.assign(Object.create(null) as Record<string, string>, {
+      '1': 'Nyheter',
+      '2': '',
+    });
+    const rows = [
+      cat('1', null, { name: 'Novedades' }),
+      cat('2', null, { name: 'Camisetas y polos' }),
+      cat('3', null, { name: null }),
+    ];
+    const plan = rules.planCollections(state(rows), {
+      ...settings,
+      category_names: names,
+    });
+    // Listed: the curated name wins.
+    expect(itemOf(plan, '1')?.name).toBe('Nyheter');
+    // A blank entry is no override: the supplier name stays.
+    expect(itemOf(plan, '2')?.name).toBe('Camisetas y polos');
+    // Not listed and no supplier name: reported as before.
+    expect(itemOf(plan, '3')).toBeUndefined();
+
+    // A collection the import wrote under the Spanish name is renamed.
+    const before = rules.planCollections(state(rows), settings);
+    const after = rules.planCollections(written(state(rows), before), {
+      ...settings,
+      category_names: names,
+    });
+    expect(itemOf(after, '1')).toMatchObject({
+      action: 'UPDATE',
+      name: 'Nyheter',
+      set: { name: true },
+    });
+    expect(itemOf(after, '2')?.action).toBe('NONE');
+  });
+
+  it('plans exactly as before without a curated list', () => {
+    const rows = [
+      cat('1', null, { name: 'Novedades' }),
+      cat('2', '1', { name: 'Camisetas y polos' }),
+    ];
+    const plain = rules.planCollections(state(rows), settings);
+    expect(itemOf(plain, '1')?.name).toBe('Novedades');
+    for (const category_names of [null, undefined]) {
+      expect(
+        rules.planCollections(state(rows), { ...settings, category_names }),
+      ).toEqual(plain);
+    }
+    // A list that does not name the category changes nothing either.
+    expect(
+      rules.planCollections(state(rows), {
+        ...settings,
+        category_names: Object.create(null) as Record<string, string>,
+      }),
+    ).toEqual(plain);
+  });
+
   it('survives a loop in the supplier tree', () => {
     const plan = rules.planCollections(
       state([cat('1', '2'), cat('2', '1')]),

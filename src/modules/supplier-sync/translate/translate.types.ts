@@ -183,6 +183,8 @@ export interface TermOverrides {
   sizes: Record<string, string>;
   families: Record<string, string>;
   genders: Record<string, string>;
+  /** Collection name by supplier category id (exact). */
+  categories: Record<string, string>;
 }
 
 export const emptyTextTermMap = (): TextTermMap => ({

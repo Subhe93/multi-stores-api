@@ -15,7 +15,13 @@ describe('termOverridesFor', () => {
     const a = termOverridesFor('roly', 'sv-SE');
     expect(a).not.toBeNull();
     expect(termOverridesFor('roly', 'sv')).toBe(a);
-    for (const map of [a!.colors, a!.sizes, a!.families, a!.genders]) {
+    for (const map of [
+      a!.colors,
+      a!.sizes,
+      a!.families,
+      a!.genders,
+      a!.categories,
+    ]) {
       expect(Object.getPrototypeOf(map)).toBeNull();
       for (const v of Object.values(map)) {
         expect(typeof v).toBe('string');
@@ -93,8 +99,27 @@ describe('cleanTermOverrides', () => {
 
   it('accepts missing kinds', () => {
     const o = cleanTermOverrides({});
-    expect({ ...o.colors, ...o.sizes, ...o.families, ...o.genders }).toEqual(
-      {},
-    );
+    expect({
+      ...o.colors,
+      ...o.sizes,
+      ...o.families,
+      ...o.genders,
+      ...o.categories,
+    }).toEqual({});
+  });
+
+  it('cleans category names at the collection name limit, exact own keys', () => {
+    const raw = JSON.parse(
+      '{"novelty_roly":"  Nyheter  ","blank":"   ","num":7,"__proto__":"X"}',
+    ) as Record<string, unknown>;
+    raw.long = 'a'.repeat(300);
+    const o = cleanTermOverrides({ categories: raw });
+    expect(Object.getPrototypeOf(o.categories)).toBeNull();
+    expect(overrideOf(o.categories, 'novelty_roly')).toBe('Nyheter');
+    expect(overrideOf(o.categories, 'NOVELTY_ROLY')).toBeNull();
+    expect(overrideOf(o.categories, 'blank')).toBeNull();
+    expect(overrideOf(o.categories, 'num')).toBeNull();
+    expect(overrideOf(o.categories, 'constructor')).toBeNull();
+    expect(o.categories.long.length).toBeLessThanOrEqual(200);
   });
 });

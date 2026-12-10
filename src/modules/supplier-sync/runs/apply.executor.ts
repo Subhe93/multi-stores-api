@@ -650,6 +650,9 @@ export class ApplyExecutor {
         ? {
             text_lang_fallback: text.queued.source_lang,
             untranslated: text.queued.untranslated,
+            ...(text.overrides
+              ? { category_names: text.overrides.categories }
+              : {}),
           }
         : {}),
     };

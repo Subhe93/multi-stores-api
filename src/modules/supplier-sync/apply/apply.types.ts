@@ -575,6 +575,13 @@ export interface ApplySettings {
   text_lang_fallback?: string | null;
   /** Phase 8 (a): what happens to an 'untranslated' model on create. */
   untranslated?: UntranslatedPolicy;
+  /**
+   * Phase 8 (a), optional: curated collection names by supplier category id
+   * (own keys, cleaned), set only with an active text context whose
+   * connector and target language have a curated list. A listed category is
+   * named from here before the supplier's own name. Absent: no change.
+   */
+  category_names?: Readonly<Record<string, string>> | null;
 }
 
 // =============================================================================

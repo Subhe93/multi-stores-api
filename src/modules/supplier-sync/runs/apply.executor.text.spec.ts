@@ -1,4 +1,5 @@
-import type { LedgerVariantView } from '../apply/apply.types';
+import type { ApplySettings, LedgerVariantView } from '../apply/apply.types';
+import { termOverridesFor } from '../translate/term-overrides';
 import {
   SupplierTermSource,
   type TermNameCount,
@@ -223,5 +224,84 @@ describe('apply executor with supplier Swedish text', () => {
     expect(
       h.planner.inputs.every((i) => i.model.text_status === undefined),
     ).toBe(true);
+  });
+
+  describe('curated collection names reach the collection planner', () => {
+    const settingsOf = (spy: jest.SpyInstance): ApplySettings[] =>
+      spy.mock.calls.map((c) => c[1] as ApplySettings);
+
+    it('apply: the Roly Swedish category list is passed with the settings', async () => {
+      const h = setup();
+      const spy = jest.spyOn(h.rules, 'planCollections');
+      const result = await h.executor.execute(
+        h.run({ queued: { source_langs: [EN, SV], translation: TRANSLATION } }),
+      );
+      expect(result.status).toBe('SUCCEEDED');
+      const seen = settingsOf(spy);
+      expect(seen.length).toBeGreaterThan(0);
+      const list = termOverridesFor('roly', SV)!.categories;
+      for (const s of seen) expect(s.category_names).toBe(list);
+    });
+
+    it('dry run preview: the same list is passed', async () => {
+      const h = setup();
+      for (const m of h.store.models) m.last_seen_run_id = 'run-dry';
+      const spy = jest.spyOn(h.rules, 'planCollections');
+      const block = await h.executor.preview(
+        h.run({
+          id: 'run-dry',
+          mode: 'DRY_RUN',
+          options: { source: 'fetch' },
+          queued: {
+            ledger_run_id: null,
+            dry_run_id: null,
+            source_langs: [EN, SV],
+            translation: TRANSLATION,
+          },
+        }),
+        h.dryRun.stats,
+      );
+      expect(block).not.toBeNull();
+      const seen = settingsOf(spy);
+      expect(seen).toHaveLength(1);
+      expect(seen[0].category_names).toBe(
+        termOverridesFor('roly', SV)!.categories,
+      );
+    });
+
+    it('without translation or for another connector: no list', async () => {
+      const plain = setup();
+      const spyPlain = jest.spyOn(plain.rules, 'planCollections');
+      await plain.executor.execute(
+        plain.run({ queued: { source_langs: [EN, SV] } }),
+      );
+      expect(spyPlain).toHaveBeenCalled();
+      for (const s of settingsOf(spyPlain)) {
+        expect(Object.hasOwn(s, 'category_names')).toBe(false);
+      }
+
+      const other = setup();
+      const job = other.run({
+        queued: { source_langs: [EN, SV], translation: TRANSLATION },
+      });
+      const registry = (
+        other.executor as unknown as {
+          connectors: { find(key: string): unknown };
+        }
+      ).connectors;
+      const roly = registry.find('roly');
+      jest
+        .spyOn(registry, 'find')
+        .mockImplementation((key) =>
+          key === 'other-supplier' ? roly : undefined,
+        );
+      job.connection = { ...job.connection, connector_key: 'other-supplier' };
+      const spyOther = jest.spyOn(other.rules, 'planCollections');
+      await other.executor.execute(job);
+      expect(spyOther).toHaveBeenCalled();
+      for (const s of settingsOf(spyOther)) {
+        expect(Object.hasOwn(s, 'category_names')).toBe(false);
+      }
+    });
   });
 });

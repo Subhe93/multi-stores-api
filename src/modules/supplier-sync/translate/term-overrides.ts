@@ -1,4 +1,5 @@
 import {
+  COLLECTION_NAME_MAX,
   OPTION_VALUE_MAX,
   TITLE_MAX,
   languageOf,
@@ -23,7 +24,9 @@ export type { TermOverrides };
 //                  ("Aneto Sweatshirt"), or '' (NO_FAMILY) for a family that
 //                  is a season or collection ("CHRISTMAS"): the product then
 //                  has no family name and the title is the model name only;
-//   genders        supplier gender code (exact).
+//   genders        supplier gender code (exact);
+//   categories     supplier category id (exact, e.g. "novelty_roly"); the
+//                  value is the name of the category's managed collection.
 //
 // Every map returned is own-key only (no prototype) and every value has
 // passed the same cleaning the import applies to that kind of text.
@@ -69,6 +72,7 @@ export function cleanTermOverrides(raw: {
   sizes?: Raw;
   families?: Raw;
   genders?: Raw;
+  categories?: Raw;
 }): TermOverrides {
   return {
     colors: cleanMap(raw.colors, (v) => displayName(v, OPTION_VALUE_MAX)),
@@ -80,6 +84,9 @@ export function cleanTermOverrides(raw: {
       true,
     ),
     genders: cleanMap(raw.genders, (v) => displayName(v, TITLE_MAX)),
+    categories: cleanMap(raw.categories, (v) =>
+      displayName(v, COLLECTION_NAME_MAX),
+    ),
   };
 }
 

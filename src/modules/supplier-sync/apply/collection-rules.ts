@@ -31,6 +31,7 @@ import {
   type PlanIssue,
   type ShopCollection,
 } from './apply.types';
+import { overrideOf } from '../translate/term-overrides';
 import { collectionHash } from './hash';
 import { buildCollectionSlugBase, displayName, safeLine } from './text';
 
@@ -294,7 +295,14 @@ export class CollectionRules extends ApplyCollectionRules {
     const names = new Map<string, string | null>();
     const nameOf = (row: LedgerCategoryView): string | null => {
       if (!names.has(row.supplier_cat_id)) {
-        names.set(row.supplier_cat_id, categoryName(row, settings.text_lang));
+        // A curated name (phase 8 (a)) wins over the supplier's own.
+        names.set(
+          row.supplier_cat_id,
+          overrideOf(
+            settings.category_names ?? undefined,
+            row.supplier_cat_id,
+          ) ?? categoryName(row, settings.text_lang),
+        );
       }
       return names.get(row.supplier_cat_id) ?? null;
     };
