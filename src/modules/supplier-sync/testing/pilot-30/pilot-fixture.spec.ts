@@ -116,8 +116,8 @@ describe('pilot-30 fixture', () => {
     );
   });
 
-  it('places the gender edge cases against the (empty) code map', () => {
-    expect(Object.keys(GENDER_CODE_MAP)).toHaveLength(0);
+  it('places the gender edge cases against the code map', () => {
+    expect(Object.hasOwn(GENDER_CODE_MAP, '99')).toBe(false);
     const codes = new Set(file.models.map((m) => m.gender));
     expect(codes.has('99')).toBe(true);
     expect(file.models.some((m) => m.raw.children_mixed === true)).toBe(true);

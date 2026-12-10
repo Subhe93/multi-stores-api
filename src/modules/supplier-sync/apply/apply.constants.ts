@@ -357,11 +357,16 @@ export function autoCollectionName(locale: string, ruleKey: string): string {
 }
 
 /**
- * Supplier gender code -> audience. EMPTY on purpose until the probe shows
- * the supplier's code list: an unmapped code links no audience collection
- * and raises GENDER_UNMAPPED once per code.
+ * Supplier gender code -> audience. Codes seen in the production catalogue
+ * (2026-12-10): HO (hombre, 149 models), MU (mujer, 78), UN (unisex, 1636).
+ * Any other code links no audience collection and raises GENDER_UNMAPPED
+ * once per code.
  */
-export const GENDER_CODE_MAP: Readonly<Record<string, AudienceKey>> = {};
+export const GENDER_CODE_MAP: Readonly<Record<string, AudienceKey>> = {
+  HO: 'men',
+  MU: 'women',
+  UN: 'unisex',
+};
 
 // -- Ledger columns stage B reads (section 2, R14) ----------------------------
 // No cost column, no price column, no EAN: those are not named here and the

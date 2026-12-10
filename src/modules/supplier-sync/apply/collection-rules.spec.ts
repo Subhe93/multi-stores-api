@@ -189,8 +189,8 @@ describe('collection rules: rule collections', () => {
 describe('collection rules: audience', () => {
   const map = GENDER_CODE_MAP as Record<string, AudienceKey>;
   beforeAll(() => {
-    // The real table is empty until the probe shows the supplier's codes.
-    expect(Object.keys(GENDER_CODE_MAP)).toEqual([]);
+    // The real table holds the supplier's codes; the test adds its own.
+    expect(GENDER_CODE_MAP).toEqual({ HO: 'men', MU: 'women', UN: 'unisex' });
     map.M = 'men';
     map.W = 'women';
   });
