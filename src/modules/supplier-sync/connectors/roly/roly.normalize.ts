@@ -348,6 +348,19 @@ export function normalizeCatalogRow(
   const details = images(F.detailsImages);
   const views = images(F.viewsImages);
   const other = images(F.otherImages);
+  // The flat `categoriesids` list also names the brand itself ('stamina',
+  // 'roly'; name 'Stamina'): the root above the brand tree. The tree call
+  // per brand returns only the nodes below that root and the row's own
+  // `categorytree` never lists it (probe 2026-12-09), so it is no category
+  // link: the brand is carried by `brand` / `originalbrand` and the brand
+  // collection. Dropped unless the row's tree names it.
+  const rowTree: string[] = [];
+  rowTreeIds(row[F.categoryTree], rowTree);
+  const brandRoots = new Set(
+    [originOf(scalars.brand), originOf(scalars.originalBrand)].filter(
+      (b): b is string => b !== null,
+    ),
+  );
   const categoryIds: string[] = [];
   const idList = splitList(row[F.categoryIds]);
   if (idList.parts.length > 0) separators[F.categoryIds] = idList.separators;
@@ -355,13 +368,17 @@ export function normalizeCatalogRow(
     const id = keyCode(part);
     if (
       id !== null &&
+      !(brandRoots.has(id.toLowerCase()) && !rowTree.includes(id)) &&
       !categoryIds.includes(id) &&
       categoryIds.length < CATEGORY_IDS_PER_MODEL_MAX
     ) {
       categoryIds.push(id);
     }
   }
-  rowTreeIds(row[F.categoryTree], categoryIds);
+  for (const id of rowTree) {
+    if (categoryIds.length >= CATEGORY_IDS_PER_MODEL_MAX) break;
+    if (!categoryIds.includes(id)) categoryIds.push(id);
+  }
 
   const extra = extraOf(row, ROLY_SHAPES.catalogRow.fields);
   // The storage-device levy: not used, kept as bounded text.

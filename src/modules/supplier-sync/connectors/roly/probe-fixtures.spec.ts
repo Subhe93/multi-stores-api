@@ -1,5 +1,13 @@
 import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
+import { brandRuleKey } from '../../apply/apply.constants';
+import type { LedgerCategoryView } from '../../apply/apply.types';
+import { categoryLinkIds, CollectionRules } from '../../apply/collection-rules';
+import {
+  LANG,
+  makeModel,
+  makeSettings,
+} from '../../apply/planner-fixtures.mockspec';
 import { checkRows, type LevelShape } from '../shape-check';
 import type { ConnectorIssue, ShapeObservation } from '../supplier-connector';
 import { MODEL_LIST_SEPARATOR, CATALOG_VERSION } from './roly.calls';
@@ -287,12 +295,13 @@ describe('probe fixtures (real answers of 2026-12-09)', () => {
         categoriesids: [','],
         detailsimages: [],
       });
+      // 'stamina' of `categoriesids` is the brand root (name 'Stamina'), not
+      // a node of the brand tree: it is left out.
       expect(first.model.category_ids).toEqual([
         'toliet_bag',
         'novelty',
         'travel_accessories',
         'bags_travel',
-        'stamina',
       ]);
       expect(first.model.details).toHaveLength(1);
       expect(first.model.images_dropped).toBe(0);
@@ -363,6 +372,108 @@ describe('probe fixtures (real answers of 2026-12-09)', () => {
         name_src: 'T-shirts and polo shirts',
         brand: 'roly',
       });
+    });
+  });
+
+  describe('category links of the probed model against its brand tree', () => {
+    // The Stamina tree in the shape of the tree call (root nodes carry
+    // parentId ''), holding the nodes the probed row names: ids and names
+    // from its `categoriesids` / `categories`, nesting from its own
+    // `categorytree` (the third level, cut by the probe, sits under
+    // travel_accessories). As in the real tree call per brand, there is no
+    // node for the brand itself.
+    const node = (
+      id: string,
+      name: string,
+      parentId: string,
+      order: string,
+      subcategories: Row[] = [],
+    ): Row => ({
+      category: name,
+      id,
+      models: '1',
+      parentCategory: '',
+      parentId,
+      brand: 'stamina',
+      branchorder: `${order}\r`,
+      subcategories,
+    });
+    const staminaTree: Row[] = [
+      node('bags_travel', 'BAGS & TRAVEL', '', '0', [
+        node('travel_accessories', 'TRAVEL ACCESSORIES', 'bags_travel', '0', [
+          node('toliet_bag', 'Tolietry bags', 'travel_accessories', '0'),
+        ]),
+      ]),
+      node('novelty', 'New', '', '1'),
+    ];
+    const asRow = (n: unknown) =>
+      n && typeof n === 'object' && !Array.isArray(n) ? (n as Row) : null;
+
+    const model = () => {
+      const out = catalog.item.map(
+        (r) => normalizeCatalogRow(r, { mediaHostSuffixes: MEDIA })!,
+      );
+      return groupModel(
+        out.map((r) => r.model),
+        out.map((r) => r.variant),
+        { mediaHostSuffixes: MEDIA },
+      ).model;
+    };
+
+    it('every category id of the model is a node of the tree (no CATEGORY_UNKNOWN)', () => {
+      const tree = normalizeCategoryTree(staminaTree, asRow, 'stamina');
+      expect(check(ROLY_SHAPES.tree, staminaTree).mismatches).toEqual([]);
+      const ids = new Set(tree.categories.map((c) => c.id));
+      // The dry-run check: an id the tree does not hold is CATEGORY_UNKNOWN.
+      const m = model();
+      expect(m.category_ids.length).toBeGreaterThan(0);
+      expect(m.category_ids.filter((id) => !ids.has(id))).toEqual([]);
+      // The brand root names the brand, not a category.
+      expect(m.category_ids).not.toContain('stamina');
+      expect(m.origin).toBe('stamina');
+    });
+
+    it('the import plans one collection per linked category and links the model to all of them', () => {
+      const tree = normalizeCategoryTree(staminaTree, asRow, 'stamina');
+      const ledger: LedgerCategoryView[] = tree.categories.map((c) => ({
+        id: `row-${c.id}`,
+        supplier_cat_id: c.id,
+        parent_cat_id: c.parent_id,
+        name_src: { [LANG]: c.name_src },
+        brand: c.brand,
+        sort_order: c.sort_order,
+        state: 'ACTIVE',
+        creator_category_id: null,
+        mode: 'AUTO',
+        applied_hash: null,
+      }));
+      const rules = new CollectionRules();
+      const plan = rules.planCollections(
+        { categories: ledger, auto: [], shop: new Map() },
+        makeSettings(),
+      );
+      const index = rules.previewIndex(plan);
+      const m = model();
+      const view = makeModel({
+        supplier_code: m.code,
+        origin: m.origin,
+        raw: { ...makeModel().raw, category_ids: m.category_ids },
+      });
+      const categoryItems = plan.items.filter((i) => i.kind === 'category');
+      expect(categoryItems.map((i) => [i.key, i.depth]).sort()).toEqual(
+        [
+          ['bags_travel', 0],
+          ['novelty', 0],
+          ['toliet_bag', 2],
+          ['travel_accessories', 1],
+        ].sort(),
+      );
+      expect(plan.issues).toEqual([]);
+      // Every category id of the model resolves to its own collection.
+      expect(categoryLinkIds(view, index)).toHaveLength(m.category_ids.length);
+      const { ids } = rules.wantedLinks(view, index);
+      // The brand collection comes from the brand rule, not from a category.
+      expect(ids).toContain(index.by_rule.get(brandRuleKey('stamina')));
     });
   });
 

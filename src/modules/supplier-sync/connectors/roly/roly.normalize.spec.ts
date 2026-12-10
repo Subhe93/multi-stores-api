@@ -488,6 +488,28 @@ describe('Roly normalize (WSCLIENTS rows)', () => {
       expect(out.separators.categoriesids).toEqual([';', '|']);
     });
 
+    it('drops the brand root id of the flat list (any case), not other ids', () => {
+      const out = norm({
+        brand: 'Roly',
+        originalbrand: 'ROLY',
+        categoriesids: '100,roly,ROLY,stamina,110',
+        categorytree: [{ id: '100', subcategory: [] }],
+      });
+      // 'stamina' is not this row's brand: kept (and reported unknown if
+      // the tree does not hold it).
+      expect(out.model.category_ids).toEqual(['100', 'stamina', '110']);
+    });
+
+    it('keeps a brand id that the row tree itself lists', () => {
+      const out = norm({
+        brand: 'Stamina',
+        originalbrand: 'stamina',
+        categoriesids: 'stamina,100',
+        categorytree: [{ id: 'stamina', subcategory: [{ id: '100' }] }],
+      });
+      expect(out.model.category_ids).toEqual(['stamina', '100']);
+    });
+
     it('stops reading a row tree at the depth cap', () => {
       let deep: Row = { id: 'leaf' };
       for (let i = CATEGORY_DEPTH_MAX + 3; i >= 0; i--) {
