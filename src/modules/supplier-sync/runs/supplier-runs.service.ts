@@ -26,6 +26,28 @@ import {
 import { RuleSetStore, type RuleSetRow } from '../pricing/pricing.types';
 import { parseRuleSet } from '../pricing/rule-set';
 import { StoreCurrencyReader } from '../pricing/store-currency.reader';
+import { storageDriver } from '../../storage/storage.config';
+import { loadDailyCalls, plannedScheduledCalls } from '../budget/daily-calls';
+import { MEDIA_PURGE_MODES } from '../media/media.constants';
+import {
+  isMediaPilot,
+  withinPilotBudget,
+  permissionCovers,
+  resolveMediaOptions,
+  resolveMediaSettings,
+  storedMediaQueued,
+  type MediaQueuedSettings,
+} from '../media/media.types';
+import {
+  clampStaleAfterH,
+  resolveStockOptions,
+  storedStockQueued,
+  type StockQueuedSettings,
+} from '../stock/stock.types';
+import {
+  resolveTextSettings,
+  toTextQueued,
+} from '../translate/translate.types';
 import {
   ACTIVE_RUN_STATUSES,
   APPLY_SOURCES,
@@ -44,8 +66,11 @@ import {
   REPRICE_TRIGGERS,
   resolveApplyOptions,
   resolveRepriceOptions,
+  RUN_KIND_CATALOG,
   RUN_KIND_IMPORT,
+  RUN_KIND_MEDIA,
   RUN_KIND_REPRICE,
+  RUN_KIND_STOCK,
   RUN_MODE_APPLY,
   RUN_MODE_DRY_RUN,
   RUN_STALE_MS,
@@ -55,10 +80,12 @@ import {
   SUPPLIER_ORIGINS,
   type ApplyOptions,
   type ApplyRefusalCode,
+  type MediaRefusalCode,
   type QueuedSettings,
   type RepriceOptions,
   type RepriceQueuedSettings,
   type RunOptions,
+  type StockRefusalCode,
 } from '../supplier-sync.constants';
 import {
   resolveConfig,
@@ -142,6 +169,19 @@ const REPRICE_ONLY_OPTIONS = [
   'confirm_digest',
   'accept',
 ] as const;
+/** Phase 4: the manual stock run's own option, and the import's short-list one. */
+const STOCK_ONLY_OPTIONS = ['accept_guard'] as const;
+const IMPORT_SHORT_LIST_OPTION = ['accept_short_list'] as const;
+/** Phase 5: options of a MEDIA run only. */
+const MEDIA_ONLY_OPTIONS = [
+  'max_files',
+  'recheck',
+  'retry_failed',
+  'purge',
+  'sample_check',
+] as const;
+/** Kinds whose runs read the whole supplier catalogue into the ledger. */
+const WHOLE_READ_KINDS = [RUN_KIND_IMPORT, RUN_KIND_CATALOG];
 
 /**
  * Rule set statuses a price run may reference: the draft (a preview, then
@@ -202,7 +242,11 @@ export class SupplierRunsService {
 
   private refused(
     status: HttpStatus,
-    code: ApplyRefusalCode | RepriceRefusalCode,
+    code:
+      | ApplyRefusalCode
+      | RepriceRefusalCode
+      | StockRefusalCode
+      | MediaRefusalCode,
     message: string,
     field?: string,
   ): HttpException {
@@ -349,7 +393,8 @@ export class SupplierRunsService {
     const rows = await this.prisma.supplierSyncRun.findMany({
       // A price run never calls the supplier: it cannot be the read, and it
       // must not push the read out of the scanned window.
-      where: { connection_id: connectionId, kind: RUN_KIND_IMPORT },
+      // The nightly CATALOG apply reads the supplier like a manual import.
+      where: { connection_id: connectionId, kind: { in: WHOLE_READ_KINDS } },
       orderBy: { created_at: 'desc' },
       take: LEDGER_READ_SCAN,
       select: {
@@ -486,7 +531,9 @@ export class SupplierRunsService {
 
   /**
    * Runs of one mode queued in the last 24 hours. `kind` null: every kind
-   * (applies share one limit); a kind: that kind alone.
+   * (applies share one limit); a kind: that kind alone. Only runs a person
+   * queued count: the scheduler's runs (created_by null) have their own
+   * safety cap (PHASE4-DESIGN 5.3).
    */
   private recentRuns(
     connectionId: string,
@@ -498,8 +545,391 @@ export class SupplierRunsService {
         connection_id: connectionId,
         mode,
         ...(kind ? { kind } : {}),
+        created_by: { not: null },
         created_at: { gt: new Date(Date.now() - 24 * 60 * 60 * 1000) },
       },
+    });
+  }
+
+  /** A connection on an admin hold queues no run (PHASE4-DESIGN 14.3). */
+  private assertNotOnHold(row: ConnectionRow): void {
+    if (row.hold_at) {
+      throw this.refused(
+        HttpStatus.CONFLICT,
+        'SUPPLIER_ON_HOLD',
+        'The platform has paused the supplier sync of this store for now',
+      );
+    }
+  }
+
+  /** The one-active-run rule as a refusal before the insert. */
+  private async assertNoActiveRun(connectionId: string): Promise<void> {
+    const active = await this.prisma.supplierSyncRun.count({
+      where: {
+        connection_id: connectionId,
+        status: { in: ACTIVE_RUN_STATUSES },
+      },
+    });
+    if (active > 0) throw this.runActive();
+  }
+
+  /** At most `perDay` manual runs of a kind and mode in 24 hours. */
+  private async assertRunLimit(
+    connectionId: string,
+    mode: string,
+    kind: string | null,
+    perDay: number,
+    message: string,
+  ): Promise<void> {
+    const recent = await this.recentRuns(connectionId, mode, kind);
+    if (recent >= perDay) {
+      throw this.refused(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'SUPPLIER_RUN_LIMIT',
+        message,
+      );
+    }
+  }
+
+  /**
+   * Queues one stock run (PHASE4-DESIGN 3.1, 14.1): a check (DRY_RUN) or the
+   * write (APPLY). It reads the supplier, so the login must be verified. A
+   * manual APPLY needs a successful stock dry run of the last 24 hours with
+   * the same warehouses (the phase 2 pattern). The run executes from the
+   * snapshot recorded here.
+   */
+  private async startStock(
+    userId: string,
+    storeId: string,
+    dto: StartRunDto,
+    row: ConnectionRow,
+    connector: SupplierConnector,
+  ): Promise<RunView> {
+    this.assertNoOptionOf(dto.options, [
+      ...IMPORT_ONLY_OPTIONS,
+      ...REPRICE_ONLY_OPTIONS,
+      ...MEDIA_ONLY_OPTIONS,
+      ...IMPORT_SHORT_LIST_OPTION,
+      'model_codes',
+      'origin',
+    ]);
+    const apply = dto.mode === RUN_MODE_APPLY;
+    const sent = record(dto.options);
+    if (
+      sent.accept_guard != null &&
+      (!apply || typeof sent.accept_guard !== 'boolean')
+    ) {
+      throw this.optionInvalid('accept_guard');
+    }
+    if (row.status !== 'ACTIVE') {
+      throw new ConflictException({
+        code: 'SUPPLIER_NOT_VERIFIED',
+        message: 'Verify the supplier connection first',
+      });
+    }
+    this.assertNotOnHold(row);
+    const caps = connector.capabilities();
+    const config = resolveConfig(row.config, caps);
+    if (apply && !caps.writeEnvironments.includes(config.environment)) {
+      throw this.envRefused();
+    }
+    await this.assertNoActiveRun(row.id);
+    const mode = apply ? RUN_MODE_APPLY : RUN_MODE_DRY_RUN;
+    await this.assertRunLimit(
+      row.id,
+      mode,
+      apply ? null : RUN_KIND_STOCK,
+      apply ? MAX_APPLY_RUNS_PER_DAY : MAX_DRY_RUNS_PER_DAY,
+      apply
+        ? `At most ${MAX_APPLY_RUNS_PER_DAY} imports and updates in 24 hours`
+        : `At most ${MAX_DRY_RUNS_PER_DAY} stock checks in 24 hours`,
+    );
+    // The daily call cap of the connection (PHASE4-DESIGN 11.2).
+    const budget = await loadDailyCalls(this.prisma, {
+      connection_id: row.id,
+      config: row.config,
+      now: new Date(),
+      planned: plannedScheduledCalls(RUN_KIND_STOCK, {
+        langs: 1,
+        warehouses: config.warehouses.length,
+      }),
+      reserved: 0,
+    });
+    if (!budget.allowed) {
+      throw this.refused(
+        HttpStatus.TOO_MANY_REQUESTS,
+        'SUPPLIER_DAILY_BUDGET',
+        'The supplier calls of the last 24 hours have reached the daily limit of this connection',
+      );
+    }
+    const stockSchedule = await this.prisma.supplierSyncSchedule.findFirst({
+      where: { connection_id: row.id, kind: RUN_KIND_STOCK },
+      select: { settings: true },
+    });
+    const staleAfter = record(stockSchedule?.settings).stale_after_h;
+    const settings: Omit<StockQueuedSettings, 'dry_run_id'> = {
+      environment: config.environment,
+      brand: config.brand,
+      warehouses: config.warehouses,
+      stock_absent_means: caps.stockAbsentMeans,
+      stale_after_h: clampStaleAfterH(staleAfter),
+      write_pause_ms: config.write_pause_ms ?? DEFAULT_WRITE_PAUSE_MS,
+      shapes_source: caps.shapesSource,
+    };
+    // Read back through the snapshot reader, so the run sees what is stored.
+    const normalized = storedStockQueued({
+      queued: { ...settings, dry_run_id: null },
+    });
+    if (!normalized) throw this.optionInvalid('warehouses');
+    let dryRunId: string | null = null;
+    if (apply) {
+      const dry = await this.prisma.supplierSyncRun.findFirst({
+        where: {
+          connection_id: row.id,
+          kind: RUN_KIND_STOCK,
+          mode: RUN_MODE_DRY_RUN,
+          status: 'SUCCEEDED',
+        },
+        orderBy: { created_at: 'desc' },
+        select: { id: true, options: true, finished_at: true },
+      });
+      const was = dry ? storedStockQueued(dry.options) : null;
+      if (
+        !dry ||
+        !was ||
+        dry.finished_at === null ||
+        Date.now() - dry.finished_at.getTime() > DRY_RUN_MAX_AGE_MS ||
+        was.environment !== normalized.environment ||
+        canonicalJson(was.warehouses) !== canonicalJson(normalized.warehouses)
+      ) {
+        throw this.refused(
+          HttpStatus.CONFLICT,
+          'SUPPLIER_STOCK_DRY_RUN_REQUIRED',
+          'Check the stock first: no stock check with these settings succeeded in the last 24 hours',
+        );
+      }
+      dryRunId = dry.id;
+    }
+    const options = resolveStockOptions({
+      accept_guard: apply && sent.accept_guard === true,
+      trigger: 'manual',
+    });
+    return this.createRun({
+      connection_id: row.id,
+      store_id: storeId,
+      kind: RUN_KIND_STOCK,
+      mode,
+      options: { ...options, queued: { ...normalized, dry_run_id: dryRunId } },
+      created_by: userId,
+    });
+  }
+
+  /**
+   * Queues one media run (PHASE5-DESIGN 10.1, 10.2). No supplier login is
+   * needed or read: the run plans from the ledger and downloads from the
+   * connector's media hosts only. Default mode is off; beyond the bounded
+   * pilot (an allowlist of at most 50 models on a store that is not LIVE)
+   * the owner's permission record, confirmed hosts, object storage for a
+   * copy and a successful media dry run are required.
+   */
+  private async startMedia(
+    userId: string,
+    storeId: string,
+    dto: StartRunDto,
+    row: ConnectionRow,
+    connector: SupplierConnector,
+  ): Promise<RunView> {
+    this.assertNoOptionOf(dto.options, [
+      ...IMPORT_ONLY_OPTIONS,
+      ...REPRICE_ONLY_OPTIONS,
+      ...STOCK_ONLY_OPTIONS,
+      ...IMPORT_SHORT_LIST_OPTION,
+    ]);
+    const apply = dto.mode === RUN_MODE_APPLY;
+    const sent = record(dto.options);
+    if (
+      sent.purge != null &&
+      !(
+        typeof sent.purge === 'string' &&
+        (MEDIA_PURGE_MODES as readonly string[]).includes(sent.purge) &&
+        (apply || sent.purge === 'none')
+      )
+    ) {
+      throw this.optionInvalid('purge');
+    }
+    if (sent.sample_check === true && apply) {
+      throw this.optionInvalid('sample_check');
+    }
+    if (
+      sent.origin != null &&
+      (typeof sent.origin !== 'string' ||
+        !(SUPPLIER_ORIGINS as readonly string[]).includes(sent.origin))
+    ) {
+      throw this.optionInvalid('origin');
+    }
+    this.assertModelCodes(dto.options?.model_codes);
+    this.assertNotOnHold(row);
+    const options = resolveMediaOptions({ ...sent, trigger: 'manual' });
+    if (!apply) options.sample_check = sent.sample_check !== false;
+    else options.sample_check = false;
+    const caps = connector.capabilities();
+    const config = resolveConfig(row.config, caps);
+    const media = resolveMediaSettings(row.config);
+    const refuse = (code: MediaRefusalCode, message: string, field?: string) =>
+      this.refused(HttpStatus.CONFLICT, code, message, field);
+
+    if (media.mode === 'off' && options.purge === 'none') {
+      throw refuse(
+        'SUPPLIER_MEDIA_MODE_OFF',
+        'Choose how supplier pictures are used in the media settings first',
+      );
+    }
+    if (options.purge === 'all' && media.mode !== 'off') {
+      throw this.optionInvalid('purge');
+    }
+    const store = await this.prisma.store.findUnique({
+      where: { id: storeId },
+      select: { status: true },
+    });
+    const on = media.mode !== 'off';
+    // The pilot's 50 hold over the life of the connection: models that
+    // already carry sync pictures outside the list count (withinPilotBudget).
+    const pilotOutside =
+      on && isMediaPilot(options) && !!store && store.status !== 'LIVE'
+        ? await this.prisma.supplierModel.count({
+            where: {
+              connection_id: row.id,
+              media_applied: { not: Prisma.DbNull },
+              supplier_code: { notIn: [...(options.model_codes ?? [])] },
+            },
+          })
+        : null;
+    const pilot =
+      withinPilotBudget(options, pilotOutside) &&
+      !!store &&
+      store.status !== 'LIVE';
+    if (on && !permissionCovers(media.mode, media.permission) && !pilot) {
+      throw refuse(
+        'SUPPLIER_MEDIA_PERMISSION_REQUIRED',
+        `Record the supplier's written permission first, or run a list of at most ${IMAGE_PILOT_MAX_MODELS} models on a store that is not live`,
+      );
+    }
+    if (
+      on &&
+      (!caps.mediaHosts.length || (caps.mediaHostsSource !== 'probe' && !pilot))
+    ) {
+      throw refuse(
+        'SUPPLIER_MEDIA_HOSTS_UNVERIFIED',
+        `The supplier's picture addresses are not confirmed yet: only a list of at most ${IMAGE_PILOT_MAX_MODELS} models can run`,
+      );
+    }
+    if (on && media.mode === 'copy' && !pilot) {
+      let driver: string | null = null;
+      try {
+        driver = storageDriver();
+      } catch {
+        driver = null;
+      }
+      if (driver !== 's3') {
+        throw refuse(
+          'SUPPLIER_MEDIA_STORAGE_LOCAL',
+          `Copied pictures beyond a list of ${IMAGE_PILOT_MAX_MODELS} models need the platform's object storage`,
+        );
+      }
+    }
+    // Every media run names the read it plans from (the run's snapshot
+    // requires it), a purge with the mode off included.
+    const ledger = await this.ledgerRead(row.id);
+    if (!ledger) {
+      throw refuse(
+        'SUPPLIER_LEDGER_STALE',
+        'The stored supplier data is not a complete read of the last 48 hours: read the catalogue again first',
+      );
+    }
+    if (on) {
+      if (
+        ledger.environment === null ||
+        !caps.writeEnvironments.includes(ledger.environment)
+      ) {
+        throw this.envRefused();
+      }
+      const imported = await this.prisma.supplierModel.count({
+        where: {
+          connection_id: row.id,
+          store_id: storeId,
+          product_id: { not: null },
+          ...(options.model_codes
+            ? { supplier_code: { in: options.model_codes } }
+            : {}),
+          ...(options.origin ? { origin: options.origin } : {}),
+        },
+      });
+      if (imported === 0) {
+        throw refuse(
+          'SUPPLIER_MEDIA_NOTHING_IMPORTED',
+          'None of the chosen models has been imported yet: import the products first',
+        );
+      }
+    }
+    await this.assertNoActiveRun(row.id);
+    const mode = apply ? RUN_MODE_APPLY : RUN_MODE_DRY_RUN;
+    await this.assertRunLimit(
+      row.id,
+      mode,
+      RUN_KIND_MEDIA,
+      apply ? MAX_APPLY_RUNS_PER_DAY : MAX_DRY_RUNS_PER_DAY,
+      apply
+        ? `At most ${MAX_APPLY_RUNS_PER_DAY} picture downloads in 24 hours`
+        : `At most ${MAX_DRY_RUNS_PER_DAY} picture checks in 24 hours`,
+    );
+    const settings: Omit<MediaQueuedSettings, 'dry_run_id'> = {
+      environment: ledger.environment ?? config.environment,
+      mode: media.mode,
+      permission: media.permission,
+      pilot,
+      gallery_cap: media.gallery_cap,
+      pause_ms: media.pause_ms,
+      daily_mb: media.daily_mb,
+      quota_mb: media.quota_mb,
+      recheck_days: media.recheck_days,
+      write_pause_ms: config.write_pause_ms ?? DEFAULT_WRITE_PAUSE_MS,
+      media_hosts: [...caps.mediaHosts],
+      ledger_run_id: ledger.id,
+    };
+    let dryRunId: string | null = null;
+    if (apply && on && !pilot) {
+      const dry = await this.prisma.supplierSyncRun.findFirst({
+        where: {
+          connection_id: row.id,
+          kind: RUN_KIND_MEDIA,
+          mode: RUN_MODE_DRY_RUN,
+          status: 'SUCCEEDED',
+        },
+        orderBy: { created_at: 'desc' },
+        select: { id: true, options: true, finished_at: true },
+      });
+      const was = dry ? storedMediaQueued(dry.options) : null;
+      if (
+        !dry ||
+        !was ||
+        dry.finished_at === null ||
+        Date.now() - dry.finished_at.getTime() > DRY_RUN_MAX_AGE_MS ||
+        was.mode !== media.mode
+      ) {
+        throw refuse(
+          'SUPPLIER_MEDIA_DRY_RUN_REQUIRED',
+          'Run a picture check first: none with this mode succeeded in the last 24 hours',
+        );
+      }
+      dryRunId = dry.id;
+    }
+    return this.createRun({
+      connection_id: row.id,
+      store_id: storeId,
+      kind: RUN_KIND_MEDIA,
+      mode,
+      options: { ...options, queued: { ...settings, dry_run_id: dryRunId } },
+      created_by: userId,
     });
   }
 
@@ -830,10 +1260,31 @@ export class SupplierRunsService {
     // The kind decides everything below: a price run takes its own path and
     // can never be queued as an import. Any other word is refused outright.
     if (dto.kind === RUN_KIND_REPRICE) {
+      this.assertNoOptionOf(dto.options, [
+        ...STOCK_ONLY_OPTIONS,
+        ...MEDIA_ONLY_OPTIONS,
+        ...IMPORT_SHORT_LIST_OPTION,
+      ]);
+      this.assertNotOnHold(row);
       return this.startReprice(userId, storeId, dto, row, connector);
     }
+    if (dto.kind === RUN_KIND_STOCK) {
+      return this.startStock(userId, storeId, dto, row, connector);
+    }
+    if (dto.kind === RUN_KIND_MEDIA) {
+      return this.startMedia(userId, storeId, dto, row, connector);
+    }
     if (dto.kind !== RUN_KIND_IMPORT) throw this.optionInvalid('kind');
-    this.assertNoOptionOf(dto.options, REPRICE_ONLY_OPTIONS);
+    this.assertNoOptionOf(dto.options, [
+      ...REPRICE_ONLY_OPTIONS,
+      ...STOCK_ONLY_OPTIONS,
+      ...MEDIA_ONLY_OPTIONS,
+    ]);
+    const acceptShortList = record(dto.options).accept_short_list;
+    if (acceptShortList != null && typeof acceptShortList !== 'boolean') {
+      throw this.optionInvalid('accept_short_list');
+    }
+    this.assertNotOnHold(row);
     const apply = dto.mode === RUN_MODE_APPLY;
     const caps = connector.capabilities();
     const applyOptions = this.readApplyOptions(dto.options);
@@ -886,6 +1337,16 @@ export class SupplierRunsService {
     // Supplier image addresses: a bounded pilot only (section 7, R12). The
     // same answer for a dry run, whose preview is planned with the option.
     if (applyOptions.image_mode === 'supplier_url') {
+      // Once a media mode is chosen the media run owns the pictures
+      // (PHASE5-DESIGN 21, PHASE2 section 7).
+      if (resolveMediaSettings(row.config).mode !== 'off') {
+        throw this.refused(
+          HttpStatus.CONFLICT,
+          'SUPPLIER_IMAGE_MODE_REFUSED',
+          'Supplier image addresses are switched off while a media mode is chosen',
+          'image_mode',
+        );
+      }
       const store =
         allowlist !== null && allowlist <= IMAGE_PILOT_MAX_MODELS
           ? await this.prisma.store.findUnique({
@@ -991,6 +1452,14 @@ export class SupplierRunsService {
       shapes_source: caps.shapesSource,
       ledger_run_id: ledgerRunId,
     };
+    // Phase 8 (a): the supplier's Swedish text as the source language, only
+    // when the owner switched it on (in both modes, so the preview of a dry
+    // run matches its apply).
+    const text = toTextQueued(
+      resolveTextSettings(row.config),
+      config.source_langs,
+    );
+    if (text) settings.translation = text;
     const queued: QueuedSettings = {
       ...settings,
       dry_run_id: apply
@@ -1008,7 +1477,13 @@ export class SupplierRunsService {
       store_id: storeId,
       kind: RUN_KIND_IMPORT,
       mode,
-      options: { ...options, ...applyOptions, queued },
+      options: {
+        ...options,
+        ...applyOptions,
+        // A manual "the supplier really cut the catalogue" (PHASE4-DESIGN 9).
+        ...(acceptShortList === true ? { accept_short_list: true } : {}),
+        queued,
+      },
       created_by: userId,
     });
   }

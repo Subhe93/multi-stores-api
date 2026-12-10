@@ -1,10 +1,15 @@
 import {
   BadRequestException,
+  Inject,
   Injectable,
   Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
+import {
+  CATALOG_MODE_PORT,
+  type CatalogModePort,
+} from '../../common/ports/catalog-mode.port';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthService } from '../auth/auth.service';
 import {
@@ -23,6 +28,15 @@ import type {
   GuestOrderDto,
 } from './dto/guest-order.dto';
 import { forGuest } from './guest-order-view';
+
+/**
+ * Store ids are lower-case UUIDs (`@default(uuid())`); used for the F2
+ * check only. The sent id is lower-cased before the test, so an upper-case
+ * spelling of a catalog store's id is refused here too (security review M3)
+ * and every spelling of one id is one cache key.
+ */
+const STORE_ID_SHAPE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
  * Guest checkout (POST /orders/guest): one public call that places an order
@@ -56,6 +70,11 @@ export class GuestOrderService {
     // like everywhere else; absent = a line with a design is refused by the
     // order path (no design is trusted).
     @Optional() private readonly designerCart?: DesignerCartService,
+    // catalog_quote app (gap F2): optional and last so positional test
+    // constructors stay valid. Absent = no check here (as before).
+    @Optional()
+    @Inject(CATALOG_MODE_PORT)
+    private readonly catalogMode?: CatalogModePort,
   ) {}
 
   async place(
@@ -66,6 +85,17 @@ export class GuestOrderService {
       trackingContext?: TrackingContext | null;
     } = {},
   ) {
+    // Catalog mode, gap F2: a store in catalog mode refuses (409, the
+    // order-path refusal) before the guest's User, Customer and Address rows
+    // are written below. The app rows read here are the ones the order code
+    // reads later from the cache. Only an id shaped like a store id is
+    // looked up, so an invented value adds no cache entry; such an id never
+    // matches the resolved store and is refused further down as before.
+    const sentStoreId =
+      typeof dto.store_id === 'string' ? dto.store_id.toLowerCase() : '';
+    if (this.catalogMode && STORE_ID_SHAPE.test(sentStoreId)) {
+      await this.catalogMode.ensureOrderable(sentStoreId);
+    }
     const { store, userId, customerId } =
       await this.auth.resolveGuestOrderCustomer(dto, { ip: ctx.ip });
     // The store the checkout ran on must be the store the order names: the

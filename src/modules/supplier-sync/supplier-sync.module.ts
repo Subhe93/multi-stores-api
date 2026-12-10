@@ -1,7 +1,10 @@
 import { Module } from '@nestjs/common';
+import { SupplierAdminService } from './admin/supplier-admin.service';
+import { SupplierSyncAdminController } from './admin/supplier-sync.admin.controller';
 import { SupplierCategoriesService } from './categories/supplier-categories.service';
 import { SupplierConnectionService } from './connection/supplier-connection.service';
 import { ConnectorRegistry } from './connectors/connector-registry';
+import { SupplierMediaService } from './media/supplier-media.service';
 import { SupplierModelsService } from './models/supplier-models.service';
 import { LedgerModelPreviewer } from './pricing/ledger-price.resolver';
 import { PrismaPendingPriceStore } from './pricing/pending.store';
@@ -17,11 +20,15 @@ import { StoreCurrencyReader } from './pricing/store-currency.reader';
 import { SupplierPricesController } from './pricing/supplier-prices.controller';
 import { SupplierPricesService } from './pricing/supplier-prices.service';
 import { SupplierRunsService } from './runs/supplier-runs.service';
+import { SupplierScheduleService } from './schedule/supplier-schedule.service';
+import { SupplierStockService } from './stock/supplier-stock.service';
 import { SupplierSyncAvailableGuard } from './storefront/supplier-available.guard';
 import { SupplierFactsService } from './storefront/supplier-facts.service';
 import { SupplierGoService } from './storefront/supplier-go.service';
 import { SupplierStorefrontController } from './storefront/supplier-storefront.controller';
 import { SupplierSyncController } from './supplier-sync.controller';
+import { SupplierTextSettingsService } from './translate/supplier-text-settings.service';
+import { SupplierTextController } from './translate/supplier-text.controller';
 
 /**
  * supplier_sync app, phase 1 (plans/namez-business/PHASE1-DESIGN.md): the
@@ -52,6 +59,14 @@ import { SupplierSyncController } from './supplier-sync.controller';
  * writer, the REPRICE executor and the price resolver of the import. The
  * live API never writes a price.
  *
+ * Phases 4, 5 and 8 (a) (PHASE4-DESIGN 14, PHASE5-DESIGN 17, PHASE8-DESIGN
+ * branch (a)): owner routes of the schedules, the stock summary, the media
+ * settings and the supplier-text setting, and the platform admin's
+ * overview with the hold switch. Row reads and writes only. NOT here, and
+ * bound in the runner module only: the stock and media executors, the
+ * schedule planner and outcome recorder, the failure mailer, the retention
+ * pass, the media fetcher, pipeline, store and writer, the term source.
+ *
  * Prisma, Crypto, Security (ReauthService, SecurityAuditService) and
  * StoreApps (RequireAppGuard's service) are global modules.
  */
@@ -60,6 +75,8 @@ import { SupplierSyncController } from './supplier-sync.controller';
     SupplierSyncController,
     SupplierStorefrontController,
     SupplierPricesController,
+    SupplierTextController,
+    SupplierSyncAdminController,
   ],
   providers: [
     ConnectorRegistry,
@@ -77,6 +94,12 @@ import { SupplierSyncController } from './supplier-sync.controller';
     { provide: PendingPriceStore, useClass: PrismaPendingPriceStore },
     { provide: ShopPriceReader, useClass: PrismaShopPriceReader },
     { provide: ModelPricePreviewer, useClass: LedgerModelPreviewer },
+    // Phases 4, 5, 8 (a): owner and admin routes (reads and row writes).
+    SupplierScheduleService,
+    SupplierStockService,
+    SupplierMediaService,
+    SupplierTextSettingsService,
+    SupplierAdminService,
   ],
 })
 export class SupplierSyncModule {}

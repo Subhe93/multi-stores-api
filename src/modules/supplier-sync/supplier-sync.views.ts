@@ -13,6 +13,7 @@ import {
   MIN_WRITE_PAUSE_MS,
   PRICE_BASES,
   PRICE_TIERS,
+  resolveCallsPerDay,
   type ConnectionConfig,
   type FetchMode,
   type PriceBase,
@@ -103,6 +104,9 @@ export const CONNECTION_VIEW_SELECT = {
   last_error_code: true,
   config: true,
   verify_info: true,
+  // Phase 4: the admin hold (PHASE4-DESIGN 14.3); never a secret.
+  hold_at: true,
+  hold_note: true,
 } as const;
 
 export interface ConnectionRow {
@@ -117,6 +121,9 @@ export interface ConnectionRow {
   last_error_code: string | null;
   config: unknown;
   verify_info?: unknown;
+  /** Phase 4: set while the platform holds the connection. */
+  hold_at?: Date | null;
+  hold_note?: string | null;
 }
 
 /** Columns of SupplierSyncRun a RunView is built from (no report body). */
@@ -254,7 +261,49 @@ export function resolveConfig(
             Math.max(MIN_WRITE_PAUSE_MS, Math.floor(o.write_pause_ms)),
           )
         : DEFAULT_WRITE_PAUSE_MS,
+    ...laterPhaseKeys(o),
   };
+}
+
+/** Keys of the media settings (phase 5) a stored config carries over. */
+const MEDIA_CONFIG_KEYS = [
+  'media_mode',
+  'media_permission',
+  'media_gallery_cap',
+  'media_pause_ms',
+  'media_daily_mb',
+  'media_quota_mb',
+  'media_recheck_days',
+] as const;
+
+/**
+ * Settings of phases 4, 5 and 8 (a) that have their own readers
+ * (resolveCallsPerDay, resolveFailureMail, resolveMediaSettings,
+ * resolveTextSettings). They are carried over only when stored, so a
+ * connection saved without them resolves exactly as before, and a save of
+ * the phase 1 settings never drops them. Wrong types are dropped here; the
+ * readers bound the values.
+ */
+function laterPhaseKeys(o: Record<string, unknown>): Partial<ConnectionConfig> {
+  const out: Partial<ConnectionConfig> = {};
+  if (typeof o.calls_per_day === 'number' && Number.isFinite(o.calls_per_day)) {
+    out.calls_per_day = resolveCallsPerDay(o);
+  }
+  if (typeof o.failure_mail === 'boolean') out.failure_mail = o.failure_mail;
+  const isObj = (v: unknown) =>
+    !!v && typeof v === 'object' && !Array.isArray(v);
+  for (const key of MEDIA_CONFIG_KEYS) {
+    const v = o[key];
+    if (key === 'media_mode') {
+      if (typeof v === 'string') out.media_mode = v;
+    } else if (key === 'media_permission') {
+      if (isObj(v)) out.media_permission = v;
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      out[key] = v;
+    }
+  }
+  if (isObj(o.translation)) out.translation = o.translation;
+  return out;
 }
 
 export function toConnectionView(

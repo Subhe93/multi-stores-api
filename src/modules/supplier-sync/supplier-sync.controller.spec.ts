@@ -63,6 +63,13 @@ const ROUTES: [Handler, RequestMethod, string, number | undefined][] = [
   ['unlockModel', RequestMethod.POST, 'models/:code/unlock', 200],
   ['listCategories', RequestMethod.GET, 'categories', undefined],
   ['updateCategory', RequestMethod.PUT, 'categories/:id', undefined],
+  // Schedules and stock (PHASE4-DESIGN 14), media (PHASE5-DESIGN).
+  ['getSchedules', RequestMethod.GET, 'schedule', undefined],
+  ['updateSchedule', RequestMethod.PUT, 'schedule/:kind', undefined],
+  ['stockSummary', RequestMethod.GET, 'stock/summary', undefined],
+  ['mediaSummary', RequestMethod.GET, 'media/summary', undefined],
+  ['mediaSources', RequestMethod.GET, 'media/sources', undefined],
+  ['updateMediaSettings', RequestMethod.PUT, 'media/settings', undefined],
 ];
 
 /** The owner actions of the import writer: one per click. */
@@ -101,7 +108,7 @@ describe('SupplierSyncController', () => {
       );
     });
 
-    it('declares exactly the sixteen routes of the designs, none without the class gates', () => {
+    it('declares exactly the twenty-two routes of the designs, none without the class gates', () => {
       const handlers = Object.getOwnPropertyNames(proto).filter(
         (n) =>
           n !== 'constructor' && Reflect.hasMetadata(PATH_METADATA, proto[n]),
@@ -274,14 +281,44 @@ describe('SupplierSyncController', () => {
       list: jest.fn().mockResolvedValue('categories'),
       update: jest.fn().mockResolvedValue('category'),
     };
+    const schedules = {
+      overview: jest.fn().mockResolvedValue('schedules'),
+      update: jest.fn().mockResolvedValue('schedule'),
+    };
+    const stock = { summary: jest.fn().mockResolvedValue('stock') };
+    const media = {
+      summary: jest.fn().mockResolvedValue('media'),
+      sources: jest.fn().mockResolvedValue('sources'),
+      update: jest.fn().mockResolvedValue('media-saved'),
+    };
     const controller = new SupplierSyncController(
       connection as unknown as SupplierConnectionService,
       runs as unknown as SupplierRunsService,
       models as unknown as SupplierModelsService,
       categories as unknown as SupplierCategoriesService,
+      schedules as never,
+      stock as never,
+      media as never,
     );
     const user = { id: 'user-1' } as never;
     const meta = { ip: '203.0.113.9' } as never;
+
+    it('passes the guard-resolved store to the phase 4 and 5 services', async () => {
+      await expect(controller.getSchedules('s1')).resolves.toBe('schedules');
+      const body = { enabled: false };
+      await controller.updateSchedule('s1', 'STOCK', body);
+      expect(schedules.update).toHaveBeenCalledWith('s1', 'STOCK', body);
+      await expect(controller.stockSummary('s1')).resolves.toBe('stock');
+      await expect(controller.mediaSummary('s1')).resolves.toBe('media');
+      await controller.mediaSources('s1', { page: 2 });
+      expect(media.sources).toHaveBeenCalledWith('s1', { page: 2 });
+      await controller.updateMediaSettings('user-1', 's1', {
+        media_mode: 'off',
+      });
+      expect(media.update).toHaveBeenCalledWith('user-1', 's1', {
+        media_mode: 'off',
+      });
+    });
 
     it('passes the guard-resolved store to every service call', async () => {
       const dto = { connector_key: 'roly' } as SaveConnectionDto;
@@ -579,7 +616,8 @@ describe('SupplierSyncController', () => {
         { kind: 'IMPORT', mode: 'APPLY', options: { ledger_run_id: 'x' } },
         { kind: 'IMPORT', mode: 'APPLY', options: { dry_run_id: 'x' } },
         { kind: 'IMPORT', mode: 'APPLY', options: { queued: {} } },
-        { kind: 'STOCK', mode: 'DRY_RUN' },
+        // CATALOG is queued by the scheduler only, never by the route.
+        { kind: 'CATALOG', mode: 'APPLY' },
         { mode: 'DRY_RUN' },
         { kind: 'IMPORT', mode: 'DRY_RUN', options: { outlet: 'all' } },
         // Options of the supplier's former API are gone.

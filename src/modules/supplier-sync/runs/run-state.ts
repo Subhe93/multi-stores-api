@@ -8,6 +8,8 @@ import type {
 import type { ShapeMismatch } from '../connectors/supplier-errors';
 import { hasOwn, pgSafeText, setOwn } from '../connectors/normalize.util';
 import { ISSUE_MESSAGE_MAX, type IssueLevel } from '../supplier-sync.constants';
+import type { MediaRunStats } from '../media/media.types';
+import type { StockRunStats } from '../stock/stock.types';
 
 // Running state of one dry run: counters kept in SupplierSyncRun.stats (so a
 // resumed run goes on counting) and the resume point kept in `cursor`. Both
@@ -138,7 +140,33 @@ export interface RunStats {
    * itself with it before it marks anything MISSING.
    */
   read: { environment: string; brand: string; outlet: string } | null;
+  // -- Phases 4 and 5: optional blocks. Absent on runs of earlier phases and
+  // left out of emptyRunStats(), so stored stats read exactly as before.
+  /** The runner's own memory record of the run (PHASE4-DESIGN 10.2). */
+  mem?: MemStats;
+  /** Counters of a STOCK run (PHASE4-DESIGN 3; stock/stock.types.ts). */
+  stock_run?: StockRunStats;
+  /** Counters of a MEDIA run (PHASE5-DESIGN 18; media/media.types.ts). */
+  media?: MediaRunStats;
 }
+
+/** Peak memory per run and per stage, whole megabytes only. */
+export interface MemStageStats {
+  rss_max_mb: number;
+  heap_max_mb: number;
+}
+export interface MemStats {
+  rss_max_mb: number;
+  heap_max_mb: number;
+  external_max_mb: number;
+  by_stage: Record<string, MemStageStats>;
+}
+export const emptyMemStats = (): MemStats => ({
+  rss_max_mb: 0,
+  heap_max_mb: 0,
+  external_max_mb: 0,
+  by_stage: {},
+});
 
 export function emptyRunStats(): RunStats {
   return {

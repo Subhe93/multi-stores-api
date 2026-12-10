@@ -1,4 +1,9 @@
 import 'reflect-metadata';
+import { SupplierAdminService } from './admin/supplier-admin.service';
+import { SupplierMediaService } from './media/supplier-media.service';
+import { SupplierScheduleService } from './schedule/supplier-schedule.service';
+import { SupplierStockService } from './stock/supplier-stock.service';
+import { SupplierTextSettingsService } from './translate/supplier-text-settings.service';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { Global, Module } from '@nestjs/common';
@@ -41,6 +46,9 @@ import { SupplierSyncModule } from './supplier-sync.module';
 import { SupplierRunner } from './runner/supplier-runner';
 import { isPhase2 } from './testing/phase2-files.mockspec';
 import { isPhase3 } from './testing/phase3-files.mockspec';
+import { isPhase458 } from './testing/phase458-files.mockspec';
+import { SupplierSyncAdminController } from './admin/supplier-sync.admin.controller';
+import { SupplierTextController } from './translate/supplier-text.controller';
 
 /*
  * Isolation of phase 1 (design section 6), checked on the source itself:
@@ -145,6 +153,14 @@ const PHASE3 = walk(HERE).filter((f) =>
 );
 const inPhase3 = (f: string) => PHASE3.includes(f);
 
+// The phase-4, phase-5 and phase-8 files (stock, schedules, failure mail,
+// maintenance, media, texts): see testing/phase458-files.mockspec.ts. They
+// have their own isolation specs.
+const PHASE458 = walk(HERE).filter((f) =>
+  isPhase458(rel(f).slice(MODULE_DIR.length)),
+);
+const inPhase458 = (f: string) => PHASE458.includes(f);
+
 // The phase-1 files: everything of the module except the phase-0 listing
 // index, the phase-0 settings file, the phase-7 storefront reads, the
 // phase-2 import writer and the phase-3 price files.
@@ -154,7 +170,8 @@ const PHASE1 = walk(HERE).filter(
     !rel(f).startsWith(STOREFRONT_DIR) &&
     !/supplier-sync-settings(\.spec)?\.ts$/.test(f) &&
     !inPhase2(f) &&
-    !inPhase3(f),
+    !inPhase3(f) &&
+    !inPhase458(f),
 );
 const PHASE1_SOURCES = PHASE1.filter((f) => !isTestFile(f));
 const inPhase1 = (f: string) => PHASE1.includes(f);
@@ -192,6 +209,11 @@ describe('supplier_sync phase 1 isolation', () => {
         SupplierSyncController,
         SupplierStorefrontController,
         SupplierPricesController,
+        // Phase 8 (a): the owner's text settings; phase 4: the platform
+        // admin's hold and release (JWT + ADMIN role). Both read and write
+        // rows only.
+        SupplierTextController,
+        SupplierSyncAdminController,
       ]);
       // Phase 7 added the guard and the two read services of the public
       // storefront routes; phase 2 the two owner services of the ledger
@@ -217,6 +239,14 @@ describe('supplier_sync phase 1 isolation', () => {
         { provide: PendingPriceStore, useClass: PrismaPendingPriceStore },
         { provide: ShopPriceReader, useClass: PrismaShopPriceReader },
         { provide: ModelPricePreviewer, useClass: LedgerModelPreviewer },
+        // Phases 4, 5 and 8 (a): the owner's schedule, stock and media screens,
+        // the text settings and the platform admin's hold. Row reads and
+        // writes only; the executors stay in the runner module.
+        SupplierScheduleService,
+        SupplierStockService,
+        SupplierMediaService,
+        SupplierTextSettingsService,
+        SupplierAdminService,
       ]);
       expect(Reflect.getMetadata('imports', SupplierSyncModule) ?? []).toEqual(
         [],
@@ -255,12 +285,22 @@ describe('supplier_sync phase 1 isolation', () => {
       // the runner only (supplier-sync.apply.isolation.spec.ts). Phase 3:
       // the reprice executor reads the run-lost error class and the result
       // type; it is loaded by the runner only as well.
+      // Phases 4 and 5: the stock and media executors, their run stores and
+      // ports, and the media ledger read the run-lost error class or the
+      // stage types. All are loaded by the runner only
+      // (supplier-sync.phase4.isolation.spec.ts, supplier-sync.media.isolation.spec.ts).
       expect(importers.sort()).toEqual([
+        'modules/supplier-sync/media/media-ledger.ts',
+        'modules/supplier-sync/media/media-run-executor.ts',
         'modules/supplier-sync/runner/supplier-runner.module.ts',
         'modules/supplier-sync/runner/supplier-runner.ts',
         'modules/supplier-sync/runs/apply-run.store.ts',
         'modules/supplier-sync/runs/apply.executor.ts',
+        'modules/supplier-sync/runs/media-run.store.ts',
+        'modules/supplier-sync/runs/media.executor.ts',
         'modules/supplier-sync/runs/reprice.executor.ts',
+        'modules/supplier-sync/stock/stock-run-executor.ts',
+        'modules/supplier-sync/stock/stock.executor.ts',
       ]);
     });
 
@@ -382,8 +422,13 @@ describe('supplier_sync phase 1 isolation', () => {
         ),
       );
       const modules = files.filter((f) => f.endsWith('.module.ts')).sort();
+      // Phase 5: runner/runner-storage.ts reads the `buildObjectStorages`
+      // function of the storage module file to build the public media
+      // storage by hand. StorageModule itself is never imported into the
+      // runner module (its health check does not start there).
       expect(modules).toEqual([
         'common/crypto/crypto.module.ts',
+        'modules/storage/storage.module.ts',
         'modules/supplier-sync/runner/supplier-runner.module.ts',
         'prisma/prisma.module.ts',
       ]);
@@ -413,8 +458,15 @@ describe('supplier_sync phase 1 isolation', () => {
         'modules/designer/designer-settings.ts',
         'modules/feeds/feeds-settings.ts',
         'modules/importer/media/ip-policy.ts',
+        'modules/importer/media/sniff.ts',
         'modules/invoices/invoice-settings.ts',
         'modules/invoices/invoices.types.ts',
+        'modules/invoices/storage/invoice-storage.ts',
+        'modules/mail/mail.service.ts',
+        'modules/mail/onboarding-templates.ts',
+        'modules/mail/order-mail.helpers.ts',
+        'modules/mail/store-mail-provider.ts',
+        'modules/mail/templates.ts',
         'modules/markets/fx.service.ts',
         'modules/markets/locale-paths.ts',
         'modules/markets/market-context.ts',
@@ -423,38 +475,77 @@ describe('supplier_sync phase 1 isolation', () => {
         'modules/markets/markets-context.service.ts',
         'modules/markets/payment-methods.ts',
         'modules/markets/pricing.util.ts',
+        'modules/notification-templates/dto/notification-template.dto.ts',
+        'modules/notification-templates/notification-templates.service.ts',
         'modules/personalization/personalization-config.validator.ts',
         'modules/personalization/personalization-settings.ts',
         'modules/personalization/personalization.errors.ts',
         'modules/production/production-settings.ts',
         'modules/reviews/reviews-settings.ts',
+        'modules/storage/dual-read-object-storage.ts',
+        'modules/storage/local-object-storage.ts',
+        'modules/storage/object-storage.ts',
+        'modules/storage/public-storage.ts',
+        'modules/storage/s3-object-storage.ts',
+        'modules/storage/storage-health.service.ts',
+        'modules/storage/storage.config.ts',
+        'modules/storage/storage.module.ts',
+        'modules/storage/storage.tokens.ts',
         'modules/store-apps/dto/store-app.dto.ts',
         'modules/store-apps/store-apps.service.ts',
         'modules/store-apps/storefront-apps.ts',
         'modules/storefront/product-list-facets.ts',
         'modules/storefront/product-list-query.ts',
+        'modules/stores/checkout-settings.ts',
+        'modules/stores/external-site-hosts.ts',
+        'modules/stores/storefront-hosts.ts',
+        'modules/taxes/tax-seed.ts',
         'modules/taxes/tax-territory.ts',
+        'modules/taxes/tax.service.ts',
       ]);
       // No module, no controller, and of services only the four classes the
       // runner builds by hand for the index (runner/listing-index.runner.ts:
       // they are not Nest providers there, so their start-up hooks never
       // run; runner/supplier-runner.module.spec.ts proves it).
+      // Phase 5: only the storage module FILE, for its `buildObjectStorages`
+      // function (see "never loads the application module" above).
       expect(
         foreign.filter((f) => /\.(module|controller)\.ts$/.test(f)),
-      ).toEqual([]);
+      ).toEqual(['modules/storage/storage.module.ts']);
+      // Phase 4 added the failure mail: runner/runner-mail.ts builds the
+      // platform MailService and its template service by hand (not Nest
+      // providers, so no start-up hook runs), which brings the tax helper
+      // and the storage health file into the graph. Phase 5's media storage
+      // is built by hand from the storage module file as well.
       expect(foreign.filter((f) => f.endsWith('.service.ts')).sort()).toEqual([
+        'modules/mail/mail.service.ts',
         'modules/markets/fx.service.ts',
         'modules/markets/market-pricing.service.ts',
         'modules/markets/markets-context.service.ts',
+        'modules/notification-templates/notification-templates.service.ts',
+        'modules/storage/storage-health.service.ts',
         'modules/store-apps/store-apps.service.ts',
+        'modules/taxes/tax.service.ts',
       ]);
       // Of the listing index: its builder, never its Nest module.
       const index = files.filter((f) => f.includes('listing-index/'));
       expect(index.length).toBeGreaterThan(0);
       expect(index.filter((f) => f.endsWith('.module.ts'))).toEqual([]);
-      for (const f of files) {
+      const RUNNER_MAIL_FILES = new Set([
+        'modules/mail/mail.service.ts',
+        'modules/mail/onboarding-templates.ts',
+        'modules/mail/order-mail.helpers.ts',
+        'modules/mail/store-mail-provider.ts',
+        'modules/mail/templates.ts',
+      ]);
+      const runnerMail = (f: string) =>
+        RUNNER_MAIL_FILES.has(f) || f.startsWith('modules/supplier-sync/mail/');
+      for (const f of files.filter((x) => !runnerMail(x))) {
         expect(f).not.toMatch(
-          /retention|backup|designer\/(?!designer-settings\.ts$)|importer\/(?!media\/ip-policy)|modules\/storefront\/(?!product-list-(facets|query)\.ts$)|supplier-sync\/storefront\/|orders|payments|cart|products\.service|creator-categories\.service|mail/,
+          // Phase 4: the app's own retention rules and failure mail, and
+          // the platform mail files the runner's mail port is built from.
+          // Phase 5: the media type sniffer of the importer.
+          /(?<!supplier-sync\/maintenance\/)retention|backup|designer\/(?!designer-settings\.ts$)|importer\/(?!media\/(ip-policy|sniff))|modules\/storefront\/(?!product-list-(facets|query)\.ts$)|supplier-sync\/storefront\/|orders|payments|cart|products\.service|creator-categories\.service|mail/,
         );
       }
     });
@@ -510,6 +601,36 @@ describe('supplier_sync phase 1 isolation', () => {
         'RepriceListingIndex <- RunnerRepriceIndex',
         'RepriceRunStore',
         'RepriceExecutor',
+        // Phase 4: the memory probe, the stock run (store, two ports,
+        // executor), the schedule planner and outcome recorder, the failure
+        // mail (port built by hand, policy service) and the maintenance.
+        'RunMemProbe',
+        'StockRunStore',
+        'StockLedgerStore <- PrismaStockLedgerStore',
+        'StockShopWriter <- PrismaStockShopWriter',
+        'StockRunExecutor <- StockExecutor',
+        'SupplierScheduleStore',
+        'SupplierSchedulePlanner <- SchedulePlanner',
+        'SupplierOutcomeRecorder <- OutcomeRecorder',
+        'SyncMailPort <- buildRunnerMailPort',
+        'SyncFailureMailer <- SyncMailService',
+        'SupplierMaintenancePort <- SupplierMaintenance',
+        // Phase 5: the public media storage (a string token, built by
+        // runner/runner-storage.ts), the image fetcher, the pipeline, the
+        // store, the ledger, the shop writer and reader, the run store,
+        // the purge and the executor.
+        'undefined <- useFactory',
+        'MediaFetcher <- useFactory',
+        'ImagePipeline <- SharpImagePipeline',
+        'MediaStore <- PublicMediaStore',
+        'MediaLedger <- PrismaMediaLedger',
+        'MediaShopWriter <- MediaWriter',
+        'MediaShopReader',
+        'MediaRunStore',
+        'MediaPurge',
+        'MediaRunExecutor <- MediaExecutor',
+        // Phase 8 (a): the term list read of the text overlay.
+        'SupplierTermSource <- PrismaSupplierTermSource',
         'SupplierRunner',
       ]);
       expect(providers.slice(0, 4)).toEqual([
@@ -580,11 +701,17 @@ describe('supplier_sync phase 1 isolation', () => {
       expect(pkg.scripts['supplier:sync']).toBe(
         'node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --loop',
       );
+      // The hand-run retention pass of phase 4: the same entry with
+      // `--maintain` (PHASE4-DESIGN 8.1).
+      expect(pkg.scripts['supplier:maintain']).toBe(
+        'node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --maintain',
+      );
       // No other script starts it (not part of start, build or deploy).
       const others = Object.entries(pkg.scripts).filter(
         ([name, cmd]) =>
           name !== 'supplier:runner' &&
           name !== 'supplier:sync' &&
+          name !== 'supplier:maintain' &&
           /supplier-runner|supplier:(runner|sync)/.test(cmd),
       );
       expect(others).toEqual([]);
@@ -596,7 +723,11 @@ describe('supplier_sync phase 1 isolation', () => {
       const importers = walk(SRC)
         .filter(
           (f) =>
-            !inPhase1(f) && !inStorefront(f) && !inPhase2(f) && !inPhase3(f),
+            !inPhase1(f) &&
+            !inStorefront(f) &&
+            !inPhase2(f) &&
+            !inPhase3(f) &&
+            !inPhase458(f),
         )
         .filter((f) => importsOf(f).local.some(inPhase1))
         .map(rel);
@@ -607,7 +738,13 @@ describe('supplier_sync phase 1 isolation', () => {
       const outside = new Set<string>();
       for (const file of PHASE1_SOURCES) {
         for (const i of importsOf(file).local)
-          if (!inPhase1(i) && !inStorefront(i) && !inPhase2(i) && !inPhase3(i))
+          if (
+            !inPhase1(i) &&
+            !inStorefront(i) &&
+            !inPhase2(i) &&
+            !inPhase3(i) &&
+            !inPhase458(i)
+          )
             outside.add(rel(i));
       }
       // `revalidation.service` since phase 2: the runner module provides it
@@ -627,6 +764,10 @@ describe('supplier_sync phase 1 isolation', () => {
         'modules/security/reauth.service.ts',
         'modules/security/request-meta.ts',
         'modules/security/security-audit.service.ts',
+        // Phase 5: the runs service refuses a media run while the platform
+        // stores files on the local disk (storageDriver, a pure read of the
+        // environment-derived storage settings).
+        'modules/storage/storage.config.ts',
         'prisma/prisma.module.ts',
         'prisma/prisma.service.ts',
       ]);
@@ -688,6 +829,8 @@ describe('supplier_sync phase 1 isolation', () => {
       // Phase 2 added two reads of existing tables to the API-side services:
       // the platform category an import files products under (does it exist
       // and is it active), and the worker status row of the sync process.
+      // Phase 4: the runs service reads the app's own STOCK schedule row
+      // (its stale_after_h for the run snapshot).
       expect([...used.keys()].sort()).toEqual(
         [
           ...SUPPLIER_DELEGATES,
@@ -695,8 +838,10 @@ describe('supplier_sync phase 1 isolation', () => {
           'opsJobTick',
           'store',
           'storeApp',
+          'supplierSyncSchedule',
         ].sort(),
       );
+      expect([...used.get('supplierSyncSchedule')!]).toEqual(['findFirst']);
       expect([...used.get('category')!]).toEqual(['findUnique']);
       expect([...used.get('opsJobTick')!]).toEqual(['aggregate']);
       expect([...used.get('store')!]).toEqual(['findUnique']);
@@ -832,6 +977,12 @@ describe('supplier_sync phase 1 isolation', () => {
         'SupplierAutoCollection',
         'SupplierPriceRuleSet',
         'SupplierPendingPrice',
+        // Phase 4 (own migration): the run schedules. Phase 5 (own
+        // migration): the media sources and the shared blobs. Related to
+        // the connection only; judged in their own isolation specs.
+        'SupplierSyncSchedule',
+        'SupplierMediaSource',
+        'SupplierMediaBlob',
       ];
       const known = new Set(models.map((m) => m[1]));
       for (const [, name, body] of supplier) {
@@ -896,8 +1047,13 @@ describe('supplier_sync phase 1 isolation', () => {
         for (const i of found.local) if (!inStorefront(i)) outside.add(rel(i));
         for (const p of found.packages) packages.add(p);
       }
+      // Phase 4 (PHASE4-DESIGN 3.7): the stock block of the facts answer is
+      // built by stock/stock-facts.ts (known / incoming flags only, never a
+      // quantity on hand); its row types come from stock/stock.types.ts.
       expect([...outside].sort()).toEqual([
         'modules/store-apps/store-apps.service.ts',
+        'modules/supplier-sync/stock/stock-facts.ts',
+        'modules/supplier-sync/stock/stock.types.ts',
         'modules/supplier-sync/supplier-sync.constants.ts',
         'prisma/prisma.service.ts',
       ]);
@@ -932,6 +1088,8 @@ describe('supplier_sync phase 1 isolation', () => {
         'supplierConnection.findMany',
         'supplierModel.findFirst',
         'supplierModel.findMany',
+        // Phase 4: the STOCK schedule row (last success, publish switch).
+        'supplierSyncSchedule.findFirst',
         'supplierVariant.findFirst',
         'supplierVariant.findMany',
       ]);
@@ -939,11 +1097,27 @@ describe('supplier_sync phase 1 isolation', () => {
 
     it('never selects a cost, a price, a stock number or the login', () => {
       for (const [file, text] of texts) {
+        // Phase 4: the word "stock" is allowed for the stock block, but no
+        // stock column is named here: the ledger columns come only from
+        // FACTS_STOCK_LEDGER_SELECT and are reduced to flags in
+        // stock/stock-facts.ts (checked below).
         const hit = text.match(
-          /credentials|\bcost\w*|\bprice\w*|\bstock\w*|password|username/i,
+          /credentials|\bcost\w*|\bprice\w*|\bstock_\w+|stock_?qty|password|username/i,
         );
         expect([file, hit?.[0] ?? null]).toEqual([file, null]);
       }
+      // The stock block holds per variant only `known` and, when the owner
+      // allows it, the next incoming delivery; never the quantity on hand.
+      const facts = code(join(HERE, 'stock', 'stock-facts.ts'));
+      const variant = /interface SupplierFactsStockVariant \{([\s\S]*?)\}/.exec(
+        code(join(HERE, 'stock', 'stock.types.ts')),
+      )?.[1];
+      expect(variant).toBeDefined();
+      expect(variant).not.toMatch(/stock_qty|on_hand|quantity|warehouse/);
+      expect(variant).toMatch(
+        /^\s*known: boolean;\s*incoming\?: \{ date: string; qty: number $/,
+      );
+      expect(facts).not.toMatch(/\bentry\.\w*\s*=\s*row\.stock_qty/);
     });
 
     it('answer GET only, without a login, behind the neutral guard and a limit', () => {

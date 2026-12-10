@@ -38,6 +38,18 @@ export interface CallStats {
   bytes: number;
   ms_total: number;
   by_endpoint: Record<string, EndpointStats>;
+  /**
+   * Answers that signalled a rate limit (429, SUPPLIER_RATE_LIMITED or a
+   * Retry-After header) (PHASE4-DESIGN 11.3). Stats stored before phase 4
+   * do not have it: read it with `?? 0`.
+   */
+  rate_limited: number;
+  /**
+   * Names and numeric values of limit-like answer headers the run saw
+   * (`retry-after`, `ratelimit-*`, `x-ratelimit-*`, `x-rate-limit-*`), the
+   * largest value per name. Report facts only; absent until one is seen.
+   */
+  limit_headers?: Record<string, number>;
 }
 
 export function emptyCallStats(): CallStats {
@@ -48,7 +60,28 @@ export function emptyCallStats(): CallStats {
     bytes: 0,
     ms_total: 0,
     by_endpoint: {},
+    rate_limited: 0,
   };
+}
+
+/** True when a supplier error is a rate-limit signal. */
+export function isRateLimitSignal(e: SupplierError): boolean {
+  return (
+    e.code === 'SUPPLIER_RATE_LIMITED' ||
+    e.status === 429 ||
+    e.retryAfterMs !== null
+  );
+}
+
+/**
+ * The pause of a scheduled run at a throttle level (PHASE4-DESIGN 11.3):
+ * `pause_ms x 2^level`, capped at the largest pause (10 s). Level 0 and
+ * manual runs keep the setting.
+ */
+export function throttledPause(pauseMs: number | undefined, level: number): number {
+  const base = clampPause(pauseMs);
+  const l = Number.isFinite(level) ? Math.max(0, Math.min(3, Math.floor(level))) : 0;
+  return clampPause(base * 2 ** l);
 }
 
 export interface BudgetOptions {
@@ -198,6 +231,9 @@ export class SupplierBudget {
           if (!(e instanceof SupplierError)) throw e;
           if (e.code === 'SUPPLIER_CANCELLED') throw e;
           this.stats.failed += 1;
+          if (isRateLimitSignal(e)) {
+            this.stats.rate_limited = (this.stats.rate_limited ?? 0) + 1;
+          }
           this.failureStreak += 1;
           if (this.failureStreak >= this.maxFailureStreak) {
             throw new SupplierError(

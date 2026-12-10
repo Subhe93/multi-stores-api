@@ -18,10 +18,11 @@ import {
   priceDetail,
   type PricePick,
 } from '../connectors/price-pick';
-import { SupplierBudget } from '../connectors/supplier-budget';
+import { SupplierBudget, throttledPause } from '../connectors/supplier-budget';
 import type {
   ConnectorCapabilities,
   ConnectorContext,
+  ConnectorIssue,
   ModelText,
   NormalizedModel,
   NormalizedVariant,
@@ -38,7 +39,12 @@ import {
   CURSOR_MAX_BYTES,
   MAX_CALLS_PER_RUN,
   MAX_ISSUES_PER_RUN,
+  RUN_KIND_CATALOG,
+  RUN_KIND_IMPORT,
   RUN_MODE_APPLY,
+  resolveApplyOptions,
+  resolveFetchGuardOptions,
+  storedRunTrigger,
   type ConnectionConfig,
   type FetchMode,
   type IssueLevel,
@@ -58,6 +64,13 @@ import {
   storedRunSettings,
   type SweepSkipReason,
 } from './missing-sweep';
+import { RunMemProbe } from '../runner/mem-probe';
+import {
+  ListStopError,
+  decideListStop,
+  isHollowCatalog,
+  listStopMessage,
+} from './list-stop';
 import { ReportBuilder, type ReportMeta } from './run-report';
 import {
   emptyStockStats,
@@ -208,6 +221,9 @@ export class DryRunExecutor {
     @Inject(SUPPLIER_HTTP_FACTORY)
     httpFactory?: SupplierHttpFactory,
     @Optional() @Inject(SUPPLIER_RUN_TUNING) tuning?: RunTuning,
+    // The runner's memory record (PHASE4-DESIGN 10.2): stage changes are
+    // sampled when the runner module provides it.
+    @Optional() private readonly mem?: RunMemProbe,
   ) {
     this.httpFactory = httpFactory ?? defaultSupplierHttpFactory;
     this.tuning = tuning ?? {};
@@ -248,8 +264,10 @@ export class DryRunExecutor {
         reportBytes: null,
       };
     }
+    // A scheduled run of a throttled connection pauses longer between calls
+    // (PHASE4-DESIGN 11.3); a manual run keeps the setting.
     const budget = new SupplierBudget({
-      pauseMs: config.pause_ms,
+      pauseMs: throttledPause(config.pause_ms, scheduledThrottle(run.options)),
       maxCalls: this.tuning.maxCalls,
       stats: stats.calls,
       signal,
@@ -319,6 +337,7 @@ export class DryRunExecutor {
 
     try {
       const complete = await this.runStages(session);
+      noteLimitHeaders(session);
       const built = await this.buildReport(session, meta(complete));
       return {
         status: 'SUCCEEDED',
@@ -346,11 +365,16 @@ export class DryRunExecutor {
         code = e.code;
         text = e.safeMessage;
         if (e instanceof SupplierShapeError) stats.shape.fatal = e.detail;
+      } else if (e instanceof ListStopError) {
+        // A fetch-side stop (PHASE4-DESIGN 9): counts only.
+        code = e.code;
+        text = e.safeMessage;
       } else {
         // Only the error class: a message could carry row data.
         text = e instanceof Error ? e.name : 'Error';
       }
       const error = redactSupplierSecrets(`${code}: ${text}`, secrets);
+      noteLimitHeaders(session);
       // The issues collected up to the failure explain it (e.g. the rows
       // that did not fit): stored best effort, in their own transaction.
       try {
@@ -470,6 +494,9 @@ export class DryRunExecutor {
         connection_id: s.scope.connectionId,
         status: 'SUCCEEDED',
         id: { not: s.scope.runId },
+        // Only runs that read the catalogue: a price, stock or media run
+        // has no list count and must never stand in for the read before.
+        kind: { in: [RUN_KIND_IMPORT, RUN_KIND_CATALOG] },
       },
       orderBy: { created_at: 'desc' },
       take: 20,
@@ -572,6 +599,7 @@ export class DryRunExecutor {
       codes.push(stub.id);
     }
     s.stats.listed = codes.length;
+    await this.listStop(s, codes.length);
     const picked =
       s.options.model_limit !== null
         ? codes.slice(0, s.options.model_limit)
@@ -607,6 +635,48 @@ export class DryRunExecutor {
       }),
     );
     return cursor;
+  }
+
+  /**
+   * The fetch-side list stop (PHASE4-DESIGN 9), right after the list call:
+   * an empty list, or one under half of the last whole read, ends the run
+   * before the price list and the first catalogue call. Nothing of the list
+   * is written; one ERROR issue holds the two counts.
+   */
+  private async listStop(s: Session, listed: number): Promise<void> {
+    const apply = resolveApplyOptions(s.input.run.options);
+    const guard = resolveFetchGuardOptions(s.input.run.options);
+    const partial =
+      s.options.model_limit !== null || apply.model_codes !== null;
+    const decision = decideListStop({
+      listed,
+      model_limit: s.options.model_limit,
+      allowlist: apply.model_codes !== null,
+      accept_short_list: guard.accept_short_list,
+      current: {
+        environment: s.config.environment,
+        brand: s.config.brand,
+        outlet: s.options.outlet,
+      },
+      previous: partial || listed <= 0 ? null : await this.previousWholeRead(s),
+    });
+    if (!decision.stop) {
+      if (decision.reason === 'accepted') {
+        s.sink.issue(
+          listStopIssue(
+            'WARN',
+            'SUPPLIER_LIST_SHORT',
+            'The owner confirmed a shorter model list for this run; it becomes the new baseline.',
+          ),
+        );
+      }
+      return;
+    }
+    const message = listStopMessage(decision);
+    s.sink.issue(
+      listStopIssue('ERROR', decision.code, `The run stopped: ${message}.`),
+    );
+    throw new ListStopError(decision.code, message);
   }
 
   /**
@@ -778,6 +848,27 @@ export class DryRunExecutor {
         progress: { stage: 'details', done, total: codes.length },
       });
       await this.tuning.afterBatch?.(i);
+      // The list is plausible but the catalogue call answers nothing: stop
+      // (PHASE4-DESIGN 9). The rows already written are real rows; the
+      // missing sweep does not run on a failed read.
+      if (
+        i + 1 < batches &&
+        isHollowCatalog({
+          batches_done: i + 1,
+          asked: done,
+          not_returned: s.stats.not_returned,
+        })
+      ) {
+        const text = `${s.stats.not_returned} of the ${done} models asked so far came back without a catalogue row`;
+        s.sink.issue(
+          listStopIssue(
+            'ERROR',
+            'SUPPLIER_CATALOG_HOLLOW',
+            `The run stopped: ${text}.`,
+          ),
+        );
+        throw new ListStopError('SUPPLIER_CATALOG_HOLLOW', text);
+      }
     }
     return { stage: 'stock', total: codes.length };
   }
@@ -1274,6 +1365,7 @@ export class DryRunExecutor {
     s: Session,
     progress: { stage: string; done: number; total: number },
   ): Promise<void> {
+    this.mem?.enter(progress.stage);
     const res = await this.prisma.supplierSyncRun.updateMany({
       where: {
         id: s.input.run.id,
@@ -1298,6 +1390,8 @@ export class DryRunExecutor {
       progress?: { stage: string; done: number; total: number };
     },
   ): Promise<void> {
+    if (data.progress) this.mem?.enter(data.progress.stage);
+    noteLimitHeaders(s);
     await this.storeIssues(tx, s, s.sink.take());
     const res = await tx.supplierSyncRun.updateMany({
       where: {
@@ -1458,4 +1552,32 @@ export class DryRunExecutor {
     for (const c of categories) builder.addCategory(c);
     return builder.build(pgSafeJson(s.stats));
   }
+}
+
+/** `options.throttle_level` of a scheduled run; 0 for a manual run. */
+function scheduledThrottle(rawOptions: unknown): number {
+  if (storedRunTrigger(rawOptions) !== 'schedule') return 0;
+  const v = (rawOptions as Record<string, unknown>).throttle_level;
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+/** Limit-like answer headers of the run's client, as report facts (11.3). */
+function noteLimitHeaders(s: Session): void {
+  const seen = (s.ctx.http as { limitHeaders?: Record<string, number> })
+    .limitHeaders;
+  if (seen && Object.keys(seen).length) {
+    s.stats.calls.limit_headers = { ...seen };
+  }
+}
+
+/** The issue of a fetch-side stop (its codes are in ISSUE_CODES too). */
+function listStopIssue(
+  level: ConnectorIssue['level'],
+  code:
+    | 'SUPPLIER_LIST_SHORT'
+    | 'SUPPLIER_LIST_EMPTY'
+    | 'SUPPLIER_CATALOG_HOLLOW',
+  message: string,
+): ConnectorIssue {
+  return { level, code, message };
 }

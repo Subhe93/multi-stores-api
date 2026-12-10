@@ -1,7 +1,7 @@
 import type { PrismaService } from '../../../../prisma/prisma.service';
 
 /*
- * In-memory double of the six tables the public supplier reads touch
+ * In-memory double of the seven tables the public supplier reads touch
  * (PHASE7-DESIGN.md, sections 5.5 and 7). It answers the `find*` calls of
  * the two services, records every call and throws on anything else, so a
  * write or a new table shows up as a failing test.
@@ -20,6 +20,8 @@ export interface StorefrontTables {
   productVariant: Row[];
   supplierModel: Row[];
   supplierVariant: Row[];
+  /** Phase 4: the STOCK schedule row (the facts' stock stamp). */
+  supplierSyncSchedule?: Row[];
 }
 
 const READS = new Set(['findUnique', 'findFirst', 'findMany']);
@@ -65,6 +67,7 @@ export function memoryStorefront(
     productVariant: [],
     supplierModel: [],
     supplierVariant: [],
+    supplierSyncSchedule: [],
     ...seed,
   };
   const calls: string[] = [];
@@ -80,7 +83,9 @@ export function memoryStorefront(
           }
           return (args: { where?: unknown; select?: Row; take?: number }) => {
             calls.push(`${name}.${method}`);
-            let rows = tables[name].filter((r) => matches(r, args?.where));
+            let rows = (tables[name] ?? []).filter((r) =>
+              matches(r, args?.where),
+            );
             // A nested `variants: { where }` of a product read.
             const nested = isRecord(args?.select?.variants)
               ? (args.select.variants as { where?: unknown }).where

@@ -257,11 +257,16 @@ describe('sync process', () => {
       expect(pkg.scripts['supplier:sync']).toBe(
         `${pkg.scripts['supplier:runner']} --loop`,
       );
+      // The hand-run retention pass of phase 4 (PHASE4-DESIGN 8.1).
+      expect(pkg.scripts['supplier:maintain']).toBe(
+        `${pkg.scripts['supplier:runner']} --maintain`,
+      );
       // Not part of start, build or any other script.
       const others = Object.entries(pkg.scripts).filter(
         ([name, cmd]) =>
-          !['supplier:runner', 'supplier:sync'].includes(name) &&
-          /supplier-runner|supplier:(runner|sync)/.test(cmd),
+          !['supplier:runner', 'supplier:sync', 'supplier:maintain'].includes(
+            name,
+          ) && /supplier-runner|supplier:(runner|sync)/.test(cmd),
       );
       expect(others).toEqual([]);
     });

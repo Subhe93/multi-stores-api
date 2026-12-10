@@ -11,7 +11,9 @@ import type { MarketsContextService } from '../../markets/markets-context.servic
 import type { MarketContext } from '../../markets/market-context';
 import { B2bService } from '../../b2b/b2b.service';
 import { cartItemsUnavailable } from '../../orders/cart-items-availability';
-import type { StoreAppsService } from '../../store-apps/store-apps.service';
+import { StoreAppsService } from '../../store-apps/store-apps.service';
+import { CatalogModeService } from '../../catalog-quote/catalog-mode.service';
+import type { RevalidationService } from '../../../common/revalidation/revalidation.service';
 
 // The market wiring of the session-first flow (M1-DESIGN §3.5): with a
 // market the session snapshots market_id and the validated host, is priced
@@ -118,6 +120,8 @@ function build(
     existingUser?: Record<string, unknown> | null;
     /** A/B experiments: an AbAttributionPort double (10th, optional param). */
     abAttribution?: Record<string, unknown>;
+    /** Catalog mode port (11th, optional param; gap F3). */
+    catalogMode?: unknown;
   } = {},
 ) {
   const sessions: Record<string, unknown>[] = [];
@@ -246,6 +250,7 @@ function build(
     opts.designerCart as never,
     opts.credentials as never,
     opts.abAttribution as never,
+    opts.catalogMode as never,
   );
   return {
     service,
@@ -2019,5 +2024,138 @@ describe('A/B experiments (M181)', () => {
       ).resolves.toEqual(expected);
       await settle();
     }
+  });
+});
+
+/*
+ * Gap F3 (plans/namez-business/PHASE6-GAPS-CLOSED.md): with Kustom configured
+ * on a catalog store by mistake, the Kustom-first session is refused before
+ * its session row, not only later when it is priced. The REAL
+ * CatalogModeService over the REAL StoreAppsService cache; only the app-row
+ * read is a double.
+ */
+describe('KustomCheckoutService.createSession on a catalog store (gap F3)', () => {
+  type Mock = jest.Mock & { mock: { invocationCallOrder: number[] } };
+  const APP_ROW = {
+    app_key: 'catalog_quote',
+    available: true,
+    enabled: true,
+    settings: {},
+    enabled_at: new Date('2026-12-01T00:00:00Z'),
+  };
+
+  function port(read: () => Promise<unknown[]>) {
+    const findMany = jest.fn(read);
+    const storeApps = new StoreAppsService(
+      { storeApp: { findMany } } as unknown as PrismaService,
+      {} as unknown as RevalidationService,
+    );
+    jest
+      .spyOn(
+        (storeApps as unknown as { logger: { warn: () => void } }).logger,
+        'warn',
+      )
+      .mockImplementation(() => undefined);
+    return { findMany, catalogMode: new CatalogModeService(storeApps) };
+  }
+
+  /** Every call on a tree of jest mocks, in the order it happened. */
+  function callsOf(tree: Record<string, unknown>, prefix: string): string[] {
+    const seen: { at: number; text: string }[] = [];
+    const dump = (v: unknown) =>
+      JSON.stringify(v, (k, x: unknown) =>
+        k === 'id' || k === 'token' || k === 'callback_token' || k === 'expires_at' || x instanceof Date
+          ? 'X'
+          : x,
+      );
+    const visit = (node: Record<string, unknown>, name: string) => {
+      for (const [key, value] of Object.entries(node)) {
+        const full = `${name}.${key}`;
+        if (jest.isMockFunction(value)) {
+          const mock = value as Mock;
+          mock.mock.calls.forEach((args: unknown[], i: number) => {
+            seen.push({
+              at: mock.mock.invocationCallOrder[i],
+              text: volatile(`${full}(${dump(args)})`),
+            });
+          });
+        } else if (value && typeof value === 'object') {
+          visit(value as Record<string, unknown>, full);
+        }
+      }
+    };
+    visit(tree, prefix);
+    return seen.sort((a, b) => a.at - b.at).map((x) => x.text);
+  }
+
+  /** Random per run: session ids (UUID), secrets (64 hex), timestamps. */
+  const volatile = (text: string) =>
+    text
+      .replace(
+        /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
+        'UUID',
+      )
+      .replace(/[0-9a-f]{64}/g, 'SECRET')
+      .replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g, 'TIME');
+
+  it('app in effect: 409 STORE_CATALOG_MODE, no session row, no purge, no Kustom call', async () => {
+    const { findMany, catalogMode } = port(() => Promise.resolve([APP_ROW]));
+    const { service, prisma, orders, createCheckout } = build(null, {
+      catalogMode,
+    });
+    await expect(service.createSession(null, dto)).rejects.toMatchObject({
+      status: 409,
+      response: {
+        code: 'STORE_CATALOG_MODE',
+        message: 'This store does not take orders. Please send a quote request.',
+      },
+    });
+    expect(prisma.kustomCheckoutSession.create).not.toHaveBeenCalled();
+    expect(prisma.kustomCheckoutSession.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.kustomCheckoutSession.updateMany).not.toHaveBeenCalled();
+    expect(orders.quoteLines).not.toHaveBeenCalled();
+    expect(createCheckout).not.toHaveBeenCalled();
+    expect(findMany).toHaveBeenCalledWith({
+      where: { store_id: STORE_ID },
+      select: expect.any(Object),
+    });
+  });
+
+  it('app state unknown (rows unreadable, nothing cached): not refused here (binding rule)', async () => {
+    const { catalogMode } = port(() =>
+      Promise.reject(new Error('connection lost')),
+    );
+    const { service, prisma } = build(null, { catalogMode });
+    await service.createSession(null, dto);
+    // Today's path: the session row is written; pricing (quoteLines, the
+    // layer-3 call of the order code) is the next guard.
+    expect(prisma.kustomCheckoutSession.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('a normal store: the same statements, Kustom payload and answer as without the port', async () => {
+    const shot = async (withPort: boolean) => {
+      const { findMany, catalogMode } = port(() => Promise.resolve([]));
+      const b = build(null, withPort ? { catalogMode } : {});
+      const res = await b.service.createSession(null, dto);
+      return {
+        calls: callsOf(
+          { prisma: b.prisma, orders: b.orders, kustom: b.kustom } as unknown as Record<string, unknown>,
+          'x',
+        ),
+        kustomPayload: callsOf({ createCheckout: b.createCheckout }, 'k'),
+        appReads: withPort ? findMany.mock.calls.length : 0,
+        answer: volatile(JSON.stringify(res)),
+      };
+    };
+    const before = await shot(false);
+    const after = await shot(true);
+    expect(before.calls.length).toBeGreaterThan(0);
+    expect(after.calls).toEqual(before.calls);
+    expect(after.kustomPayload).toEqual(before.kustomPayload);
+    expect(after.answer).toEqual(before.answer);
+    // In this spec the b2b reads go through their own double; in the real
+    // process this one read is the shared cached read the b2b and markets
+    // steps of the same request make anyway.
+    expect(after.appReads).toBe(1);
   });
 });

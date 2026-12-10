@@ -29,8 +29,10 @@ import {
   type PlanCounts,
   type PlanIssue,
   type ShopProduct,
+  type TextOverlayStatus,
   type WriteScope,
 } from '../apply/apply.types';
+import { overlayText } from '../apply/text-overlay';
 import { ConnectorRegistry } from '../connectors/connector-registry';
 import type {
   ConnectorCapabilities,
@@ -44,7 +46,15 @@ import {
   storedQueuedSettings,
   type ApplyOptions,
   type QueuedSettings,
+  type TextQueuedSettings,
 } from '../supplier-sync.constants';
+import { REPORT_KEY_TEXT } from '../translate/translate.constants';
+import { buildTermMap } from '../translate/resolver';
+import {
+  emptyTextTermMap,
+  SupplierTermSource,
+  type TextTermMap,
+} from '../translate/translate.types';
 import {
   ApplyListingIndex,
   ApplyRevalidation,
@@ -128,6 +138,18 @@ interface Session {
   pending: PlanIssue[];
   /** Issues raised once per run and code, not once per model (by key). */
   once: Set<string>;
+  /** Phase 8 (a): text statuses of the models written by this attempt. */
+  text_counts?: Record<TextOverlayStatus, number>;
+}
+
+/**
+ * Phase 8, branch (a) (PHASE8-DESIGN 7.1, 7.2): the supplier's own
+ * target-language text of a run that carries `translation`, with the
+ * connection-wide colour and size names read once per attempt.
+ */
+interface TextContext {
+  queued: TextQueuedSettings;
+  terms: TextTermMap;
 }
 
 /** The settings and facts of a run, read once per attempt. */
@@ -138,6 +160,8 @@ interface Prepared {
   store: StoreFacts | null;
   text_lang: string;
   text_lang_is_primary: boolean;
+  /** Phase 8 (a): null when the run carries no usable `translation`. */
+  text: TextContext | null;
   /** Everything of GuardInput that needs no plan. */
   facts: Omit<
     GuardInput,
@@ -146,9 +170,12 @@ interface Prepared {
 }
 
 interface Planned {
+  /** The ledger view as read (before any text overlay). */
   model: LedgerModelView;
   plan: ModelPlan;
   shop: ShopProduct | null;
+  /** Phase 8 (a): the overlay's status of the model; absent without one. */
+  text_status?: TextOverlayStatus;
 }
 
 /** How far back an ended run is still given its missing storefront flush. */
@@ -207,6 +234,9 @@ export class ApplyExecutor {
     private readonly listing: ApplyListingIndex,
     private readonly revalidation: ApplyRevalidation,
     @Optional() @Inject(SUPPLIER_APPLY_TUNING) tuning?: ApplyTuning,
+    // Phase 8 (a): bound by the runner module only. Without it the overlay
+    // names colours and sizes from each model's own variants.
+    @Optional() private readonly termSource?: SupplierTermSource,
   ) {
     this.tuning = tuning ?? {};
   }
@@ -501,9 +531,37 @@ export class ApplyExecutor {
     const own = primary
       ? queued.source_langs.find((l) => languageOf(l) === languageOf(primary))
       : undefined;
-    const textLang = own ?? queued.source_langs[0];
+    // Phase 8 (a): a run queued with `translation` writes the supplier's
+    // target-language text where it is complete and falls back to the
+    // source language elsewhere. Only when the target is the store's own
+    // language and both languages were read by the run; otherwise the
+    // phase 2 choice above stands.
+    const translation = queued.translation ?? null;
+    const textOn =
+      translation !== null &&
+      primary !== null &&
+      languageOf(translation.target_lang) === languageOf(primary) &&
+      queued.source_langs.includes(translation.target_lang) &&
+      queued.source_langs.includes(translation.source_lang);
+    const textLang = textOn
+      ? translation.target_lang
+      : (own ?? queued.source_langs[0]);
     const textLangIsPrimary =
       primary !== null && languageOf(textLang) === languageOf(primary);
+    const text: TextContext | null = textOn
+      ? {
+          queued: translation,
+          terms: this.termSource
+            ? buildTermMap(
+                await this.termSource.termCounts(
+                  connection.id,
+                  translation.target_lang,
+                  translation.source_lang,
+                ),
+              )
+            : emptyTextTermMap(),
+        }
+      : null;
 
     const facts: Prepared['facts'] = {
       environment,
@@ -527,6 +585,7 @@ export class ApplyExecutor {
       facts,
       text_lang: textLang,
       text_lang_is_primary: textLangIsPrimary,
+      text,
     };
     // A preview is planned without a platform category too (the guard above
     // still blocks an apply on it); an apply never is.
@@ -572,6 +631,14 @@ export class ApplyExecutor {
         options.model_codes.length <= IMAGE_PILOT_MAX_MODELS &&
         !store.live,
       media_host_suffixes: [...caps.mediaHostSuffixes],
+      // Phase 8 (a): only with an active text context, so a run without
+      // one plans exactly as in phase 2.
+      ...(text
+        ? {
+            text_lang_fallback: text.queued.source_lang,
+            untranslated: text.queued.untranslated,
+          }
+        : {}),
     };
     return { ...base, scope, settings };
   }
@@ -708,7 +775,12 @@ export class ApplyExecutor {
         APPLY_BATCH_MODELS,
       );
       if (!models.length) break;
-      for (const { plan } of await this.planBatch(settings, models, index)) {
+      for (const { plan } of await this.planBatch(
+        settings,
+        models,
+        index,
+        p.text,
+      )) {
         collector.addPlan(plan);
       }
       if (models.length < APPLY_BATCH_MODELS) break;
@@ -724,14 +796,27 @@ export class ApplyExecutor {
   /** Ledger rows, shop rows and prices of one batch, then one plan per model. */
   private async planBatch(
     settings: ApplySettings,
-    models: LedgerModelView[],
+    ledgerModels: LedgerModelView[],
     index: CollectionIndex,
+    text: TextContext | null,
   ): Promise<Planned[]> {
     const scope = settings.scope;
-    const variants = await this.store.variantsOf(
+    const ledgerVariants = await this.store.variantsOf(
       scope.connection_id,
-      models.map((m) => m.supplier_code),
+      ledgerModels.map((m) => m.supplier_code),
     );
+    // Phase 8 (a): the supplier's target-language text laid over the views
+    // (pure, no statement). Without a text context the views stay as read.
+    const overlay = text
+      ? overlayText({
+          models: ledgerModels,
+          variants: ledgerVariants,
+          terms: text.terms,
+          queued: text.queued,
+        })
+      : null;
+    const models = overlay ? overlay.models : ledgerModels;
+    const variants = overlay ? overlay.variants : ledgerVariants;
     const shop = await this.shopReader.read(
       scope,
       models.map((m) => ({
@@ -749,11 +834,12 @@ export class ApplyExecutor {
         ),
       })),
     );
-    return models.map((model) => {
+    return models.map((model, i) => {
       const product = shop.by_code.get(model.supplier_code) ?? null;
       return {
-        model,
+        model: ledgerModels[i],
         shop: product,
+        ...(model.text_status ? { text_status: model.text_status } : {}),
         plan: this.planner.plan({
           model,
           variants: variants.get(model.supplier_code) ?? [],
@@ -842,7 +928,17 @@ export class ApplyExecutor {
         APPLY_BATCH_MODELS,
       );
       if (!models.length) break;
-      const planned = await this.planBatch(settings, models, index);
+      const planned = await this.planBatch(settings, models, index, p.text);
+      if (p.text) {
+        const counts = (s.text_counts ??= {
+          complete: 0,
+          held: 0,
+          untranslated: 0,
+        });
+        for (const entry of planned) {
+          if (entry.text_status) counts[entry.text_status] += 1;
+        }
+      }
       // Stored BEFORE the first write that may change what the storefront
       // shows: a crash inside the batch still ends in one revalidation.
       if (
@@ -880,7 +976,14 @@ export class ApplyExecutor {
           stop = e;
           break;
         }
-        const done = await this.writeModel(s, scope, settings, index, entry);
+        const done = await this.writeModel(
+          s,
+          scope,
+          settings,
+          index,
+          entry,
+          p.text,
+        );
         if (done.result === null) {
           // The second look found nothing left to write.
           outcomes.push({
@@ -958,6 +1061,7 @@ export class ApplyExecutor {
     settings: ApplySettings,
     index: CollectionIndex,
     entry: Planned,
+    text: TextContext | null,
   ): Promise<{ plan: ModelPlan; result: ModelWriteResult | null }> {
     const first = await this.productWriter.execute(
       scope,
@@ -968,7 +1072,7 @@ export class ApplyExecutor {
       return { plan: entry.plan, result: first };
     }
     await this.sleep(WRITE_RETRY_WAIT_MS);
-    const [again] = await this.planBatch(settings, [entry.model], index);
+    const [again] = await this.planBatch(settings, [entry.model], index, text);
     if (!again.plan.write) return { plan: again.plan, result: null };
     const second = await this.productWriter.execute(
       scope,
@@ -1197,7 +1301,7 @@ export class ApplyExecutor {
       models,
     });
     const own = s.state.ledger_run_id === run.id;
-    return buildApplyReport(
+    const built = buildApplyReport(
       {
         connector: connection.connector_key,
         environment: s.queued.environment,
@@ -1217,5 +1321,21 @@ export class ApplyExecutor {
       },
       block,
     );
+    if (!p?.text) return built;
+    // Phase 8 (a): counts and language codes only, never supplier text.
+    // The model counts are those of the attempt that ended the run.
+    const report = {
+      ...built.report,
+      [REPORT_KEY_TEXT]: {
+        source_lang: p.text.queued.source_lang,
+        target_lang: p.text.queued.target_lang,
+        models: s.text_counts ?? { complete: 0, held: 0, untranslated: 0 },
+        names_vary: {
+          colors: p.text.terms.varies.colors.length,
+          sizes: p.text.terms.varies.sizes.length,
+        },
+      },
+    };
+    return { report, bytes: Buffer.byteLength(JSON.stringify(report)) };
   }
 }

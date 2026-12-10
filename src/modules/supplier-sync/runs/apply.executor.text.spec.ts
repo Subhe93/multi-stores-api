@@ -1,0 +1,180 @@
+import type { LedgerVariantView } from '../apply/apply.types';
+import {
+  SupplierTermSource,
+  type TermNameCount,
+} from '../translate/translate.types';
+import {
+  harness,
+  ledgerModel,
+  READ_ID,
+  type Harness,
+} from './apply-fakes.mockspec';
+
+// Phase 8, branch (a) in stage B (PHASE8-DESIGN 7.1, 7.2): the language a
+// run writes in, the settings the planner gets, the overlay of every batch,
+// the term source read once per attempt, and the report's text block. The
+// planner, store and writers are the fakes of apply-fakes.mockspec.ts.
+
+const EN = 'en-GB';
+const SV = 'sv-SE';
+const TRANSLATION = {
+  enabled: true,
+  mode: 'supplier_first',
+  source_lang: EN,
+  target_lang: SV,
+  untranslated: 'source_draft',
+};
+const EN_DESC = 'Short sleeve t-shirt with side seams and a ribbed collar.';
+const SV_DESC = 'Kortärmad t-shirt med sidsömmar och ribbstickad krage.';
+
+class RecordingTerms extends SupplierTermSource {
+  calls: string[][] = [];
+  constructor(private readonly rows: TermNameCount[]) {
+    super();
+  }
+  termCounts(c: string, t: string, s: string): Promise<TermNameCount[]> {
+    this.calls.push([c, t, s]);
+    return Promise.resolve(this.rows);
+  }
+}
+
+function variant(model: string, sv: string | null): LedgerVariantView {
+  return {
+    id: `v-${model}`,
+    supplier_sku: `${model}01`,
+    model_code: model,
+    color_code: '01',
+    size_code: 'M',
+    state: 'ACTIVE',
+    source_hash: 'h',
+    last_seen_run_id: READ_ID,
+    raw: {
+      text: {
+        [EN]: { color_src: 'WHITE', size: 'M' },
+        ...(sv === null ? {} : { [SV]: { color_src: sv, size: 'M' } }),
+      },
+    },
+    variant_id: null,
+    sync_deactivated: null,
+  };
+}
+
+/** Two models: M000 with real Swedish, M001 with the English text again. */
+function setup(terms?: RecordingTerms): Harness {
+  const h = harness(0);
+  const en = { title_src: 'BEAGLE', description: EN_DESC, family: 'T-SHIRT' };
+  h.store.models.push(
+    ledgerModel('M000', {
+      raw: {
+        text: {
+          [EN]: en,
+          [SV]: { ...en, description: SV_DESC, family: 'T-TRÖJA' },
+        },
+      },
+    }),
+    ledgerModel('M001', { raw: { text: { [EN]: en, [SV]: { ...en } } } }),
+  );
+  h.store.variants.set('M000', [variant('M000', 'VIT')]);
+  h.store.variants.set('M001', [variant('M001', 'WHITE')]);
+  if (terms) {
+    (h.executor as unknown as { termSource: SupplierTermSource }).termSource =
+      terms;
+  }
+  return h;
+}
+
+describe('apply executor with supplier Swedish text', () => {
+  it('writes in the target language, with the source as the fallback', async () => {
+    const h = setup();
+    const result = await h.executor.execute(
+      h.run({ queued: { source_langs: [EN, SV], translation: TRANSLATION } }),
+    );
+    expect(result.status).toBe('SUCCEEDED');
+    const settings = h.planner.settings();
+    expect(settings.text_lang).toBe(SV);
+    expect(settings.text_lang_is_primary).toBe(true);
+    expect(settings.text_lang_fallback).toBe(EN);
+    expect(settings.untranslated).toBe('source_draft');
+  });
+
+  it('lays the overlay over every batch the planner sees', async () => {
+    const h = setup();
+    await h.executor.execute(
+      h.run({ queued: { source_langs: [EN, SV], translation: TRANSLATION } }),
+    );
+    const last = new Map(
+      h.planner.inputs.map((i) => [i.model.supplier_code, i]),
+    );
+    expect(last.get('M000')!.model.text_status).toBe('complete');
+    expect(last.get('M000')!.model.raw.text?.[SV]?.description).toBe(SV_DESC);
+    expect(last.get('M001')!.model.text_status).toBe('untranslated');
+    expect(Object.hasOwn(last.get('M001')!.model.raw.text ?? {}, SV)).toBe(
+      false,
+    );
+    // The store's rows are not changed by the overlay.
+    expect(h.store.models[1].raw.text?.[SV]).toBeDefined();
+  });
+
+  it('reads the term source once per attempt and uses its names', async () => {
+    const terms = new RecordingTerms([
+      {
+        kind: 'color',
+        code: '01',
+        name: 'SNÖVIT',
+        source_name: 'WHITE',
+        count: 9,
+      },
+    ]);
+    const h = setup(terms);
+    const result = await h.executor.execute(
+      h.run({ queued: { source_langs: [EN, SV], translation: TRANSLATION } }),
+    );
+    expect(terms.calls).toEqual([['conn-1', SV, EN]]);
+    const m0 = h.planner.inputs.find((i) => i.model.supplier_code === 'M000')!;
+    expect(m0.variants[0].raw.text?.[SV]?.color_src).toBe('Snövit');
+    const text = (result.report as Record<string, unknown>).text as Record<
+      string,
+      unknown
+    >;
+    expect(text).toEqual({
+      source_lang: EN,
+      target_lang: SV,
+      models: { complete: 1, held: 0, untranslated: 1 },
+      names_vary: { colors: 0, sizes: 0 },
+    });
+    expect(result.reportBytes).toBe(
+      Buffer.byteLength(JSON.stringify(result.report)),
+    );
+    expect(JSON.stringify(result.report)).not.toContain('Kortärmad');
+  });
+
+  it('without translation: phase 2 language choice, no overlay, no text block', async () => {
+    const terms = new RecordingTerms([]);
+    const h = setup(terms);
+    const result = await h.executor.execute(
+      h.run({ queued: { source_langs: [EN, SV] } }),
+    );
+    expect(terms.calls).toEqual([]);
+    const settings = h.planner.settings();
+    // Phase 2: the source language that is the store's own.
+    expect(settings.text_lang).toBe(SV);
+    expect(Object.hasOwn(settings, 'text_lang_fallback')).toBe(false);
+    expect(
+      h.planner.inputs.every((i) => i.model.text_status === undefined),
+    ).toBe(true);
+    expect(Object.hasOwn(result.report ?? {}, 'text')).toBe(false);
+  });
+
+  it('ignores a translation whose target the run did not read', async () => {
+    const terms = new RecordingTerms([]);
+    const h = setup(terms);
+    await h.executor.execute(
+      h.run({ queued: { source_langs: [EN], translation: TRANSLATION } }),
+    );
+    expect(terms.calls).toEqual([]);
+    expect(h.planner.settings().text_lang).toBe(EN);
+    expect(
+      h.planner.inputs.every((i) => i.model.text_status === undefined),
+    ).toBe(true);
+  });
+});

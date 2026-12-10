@@ -122,11 +122,19 @@ const CAPABILITIES: ConnectorCapabilities = {
   // than promising stock of a branch that may not ship to the customer.
   defaultWarehouses: ['2010'],
   stockMode: 'warehouse',
+  // The probe of 2026-12-09 (PROBE-FINDINGS.md, phase 4): the stock answer
+  // lists zero rows too, so a missing row says nothing about stock.
+  stockAbsentMeans: 'unknown',
   hasPriceList: true,
   // No change stamp exists: change detection is the ledger's content hash.
   hasChangedSince: false,
   detailBatchSize: 25,
   mediaHostSuffixes: ['.gorfactory.es'],
+  // Every image field of the probe sample of 2026-12-09 was on this one
+  // host (PROBE-FINDINGS.md, phase 5). Redirects and picture headers were
+  // not probed: the fetcher never follows a redirect.
+  mediaHosts: ['static.gorfactory.es'],
+  mediaHostsSource: 'probe',
   shapesSource: ROLY_SHAPES_SOURCE,
   catalogVersion: CATALOG_VERSION,
 };

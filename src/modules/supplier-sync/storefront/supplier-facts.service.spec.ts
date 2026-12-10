@@ -19,6 +19,7 @@ import {
   DRAFT_PRODUCT_ID,
   HANDMADE_PRODUCT_ID,
   memoryStorefront,
+  CONNECTION_ID,
   OTHER_STORE_ID,
   OTHER_STORE_PRODUCT_ID,
   PRODUCT_ID,
@@ -301,7 +302,7 @@ describe('SupplierFactsService.facts', () => {
     });
   });
 
-  it('makes five client calls today, seven at most, and never writes', async () => {
+  it('makes six client calls today, eight at most, and never writes', async () => {
     const today = setup();
     await today.service.facts(STORE_ID, PRODUCT_ID);
     expect(today.calls).toEqual([
@@ -310,6 +311,8 @@ describe('SupplierFactsService.facts', () => {
       'supplierConnection.findFirst',
       'supplierModel.findFirst',
       'supplierVariant.findMany',
+      // Phase 4: the stock stamp, for a product with synced variants.
+      'supplierSyncSchedule.findFirst',
     ]);
     const { service, calls } = setup(true);
     await service.facts(STORE_ID, PRODUCT_ID);
@@ -321,7 +324,96 @@ describe('SupplierFactsService.facts', () => {
       'supplierVariant.findMany',
       'supplierModel.findMany',
       'product.findMany',
+      'supplierSyncSchedule.findFirst',
     ]);
+  });
+
+  it('a product without a synced variant does not read the stock stamp', async () => {
+    const { service, tables, calls } = setup();
+    tables.productVariant[0].external_ref = 'sup:other:variant:X-1';
+    const answer = await service.facts(STORE_ID, PRODUCT_ID);
+    expect(answer).not.toHaveProperty('stock');
+    expect(calls).not.toContain('supplierSyncSchedule.findFirst');
+  });
+
+  describe('the stock block (PHASE4-DESIGN 3.7, T-U15)', () => {
+    const H = 3_600_000;
+    function withStock(settings: Record<string, unknown> = {}, hoursAgo = 10) {
+      const memory = setup();
+      memory.tables.supplierSyncSchedule = [
+        {
+          id: 'sched-1',
+          connection_id: CONNECTION_ID,
+          store_id: STORE_ID,
+          kind: 'STOCK',
+          last_ok_at: new Date(Date.now() - hoursAgo * H),
+          settings,
+        },
+        // Another connection's row is never read.
+        {
+          id: 'sched-2',
+          connection_id: 'conn-2',
+          store_id: OTHER_STORE_ID,
+          kind: 'STOCK',
+          last_ok_at: new Date(),
+          settings: {},
+        },
+      ];
+      const v1 = memory.tables.supplierVariant[0];
+      v1.variant_id = VARIANT_ID;
+      v1.stock_qty = 7654321;
+      v1.stock_detail = { MU: { onhand: 7654321, state: 'SECRET-STATE' } };
+      v1.stock_absent_since = null;
+      v1.stock_incoming_on = '2099-01-15';
+      v1.stock_incoming_qty = 1200;
+      return memory;
+    }
+
+    it('known flags, incoming and the stamp; never a quantity on hand', async () => {
+      const { service } = withStock();
+      const answer = await service.facts(STORE_ID, PRODUCT_ID);
+      expect(answer?.stock).toEqual({
+        checked_at: expect.any(String),
+        stale: false,
+        variants: {
+          [VARIANT_ID]: {
+            known: true,
+            incoming: { date: '2099-01-15', qty: 1200 },
+          },
+        },
+      });
+      const text = JSON.stringify(answer);
+      for (const marker of SECRET_MARKERS) expect(text).not.toContain(marker);
+      expect(text).not.toMatch(
+        /7654321|SECRET-STATE|onhand|stock_qty|stock_detail|cost|price|"MU"/,
+      );
+    });
+
+    it('stale at read time after stale_after_h', async () => {
+      const { service } = withStock({ stale_after_h: 24 }, 25);
+      expect((await service.facts(STORE_ID, PRODUCT_ID))?.stock?.stale).toBe(
+        true,
+      );
+    });
+
+    it('absent when publish is off or no stock run succeeded', async () => {
+      const off = withStock({ publish: false });
+      expect(await off.service.facts(STORE_ID, PRODUCT_ID)).not.toHaveProperty(
+        'stock',
+      );
+      const never = withStock();
+      never.tables.supplierSyncSchedule![0].last_ok_at = null;
+      expect(
+        await never.service.facts(STORE_ID, PRODUCT_ID),
+      ).not.toHaveProperty('stock');
+    });
+
+    it('a variant the ledger does not know is unknown', async () => {
+      const { service, tables } = withStock();
+      tables.supplierVariant[0].variant_id = null;
+      const answer = await service.facts(STORE_ID, PRODUCT_ID);
+      expect(answer?.stock?.variants[VARIANT_ID]).toEqual({ known: false });
+    });
   });
 
   it('article numbers of another connector are left out', async () => {

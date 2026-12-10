@@ -1,8 +1,11 @@
 import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import sharp from 'sharp';
+import { logJobTick } from '../../../common/ops/job-log';
 import { PrismaService } from '../../../prisma/prisma.service';
-import { SYNC_WORKER_ENV } from '../supplier-sync.constants';
+import { SupplierMaintenancePort } from '../maintenance/maintenance.types';
+import { SYNC_JOB_NAME, SYNC_WORKER_ENV } from '../supplier-sync.constants';
 import { registerSyncTickSink } from './job-tick.sink';
 import { RUNNER_USAGE, parseRunnerArgs, syncWorkerOn } from './runner-args';
 import { SupplierRunner } from './supplier-runner';
@@ -14,6 +17,7 @@ import { SupplierRunnerModule } from './supplier-runner.module';
  *   npm run supplier:runner              claim at most one QUEUED run, exit
  *   npm run supplier:runner -- --run=ID  only that run
  *   npm run supplier:sync                the sync process: pass, wait, pass
+ *   ... supplier-runner --maintain       the retention pass once, exit
  *
  * Its own process: no HTTP port, a minimal Nest context (NOT AppModule), a
  * bounded heap (--max-old-space-size=768 in the npm scripts). On SIGTERM /
@@ -37,6 +41,11 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  // One image at a time and no decoder cache in this process
+  // (PHASE5-DESIGN 5.4): set before anything can load a picture.
+  sharp.concurrency(1);
+  sharp.cache(false);
+
   const app = await NestFactory.createApplicationContext(SupplierRunnerModule, {
     logger: ['log', 'warn', 'error'],
   });
@@ -47,6 +56,16 @@ async function main(): Promise<number> {
   const runner = app.get(SupplierRunner);
   let removeSink: (() => void) | null = null;
   try {
+    if (args.mode === 'maintain') {
+      // No beacon sink here: a hand pass must not look like a live sync
+      // process on the owner's screen. The counts go to the process log.
+      const counts = await app
+        .get(SupplierMaintenancePort)
+        .run(new Date(), controller.signal);
+      logJobTick(SYNC_JOB_NAME, { outcome: 'ran', maintenance: counts });
+      logger.log(`Maintenance pass done (${counts.stopped ?? 'complete'}).`);
+      return 0;
+    }
     if (args.mode === 'loop') {
       removeSink = registerSyncTickSink(app.get(PrismaService));
       logger.log('Sync process started.');

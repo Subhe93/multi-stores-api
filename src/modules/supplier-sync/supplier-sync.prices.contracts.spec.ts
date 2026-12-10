@@ -215,7 +215,7 @@ describe('request shapes', () => {
 
   it('refuses another kind and unbounded REPRICE options', async () => {
     const bad: object[] = [
-      { kind: 'STOCK', mode: 'APPLY' },
+      { kind: 'CATALOG', mode: 'APPLY' },
       { kind: 'reprice', mode: 'APPLY' },
       { mode: 'APPLY' },
       { kind: 'REPRICE', mode: 'APPLY', options: { rule_set_version: 0 } },

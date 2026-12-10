@@ -36,9 +36,14 @@ import { SupplierConnectionService } from './connection/supplier-connection.serv
 import { UpdateCategoryMapDto } from './dto/categories.dto';
 import { RemoveCredentialsDto, SaveConnectionDto } from './dto/connection.dto';
 import { ModelsQueryDto, UnlockModelDto } from './dto/models.dto';
+import { MediaSourcesQueryDto, UpdateMediaSettingsDto } from './dto/media.dto';
 import { IssuesQueryDto, RunsQueryDto, StartRunDto } from './dto/run.dto';
+import { UpdateScheduleDto } from './dto/schedule.dto';
+import { SupplierMediaService } from './media/supplier-media.service';
 import { SupplierModelsService } from './models/supplier-models.service';
 import { SupplierRunsService } from './runs/supplier-runs.service';
+import { SupplierScheduleService } from './schedule/supplier-schedule.service';
+import { SupplierStockService } from './stock/supplier-stock.service';
 import { SUPPLIER_SYNC_APP_KEY } from './supplier-sync.constants';
 
 /** 10 supplier-touching or sensitive calls per minute per signed-in user. */
@@ -74,6 +79,11 @@ export const AppStoreId = createParamDecorator(
  * categories routes. They read and write the app's own ledger rows; no
  * answer holds a cost or a price. Products are written by the runner
  * process only: POST /runs with mode APPLY just queues the run.
+ *
+ * Phases 4 and 5 (PHASE4-DESIGN 14.1, PHASE5-DESIGN 17): the schedules,
+ * the stock summary and the media settings. Row reads and writes of the
+ * app's own tables only: nothing is executed here and no supplier or media
+ * host is called. POST /runs also queues STOCK and MEDIA runs.
  */
 @Controller('stores/my/supplier-sync')
 @UseGuards(AuthGuard('jwt'), RolesGuard, RequireAppGuard)
@@ -85,6 +95,9 @@ export class SupplierSyncController {
     private readonly runs: SupplierRunsService,
     private readonly models: SupplierModelsService,
     private readonly categories: SupplierCategoriesService,
+    private readonly schedules: SupplierScheduleService,
+    private readonly stock: SupplierStockService,
+    private readonly media: SupplierMediaService,
   ) {}
 
   /** Connectors, the connection, runner liveness, active and last run. */
@@ -237,5 +250,59 @@ export class SupplierSyncController {
       mode: dto.mode,
       creator_category_id: dto.creator_category_id,
     });
+  }
+
+  // -- Schedules and stock (phase 4) --------------------------------------------
+
+  /** Both schedules, the calls of the last 24 h, the sync process beacon, a hold. */
+  @Get('schedule')
+  getSchedules(@AppStoreId() storeId: string) {
+    return this.schedules.overview(storeId);
+  }
+
+  /** Switches one schedule (CATALOG or STOCK) on or off and saves its settings. */
+  @Put('schedule/:kind')
+  @Throttle(MAPPING_THROTTLE)
+  @UseGuards(UserThrottlerGuard)
+  updateSchedule(
+    @AppStoreId() storeId: string,
+    @Param('kind') kind: string,
+    @Body() dto: UpdateScheduleDto,
+  ) {
+    return this.schedules.update(storeId, kind, dto);
+  }
+
+  /** Counts of known, unknown, zero and incoming stock; freshness. */
+  @Get('stock/summary')
+  stockSummary(@AppStoreId() storeId: string) {
+    return this.stock.summary(storeId);
+  }
+
+  // -- Media (phase 5) -------------------------------------------------------------
+
+  @Get('media/summary')
+  mediaSummary(@AppStoreId() storeId: string) {
+    return this.media.summary(storeId);
+  }
+
+  /** Failed, gone and quarantined picture sources, by file name only. */
+  @Get('media/sources')
+  mediaSources(
+    @AppStoreId() storeId: string,
+    @Query() query: MediaSourcesQueryDto,
+  ) {
+    return this.media.sources(storeId, query);
+  }
+
+  /** The media mode, the permission record and the limits. */
+  @Put('media/settings')
+  @Throttle(SUPPLIER_THROTTLE)
+  @UseGuards(UserThrottlerGuard)
+  updateMediaSettings(
+    @CurrentUser('id') userId: string,
+    @AppStoreId() storeId: string,
+    @Body() dto: UpdateMediaSettingsDto,
+  ) {
+    return this.media.update(userId, storeId, dto);
   }
 }

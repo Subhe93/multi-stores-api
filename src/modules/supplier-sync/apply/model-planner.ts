@@ -68,6 +68,7 @@ import {
 } from './option-builder';
 import { isReady, shouldPublish } from './readiness';
 import { buildDescription, buildTitle } from './text';
+import { overlayResolution } from './text-overlay';
 
 // The one planner of dry run and apply (PHASE2-DESIGN 5). Pure: no database,
 // no clock. It turns one ledger model, its variants and the shop rows read
@@ -98,6 +99,55 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const sortedSet = (ids: Iterable<string>): string[] => [...new Set(ids)].sort();
+
+/**
+ * Phase 8 (a): the fixed text of the TEXT_UNTRANSLATED issue. Field names
+ * and supplier codes only (counts for colours and sizes), never supplier
+ * text.
+ */
+function untranslatedMessage(model: LedgerModelView, lang: string): string {
+  const r = overlayResolution(model);
+  const parts: string[] = [];
+  if (r) {
+    if (r.missing.fields.length) parts.push(r.missing.fields.join(', '));
+    if (r.missing.colors.length) {
+      parts.push(`${r.missing.colors.length} colour codes`);
+    }
+    if (r.missing.sizes.length) {
+      parts.push(`${r.missing.sizes.length} size codes`);
+    }
+    if (r.not_target.length) {
+      parts.push(`equal to the source text: ${r.not_target.join(', ')}`);
+    }
+  }
+  const why = parts.length ? ` (missing: ${parts.join('; ')})` : '';
+  return `The supplier has no complete text in the store's language${why}; the model is written in ${lang} as an unready draft`.slice(
+    0,
+    480,
+  );
+}
+
+/**
+ * Phase 8 (a): AppliedProduct.text_rev / text_origin of a product whose
+ * text was just written from the overlay; {} otherwise.
+ */
+function textMark(
+  model: LedgerModelView,
+): Pick<AppliedProduct, 'text_rev' | 'text_origin'> {
+  const r = overlayResolution(model);
+  if (model.text_status !== 'complete' || !r) return {};
+  return { text_rev: r.text.rev, text_origin: r.origin };
+}
+
+/** The stored text marks of a product, carried unchanged. */
+function keptTextMark(
+  old: AppliedProduct | null,
+): Pick<AppliedProduct, 'text_rev' | 'text_origin'> {
+  return {
+    ...(old?.text_rev ? { text_rev: old.text_rev } : {}),
+    ...(old?.text_origin ? { text_origin: old.text_origin } : {}),
+  };
+}
 
 /** Null-prototype maps as plain objects (what is stored as JSON). */
 const plainValues = (
@@ -226,8 +276,21 @@ export class ModelPlanner extends ApplyPlanner {
     variants: LedgerVariantView[],
     skip: (reason: ApplyIssueCode, message: string | null) => ModelPlan,
   ): ModelPlan {
-    const { model, price, settings } = input;
+    const { model, price } = input;
     const code = model.supplier_code;
+    // Phase 8 (a): a model without complete target-language text is created
+    // in the fallback language as an unready draft, or skipped (setting
+    // `untranslated`). Without an overlay this is the phase 2 path.
+    const untranslated =
+      model.text_status === 'untranslated' &&
+      typeof input.settings.text_lang_fallback === 'string' &&
+      input.settings.text_lang_fallback !== '';
+    if (untranslated && input.settings.untranslated === 'skip') {
+      return skip('TEXT_UNTRANSLATED', null);
+    }
+    const settings: ApplySettings = untranslated
+      ? { ...input.settings, text_lang: input.settings.text_lang_fallback! }
+      : input.settings;
     const lang = settings.text_lang;
     const text = mapTextCreate(model, settings);
     if (text === null) {
@@ -237,6 +300,11 @@ export class ModelPlanner extends ApplyPlanner {
       );
     }
     const plan = emptyPlan(model, null, 'CREATE');
+    if (untranslated) {
+      plan.issues.push(
+        issue('TEXT_UNTRANSLATED', code, untranslatedMessage(model, lang)),
+      );
+    }
     const names = optionNamesOf(variants, settings.scope.primary_locale);
     const built = buildOptionValues({ variants, lang });
     this.optionIssues(plan, code, names, built.duplicates);
@@ -321,6 +389,7 @@ export class ModelPlanner extends ApplyPlanner {
           ? [settings.ledger_run_id]
           : [],
       translated: false,
+      ...textMark(model),
     };
     const applied: AppliedState = { v: 1, excluded: null, product };
     plan.ledger = { applied, applied_hash: appliedHash(applied) };
@@ -363,13 +432,47 @@ export class ModelPlanner extends ApplyPlanner {
     // The text language of a model changes only when the run's language has
     // a name for it; then its option values are renamed and its text is
     // refreshed (where the owner did not edit).
+    //
+    // Phase 8 (a): only a model whose target text is complete moves to the
+    // target language. An 'untranslated' model stays in its language (an
+    // adopted one takes the fallback language); a 'held' one keeps the text
+    // it has (never back to the source language).
+    const status = model.text_status;
+    const fallback =
+      status === 'untranslated' && settings.text_lang_fallback
+        ? settings.text_lang_fallback
+        : null;
     const langChanged =
       old !== null &&
       present &&
+      status !== 'untranslated' &&
+      status !== 'held' &&
       old.text_lang !== settings.text_lang &&
       buildTitle(model, settings.text_lang) !== null;
     const lang =
-      old === null || langChanged ? settings.text_lang : old.text_lang;
+      old === null
+        ? (fallback ?? settings.text_lang)
+        : langChanged
+          ? settings.text_lang
+          : old.text_lang;
+    if (status === 'held' && present) {
+      plan.issues.push(
+        issue(
+          'TRANSLATION_PENDING',
+          code,
+          "A field of the model has no usable text in the store's language; the product keeps its current text",
+        ),
+      );
+    } else if (
+      fallback !== null &&
+      present &&
+      (old === null || settings.options.refresh_text) &&
+      lang === fallback
+    ) {
+      plan.issues.push(
+        issue('TEXT_UNTRANSLATED', code, untranslatedMessage(model, lang)),
+      );
+    }
 
     // -- Option names and values -----------------------------------------------
     const canonical = optionNamesOf(variants, settings.scope.primary_locale);
@@ -403,6 +506,35 @@ export class ModelPlanner extends ApplyPlanner {
         for (const valueCode of Object.keys(fresh.values[axis])) {
           if (sourceValue(variants, axis, valueCode, lang) === null) {
             delete fresh.values[axis][valueCode];
+          }
+        }
+      }
+      // Phase 8 (a), with an overlay only: a value the owner renamed in the
+      // shop (it no longer equals what the import recorded for its code)
+      // is kept as the owner's (PHASE8-DESIGN 7.4).
+      if (status !== undefined) {
+        for (const axis of AXES) {
+          const recorded = old?.option_values[axis] ?? {};
+          let kept = 0;
+          for (const valueCode of Object.keys(fresh.values[axis])) {
+            if (
+              !Object.hasOwn(values[axis], valueCode) ||
+              !Object.hasOwn(recorded, valueCode) ||
+              recorded[valueCode] !== values[axis][valueCode]
+            ) {
+              if (Object.hasOwn(values[axis], valueCode)) kept += 1;
+              delete fresh.values[axis][valueCode];
+            }
+          }
+          if (kept > 0) {
+            plan.issues.push(
+              issue(
+                'FIELD_LOCKED',
+                code,
+                `${kept} ${axis} values were renamed in the shop and are not renamed by the import`,
+                axis,
+              ),
+            );
           }
         }
       }
@@ -553,7 +685,10 @@ export class ModelPlanner extends ApplyPlanner {
     const fields: AppliedProduct['fields'] = { ...(old?.fields ?? {}) };
     const productSet: Partial<ProductManaged> = {};
     const textSet: Partial<TextManaged> = {};
-    const refresh = present && (settings.options.refresh_text || langChanged);
+    const refresh =
+      present &&
+      status !== 'held' &&
+      (settings.options.refresh_text || langChanged);
     const wantedText: Record<
       (typeof TEXT_FIELD_GROUPS)[number],
       string | null
@@ -822,6 +957,11 @@ export class ModelPlanner extends ApplyPlanner {
       image_mode: imageMode,
       no_active_runs: noActiveRuns,
       translated: old?.translated ?? false,
+      // Phase 8 (a): the revision of the target text, recorded when that
+      // text was (re)written or first adopted; carried unchanged otherwise.
+      ...(lang === settings.text_lang && (old === null || refresh)
+        ? { ...keptTextMark(old), ...textMark(model) }
+        : keptTextMark(old)),
     };
     const applied: AppliedState = { v: 1, excluded: null, product };
 

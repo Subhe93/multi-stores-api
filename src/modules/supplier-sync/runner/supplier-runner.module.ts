@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { CryptoModule } from '../../../common/crypto/crypto.module';
+import { CryptoService } from '../../../common/crypto/crypto.service';
 import { RevalidationService } from '../../../common/revalidation/revalidation.service';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { PrismaService } from '../../../prisma/prisma.service';
 import {
   ApplyCollectionRules,
   ApplyCollectionWriter,
@@ -46,11 +48,49 @@ import { LedgerWriter } from '../runs/ledger-writer';
 import { RepriceRunStore } from '../runs/reprice-run.store';
 import { RepriceExecutor } from '../runs/reprice.executor';
 import { RunClaimService } from '../runs/run-claim.service';
+import { buildRunnerMailPort } from '../mail/runner-mail';
+import { SyncMailService } from '../mail/sync-mail.service';
+import { SyncFailureMailer, SyncMailPort } from '../mail/sync-mail.types';
+import { SupplierMaintenance } from '../maintenance/supplier-maintenance';
+import { SupplierMaintenancePort } from '../maintenance/maintenance.types';
+import { SharpImagePipeline } from '../media/image-pipeline';
+import { MediaHttp } from '../media/media-http';
+import { PrismaMediaLedger } from '../media/media-ledger';
+import { MediaShopReader } from '../media/media-shop-reader';
+import { PublicMediaStore } from '../media/media-store';
+import { MediaWriter } from '../media/media-writer';
+import {
+  ImagePipeline,
+  MediaFetcher,
+  MediaLedger,
+  MediaShopWriter,
+  MediaStore,
+} from '../media/media.types';
+import { MediaRunExecutor } from '../media/media-run-executor';
+import { MediaPurge } from '../runs/media-purge';
+import { MediaRunStore } from '../runs/media-run.store';
+import { MediaExecutor } from '../runs/media.executor';
+import { OutcomeRecorder } from '../schedule/outcome-recorder';
+import { SchedulePlanner } from '../schedule/schedule-planner';
+import { SupplierScheduleStore } from '../schedule/schedule.store';
+import {
+  SupplierOutcomeRecorder,
+  SupplierSchedulePlanner,
+} from '../schedule/schedule.types';
+import { PrismaStockLedgerStore, StockRunStore } from '../stock/stock-ledger';
+import { PrismaStockShopWriter } from '../stock/stock-shop-writer';
+import { StockExecutor } from '../stock/stock.executor';
+import { StockRunExecutor } from '../stock/stock-run-executor';
+import { StockLedgerStore, StockShopWriter } from '../stock/stock.types';
+import { PrismaSupplierTermSource } from '../translate/term-source';
+import { SupplierTermSource } from '../translate/translate.types';
 import {
   RUNNER_LISTING_INDEX_PROVIDER,
   RunnerListingIndex,
   RunnerRevalidation,
 } from './listing-index.runner';
+import { RunMemProbe } from './mem-probe';
+import { RUNNER_MEDIA_STORAGE_PROVIDER } from './runner-storage';
 import { SupplierRunner } from './supplier-runner';
 
 /**
@@ -77,7 +117,17 @@ import { SupplierRunner } from './supplier-runner';
  *    pricing/pricing.types.ts it works through. The only writer of sale
  *    prices lives here and nowhere else: the API module never provides it.
  *    Market prices in another currency are phase 11: bound to a writer
- *    that writes nothing.
+ *    that writes nothing;
+ *  - phase 4 (PHASE4-DESIGN 13): the stock run (ledger store, shop writer,
+ *    executor), the schedule planner and outcome recorder, the failure mail
+ *    (the platform MailService built by hand, see mail/runner-mail.ts), the
+ *    retention pass and the memory record of a run;
+ *  - phase 5 (PHASE5-DESIGN 19.1): the media run (fetcher, image pipeline,
+ *    media store on the storage built from the API's environment, ledger,
+ *    shop writer, executor). StorageModule is NOT imported (its health
+ *    service probes the buckets at start-up);
+ *  - phase 8, branch (a): the connection-wide colour and size name source
+ *    the apply executor reads (optional there).
  *
  * No provider does work at load: no timer, no listener, no query (the
  * database client connects, as before). The loop of the sync process is a
@@ -119,6 +169,36 @@ import { SupplierRunner } from './supplier-runner';
     { provide: RepriceListingIndex, useClass: RunnerRepriceIndex },
     RepriceRunStore,
     RepriceExecutor,
+    // Phase 4: memory record, stock run.
+    RunMemProbe,
+    StockRunStore,
+    { provide: StockLedgerStore, useClass: PrismaStockLedgerStore },
+    { provide: StockShopWriter, useClass: PrismaStockShopWriter },
+    { provide: StockRunExecutor, useClass: StockExecutor },
+    // Phase 4: schedules, failure mail, retention.
+    SupplierScheduleStore,
+    { provide: SupplierSchedulePlanner, useClass: SchedulePlanner },
+    { provide: SupplierOutcomeRecorder, useClass: OutcomeRecorder },
+    {
+      provide: SyncMailPort,
+      useFactory: buildRunnerMailPort,
+      inject: [ConfigService, PrismaService, CryptoService],
+    },
+    { provide: SyncFailureMailer, useClass: SyncMailService },
+    { provide: SupplierMaintenancePort, useClass: SupplierMaintenance },
+    // Phase 5: media run.
+    RUNNER_MEDIA_STORAGE_PROVIDER,
+    { provide: MediaFetcher, useFactory: () => new MediaHttp() },
+    { provide: ImagePipeline, useClass: SharpImagePipeline },
+    { provide: MediaStore, useClass: PublicMediaStore },
+    { provide: MediaLedger, useClass: PrismaMediaLedger },
+    { provide: MediaShopWriter, useClass: MediaWriter },
+    MediaShopReader,
+    MediaRunStore,
+    MediaPurge,
+    { provide: MediaRunExecutor, useClass: MediaExecutor },
+    // Phase 8 (a): connection-wide colour and size names.
+    { provide: SupplierTermSource, useClass: PrismaSupplierTermSource },
     SupplierRunner,
   ],
 })

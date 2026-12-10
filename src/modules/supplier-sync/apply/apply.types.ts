@@ -4,6 +4,7 @@ import type {
   ApplyOptions,
   ImageMode,
   IssueLevel,
+  UntranslatedPolicy,
 } from '../supplier-sync.constants';
 import {
   categoryModeOf,
@@ -143,7 +144,21 @@ export interface LedgerModelView {
   applied_at: Date | null;
   last_apply_run_id: string | null;
   last_apply_action: string | null;
+  /**
+   * Phase 8 (a), set by the text overlay (apply/text-overlay.ts) only when
+   * the run carries `translation`. 'complete': the target-language text of
+   * every field was laid over `raw.text[target]`. 'held': the product is
+   * already in the target language but a field is not usable now: keep the
+   * stored text and option values (never back to the source language;
+   * issue TRANSLATION_PENDING). 'untranslated': no complete target text,
+   * the model is written in `text_lang_fallback` (or skipped). Absent: no
+   * overlay ran, phase 2 behaviour.
+   */
+  text_status?: TextOverlayStatus;
 }
+
+/** LedgerModelView.text_status (phase 8 (a)). */
+export type TextOverlayStatus = 'complete' | 'held' | 'untranslated';
 
 /** One SupplierVariant row as stage B sees it (LEDGER_VARIANT_SELECT). */
 export interface LedgerVariantView {
@@ -305,7 +320,17 @@ export interface AppliedProduct {
   no_active_runs: string[];
   /** A reviewed translation was applied (phase 8 sets it; false until then). */
   translated: boolean;
+  /**
+   * Phase 8 (a), optional: the revision of the target-language text written
+   * (translate/translate.types.ts, ResolvedModelText.rev) and where it came
+   * from. Absent on products written without the overlay.
+   */
+  text_rev?: string;
+  text_origin?: TextOrigin;
 }
+
+/** AppliedProduct.text_origin: the supplier's own target-language text, or a mix with the source language (never machine-made in branch (a)). */
+export type TextOrigin = 'supplier' | 'mixed';
 
 /**
  * SupplierModel.applied.
@@ -390,6 +415,12 @@ function readAppliedProduct(v: unknown): AppliedProduct | null {
     image_mode: v.image_mode === 'supplier_url' ? 'supplier_url' : 'none',
     no_active_runs: textList(v.no_active_runs),
     translated: v.translated === true,
+    // Phase 8 (a): only when stored, so a product written without the
+    // overlay reads exactly as before.
+    ...(textOf(v.text_rev) ? { text_rev: textOf(v.text_rev)! } : {}),
+    ...(v.text_origin === 'supplier' || v.text_origin === 'mixed'
+      ? { text_origin: v.text_origin }
+      : {}),
   };
 }
 
@@ -535,6 +566,15 @@ export interface ApplySettings {
   images_allowed: boolean;
   /** Host suffixes an image address must end with (https only). */
   media_host_suffixes: string[];
+  /**
+   * Phase 8 (a), optional (absent = phase 2 behaviour): when the run's
+   * queued settings carry `translation`, `text_lang` is its target
+   * ('sv-SE') and this is its source ('en-GB'): a model whose view is
+   * 'untranslated' is created in this language, as an unready draft.
+   */
+  text_lang_fallback?: string | null;
+  /** Phase 8 (a): what happens to an 'untranslated' model on create. */
+  untranslated?: UntranslatedPolicy;
 }
 
 // =============================================================================

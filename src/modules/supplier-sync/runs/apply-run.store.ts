@@ -372,8 +372,10 @@ export class ApplyRunStore {
   }
 
   /**
-   * Import runs that ended (since `since`) while their stats still say the
-   * storefront cache is owed a flush: at most 20, latest first.
+   * APPLY runs (import, stock, media) that ended (since `since`) while their
+   * stats still say the storefront cache is owed a flush: at most 20, latest
+   * first. A stock run keeps its mark in `stats.stock_run`, a media run in
+   * `stats.media` (PHASE4/PHASE5 designs); both are swept like an import.
    */
   async endedWithPublicMark(
     since: Date,
@@ -389,16 +391,7 @@ export class ApplyRunStore {
       select: { id: true, store_id: true, stats: true },
     });
     return rows
-      .filter((row) => {
-        const apply =
-          isObject(row.stats) && isObject(row.stats.apply)
-            ? row.stats.apply
-            : null;
-        return (
-          apply !== null &&
-          (apply.public_changed === true || apply.public_pending === true)
-        );
-      })
+      .filter((row) => owesPublicFlush(row.stats))
       .map((row) => ({ id: row.id, store_id: row.store_id }));
   }
 
@@ -408,19 +401,9 @@ export class ApplyRunStore {
       where: { id: runId },
       select: { stats: true },
     });
-    if (!row || !isObject(row.stats) || !isObject(row.stats.apply)) return;
-    const apply = row.stats.apply;
-    const stats = {
-      ...row.stats,
-      apply: {
-        ...apply,
-        public_changed: false,
-        public_pending: false,
-        revalidations:
-          (typeof apply.revalidations === 'number' ? apply.revalidations : 0) +
-          1,
-      },
-    };
+    if (!row) return;
+    const stats = clearedPublicMarks(row.stats);
+    if (!stats) return;
     await this.prisma.supplierSyncRun.updateMany({
       where: { id: runId, status: { in: [...ENDED_STATUSES] } },
       data: { stats: stats as unknown as Prisma.InputJsonValue },
@@ -531,4 +514,54 @@ export class ApplyRunStore {
       totals.stored += toStore.length;
     }
   }
+}
+
+/** Stats blocks that can owe a storefront flush, by run kind. */
+const PUBLIC_MARK_BLOCKS = ['apply', 'stock_run', 'media'] as const;
+
+/**
+ * Whether an ended run's stats still owe a storefront flush: the import's
+ * `apply.public_changed` / `apply.public_pending`, or the `public_pending`
+ * of a stock run (`stock_run`) or a media run (`media`).
+ */
+export function owesPublicFlush(stats: unknown): boolean {
+  if (!isObject(stats)) return false;
+  return PUBLIC_MARK_BLOCKS.some((key) => {
+    const block = stats[key];
+    if (!isObject(block)) return false;
+    return (
+      block.public_pending === true ||
+      (key === 'apply' && block.public_changed === true)
+    );
+  });
+}
+
+/**
+ * The stats with every flush mark cleared (and the flush counted), or null
+ * when no block holds a mark to clear. Other keys are kept as they are.
+ */
+export function clearedPublicMarks(
+  stats: unknown,
+): Record<string, unknown> | null {
+  if (!isObject(stats)) return null;
+  const out: Record<string, unknown> = { ...stats };
+  let touched = false;
+  for (const key of PUBLIC_MARK_BLOCKS) {
+    const block = stats[key];
+    if (!isObject(block)) continue;
+    touched = true;
+    if (key === 'apply') {
+      out.apply = {
+        ...block,
+        public_changed: false,
+        public_pending: false,
+        revalidations:
+          (typeof block.revalidations === 'number' ? block.revalidations : 0) +
+          1,
+      };
+    } else if (block.public_pending === true) {
+      out[key] = { ...block, public_pending: false, revalidated: true };
+    }
+  }
+  return touched ? out : null;
 }

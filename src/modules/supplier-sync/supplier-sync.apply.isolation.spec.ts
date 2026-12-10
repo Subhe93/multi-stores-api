@@ -1,4 +1,9 @@
 import 'reflect-metadata';
+import { SupplierAdminService } from './admin/supplier-admin.service';
+import { SupplierMediaService } from './media/supplier-media.service';
+import { SupplierScheduleService } from './schedule/supplier-schedule.service';
+import { SupplierStockService } from './stock/supplier-stock.service';
+import { SupplierTextSettingsService } from './translate/supplier-text-settings.service';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { Prisma } from '@prisma/client';
@@ -447,6 +452,14 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
         { provide: PendingPriceStore, useClass: PrismaPendingPriceStore },
         { provide: ShopPriceReader, useClass: PrismaShopPriceReader },
         { provide: ModelPricePreviewer, useClass: LedgerModelPreviewer },
+        // Phases 4, 5 and 8 (a): the owner's schedule, stock and media screens,
+        // the text settings and the platform admin's hold. Row reads and
+        // writes only; the executors stay in the runner module.
+        SupplierScheduleService,
+        SupplierStockService,
+        SupplierMediaService,
+        SupplierTextSettingsService,
+        SupplierAdminService,
       ]);
       expect(Reflect.getMetadata('imports', SupplierSyncModule) ?? []).toEqual(
         [],
@@ -544,9 +557,16 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
         .sort();
 
     it('only the runner imports the apply executor', () => {
+      // Phases 4 and 5: the stock and media executors and their runner-only
+      // ports read the apply executor's types (`import type`); all four are
+      // loaded by the runner module only.
       expect(importersOf('runs/apply.executor.ts')).toEqual([
+        `${MODULE}media/media-run-executor.ts`,
         `${MODULE}runner/supplier-runner.module.ts`,
         `${MODULE}runner/supplier-runner.ts`,
+        `${MODULE}runs/media.executor.ts`,
+        `${MODULE}stock/stock-run-executor.ts`,
+        `${MODULE}stock/stock.executor.ts`,
       ]);
     });
 
@@ -568,15 +588,23 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
         // runner module only; the stand-in resolver is bound nowhere now
         // (the runner binds the ledger resolver) and stays for specs.
         const EXPECTED: Record<string, string[]> = {
+          // Phases 4 and 5: the stock and media shop writers run in the
+          // import's transaction runner too (runner module only).
           'apply/tx.ts': [
+            `${MODULE}media/media-writer.ts`,
             `${MODULE}pricing/price-writer.ts`,
             `${MODULE}runner/supplier-runner.module.ts`,
+            `${MODULE}stock/stock-shop-writer.ts`,
           ],
           'apply/no-price.resolver.ts': [],
           'runs/apply-run.store.ts': [
             `${MODULE}runner/supplier-runner.module.ts`,
             `${MODULE}runs/apply.executor.ts`,
+            // Phases 4 and 5: the media run store and the stock executor
+            // read its fact helpers and public-flush marks.
+            `${MODULE}runs/media-run.store.ts`,
             `${MODULE}runs/reprice-run.store.ts`,
+            `${MODULE}stock/stock.executor.ts`,
           ],
         };
         expect([target, importers]).toEqual([
@@ -655,8 +683,11 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
       );
       const others = Object.entries(pkg.scripts).filter(
         ([name, cmd]) =>
-          !['supplier:runner', 'supplier:sync'].includes(name) &&
-          /supplier-runner|supplier:(runner|sync)/.test(cmd),
+          // supplier:maintain (phase 4) is the same runner with --maintain,
+          // pinned in supplier-sync.isolation.spec.ts.
+          !['supplier:runner', 'supplier:sync', 'supplier:maintain'].includes(
+            name,
+          ) && /supplier-runner|supplier:(runner|sync)/.test(cmd),
       );
       expect(others).toEqual([]);
     });
@@ -736,7 +767,15 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
       // pricing/supplier-sync.prices.isolation.spec.ts): the connection
       // lists them, and they name the connection.
       const PRICE_TABLES = ['SupplierPriceRuleSet', 'SupplierPendingPrice'];
-      const APP_TABLES = [...SUPPLIER_TABLES, ...PRICE_TABLES];
+      // Phase 4: the run schedules; phase 5: the media sources and blobs.
+      // Related to the connection only (their own migrations).
+      const APP_TABLES = [
+        ...SUPPLIER_TABLES,
+        ...PRICE_TABLES,
+        'SupplierSyncSchedule',
+        'SupplierMediaSource',
+        'SupplierMediaBlob',
+      ];
       const known = new Set(models.map((m) => m[1]));
       for (const [, name, body] of supplier) {
         for (const line of body.split('\n')) {

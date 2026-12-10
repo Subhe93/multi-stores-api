@@ -2,6 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { ProductStatus } from '@prisma/client';
 import { PrismaService } from '../../../prisma/prisma.service';
 import {
+  buildFactsStockBlock,
+  FACTS_STOCK_LEDGER_SELECT,
+} from '../stock/stock-facts';
+import { RUN_KIND_STOCK } from '../supplier-sync.constants';
+import {
   careOf,
   cleanLocale,
   FACTS_MAX_LEDGER_VARIANTS,
@@ -26,7 +31,7 @@ import {
  * and its step, the article number of each variant and the sibling models
  * ("other versions"). Care text is left out: no documented field holds it.
  *
- * Reads only: at most seven client calls, which are at most eleven SQL
+ * Reads only: at most eight client calls, which are at most twelve SQL
  * statements (FACTS_MAX_STATEMENTS lists them; a relation in a `select` is
  * its own statement). The product is linked to its ledger row
  * through `Product.external_ref` (`sup:<connector>:model:<code>`), the
@@ -34,7 +39,10 @@ import {
  * a ledger column. Null for a product that is not a published product of
  * the store or has no supplier reference.
  *
- * The answer holds no cost, no stock, no login data and no raw payload.
+ * The answer holds no cost, no login data and no raw payload. Of stock it
+ * holds only the `stock` block of PHASE4-DESIGN 3.7 (known / unknown,
+ * incoming date and quantity, the freshness stamp): never a quantity on
+ * hand, a warehouse or a `state` word.
  */
 @Injectable()
 export class SupplierFactsService {
@@ -112,7 +120,9 @@ export class SupplierFactsService {
         model_code: model.supplier_code,
         state: 'ACTIVE',
       },
-      select: { raw: true },
+      // The stock columns feed only the known / incoming flags of the
+      // `stock` block (buildFactsStockBlock); no quantity leaves this read.
+      select: { raw: true, ...FACTS_STOCK_LEDGER_SELECT },
       take: FACTS_MAX_LEDGER_VARIANTS,
     });
     const raws = ledgerVariants.map((v) => v.raw as unknown);
@@ -161,6 +171,21 @@ export class SupplierFactsService {
     if (standards.length) answer.standards = standards;
     const sizeChart = sizeChartOf(model.raw);
     if (sizeChart.length) answer.size_chart = sizeChart;
+    // Stock flags (PHASE4-DESIGN 3.7): one more statement, only for a
+    // product with synced variants.
+    if (variants.length) {
+      const schedule = await this.prisma.supplierSyncSchedule.findFirst({
+        where: { connection_id: connection.id, kind: RUN_KIND_STOCK },
+        select: { last_ok_at: true, settings: true },
+      });
+      const block = buildFactsStockBlock({
+        schedule,
+        variantIds: variants.map((v) => v.variant_id),
+        ledger: ledgerVariants,
+        now: new Date(),
+      });
+      if (block) answer.stock = block;
+    }
     return answer;
   }
 

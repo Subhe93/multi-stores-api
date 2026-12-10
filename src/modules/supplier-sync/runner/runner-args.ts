@@ -6,24 +6,37 @@ import { SYNC_WORKER_ENV, SYNC_WORKER_ON } from '../supplier-sync.constants';
 export type RunnerArgs =
   | { ok: true; mode: 'once'; runId?: string }
   | { ok: true; mode: 'loop' }
+  | { ok: true; mode: 'maintain' }
   | { ok: false };
 
 export const RUNNER_USAGE =
-  'Usage: supplier-runner [--once] [--run=<run id>] | --loop';
+  'Usage: supplier-runner [--once] [--run=<run id>] | --loop | --maintain';
 
 /**
  * `--once` (the default) claims at most one run; `--run=<id>` only that
  * run; `--loop` is the sync process. `--loop` goes with neither of the two.
+ * `--maintain` runs the retention pass once (PHASE4-DESIGN 13) and goes
+ * with nothing else.
  */
 export function parseRunnerArgs(args: string[]): RunnerArgs {
   const runArg = args.find((a) => a.startsWith('--run='));
   const runId = runArg ? runArg.slice('--run='.length).trim() : undefined;
   const loop = args.includes('--loop');
   const once = args.includes('--once');
+  const maintain = args.includes('--maintain');
   const unknown = args.filter(
-    (a) => a !== '--once' && a !== '--loop' && !a.startsWith('--run='),
+    (a) =>
+      a !== '--once' &&
+      a !== '--loop' &&
+      a !== '--maintain' &&
+      !a.startsWith('--run='),
   );
   if (unknown.length || (runArg && !runId)) return { ok: false };
+  if (maintain) {
+    return once || loop || runArg
+      ? { ok: false }
+      : { ok: true, mode: 'maintain' };
+  }
   if (loop) return once || runArg ? { ok: false } : { ok: true, mode: 'loop' };
   return { ok: true, mode: 'once', ...(runId ? { runId } : {}) };
 }

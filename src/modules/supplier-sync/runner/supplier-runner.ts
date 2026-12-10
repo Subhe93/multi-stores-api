@@ -14,11 +14,33 @@ import {
   type ExecuteResult,
 } from '../runs/dry-run.executor';
 import { RepriceExecutor } from '../runs/reprice.executor';
-import { RunClaimService } from '../runs/run-claim.service';
+import { RunClaimService, type ClaimedRun } from '../runs/run-claim.service';
 import {
+  MAIL_SEND_TIMEOUT_MS,
+  SyncFailureMailer,
+  type SyncMailEvent,
+} from '../mail/sync-mail.types';
+import {
+  MAINTENANCE_INTERVAL_MS,
+  SupplierMaintenancePort,
+} from '../maintenance/maintenance.types';
+import { MediaRunExecutor } from '../media/media-run-executor';
+import {
+  PLANNER_TICK_MS,
+  SupplierOutcomeRecorder,
+  SupplierSchedulePlanner,
+  isScheduleKind,
+  type OutcomeRecord,
+} from '../schedule/schedule.types';
+import { StockRunExecutor } from '../stock/stock-run-executor';
+import {
+  RUN_ERROR_ON_HOLD,
   RUN_HEARTBEAT_MS,
+  RUN_KIND_CATALOG,
   RUN_KIND_IMPORT,
+  RUN_KIND_MEDIA,
   RUN_KIND_REPRICE,
+  RUN_KIND_STOCK,
   RUN_MODE_APPLY,
   RUN_MODE_DRY_RUN,
   SUPPLIER_SYNC_APP_KEY,
@@ -26,7 +48,9 @@ import {
   SYNC_LOOP_WAIT_MS,
   SYNC_ORPHAN_SWEEP_MS,
   resolveApplyOptions,
+  storedRunTrigger,
 } from '../supplier-sync.constants';
+import { RunMemProbe } from './mem-probe';
 
 /**
  * Whether the app may work for a store right now:
@@ -41,6 +65,30 @@ export type RunnerOutcome =
   | { outcome: 'finished'; runId: string; status: string }
   | { outcome: 'released'; runId: string }
   | { outcome: 'lost'; runId: string };
+
+/** The executor a claimed run goes to (PHASE4-DESIGN 13, PHASE5-DESIGN 10). */
+type Dispatch =
+  | { to: 'dry_run' }
+  | { to: 'apply' }
+  | { to: 'reprice' }
+  | { to: 'stock' }
+  | { to: 'media' };
+
+/** Resolves after `ms` with null, or with the promise's value; never rejects. */
+async function within<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 /** Waits `ms`, or until the signal aborts. Never rejects. */
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -69,6 +117,17 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
  * the stored login is never read for it). `runLoop` repeats the pass for
  * the sync process; it is entered only by the runner's entry file, and only
  * when the worker flag is on.
+ *
+ * Phases 4 and 5 (PHASE4-DESIGN 13, PHASE5-DESIGN 10): CATALOG + APPLY (the
+ * nightly import, queued by the scheduler only) goes to the apply executor;
+ * STOCK in either mode to the stock executor; MEDIA in either mode to the
+ * media executor (no supplier login: the login is never read for it). A
+ * connection on an admin hold fails its run before the login is read.
+ * After every run that ended here, the outcome recorder writes the schedule
+ * row and the failure mail is decided; neither can change the run. Only
+ * `runLoop` asks the planner to queue due runs (at most once a minute) and
+ * runs the retention pass (on an idle pass, at most once a day); `runOnce`
+ * never does either.
  */
 @Injectable()
 export class SupplierRunner {
@@ -77,6 +136,10 @@ export class SupplierRunner {
   heartbeatMs = RUN_HEARTBEAT_MS;
   /** When the orphan-login sweep last ran in this process (0: never). */
   private lastOrphanSweep = 0;
+  /** When the planner was last asked in this process (0: never). */
+  private lastPlan = 0;
+  /** When the retention pass last ran in this process (0: never). */
+  private lastMaintenance = 0;
 
   /**
    * The runner's own check of the store, read straight from the database
@@ -113,6 +176,16 @@ export class SupplierRunner {
     // Optional for the same reason: without it a REPRICE run fails as an
     // unsupported kind.
     @Optional() private readonly repriceExecutor?: RepriceExecutor,
+    // Phases 4 and 5: optional so the earlier specs build the runner as
+    // before. Without an executor its kind fails as unsupported; without
+    // the planner, recorder, mailer or maintenance that step is skipped.
+    @Optional() private readonly stockExecutor?: StockRunExecutor,
+    @Optional() private readonly mediaExecutor?: MediaRunExecutor,
+    @Optional() private readonly planner?: SupplierSchedulePlanner,
+    @Optional() private readonly outcomes?: SupplierOutcomeRecorder,
+    @Optional() private readonly mailer?: SyncFailureMailer,
+    @Optional() private readonly maintenance?: SupplierMaintenancePort,
+    @Optional() private readonly mem?: RunMemProbe,
   ) {}
 
   /**
@@ -140,10 +213,27 @@ export class SupplierRunner {
         this.lastOrphanSweep === 0 ||
         now() - this.lastOrphanSweep >= SYNC_ORPHAN_SWEEP_MS;
       if (sweep) this.lastOrphanSweep = now();
+      // Scheduled runs are queued here, before the claim (PHASE4-DESIGN
+      // 5.3, 13): at most once a minute. A failing tick never stops the loop.
+      if (
+        this.planner &&
+        (this.lastPlan === 0 || now() - this.lastPlan >= PLANNER_TICK_MS)
+      ) {
+        this.lastPlan = now();
+        try {
+          await this.planner.tick(new Date(now()), signal);
+        } catch (e) {
+          this.logger.warn(
+            `Schedule planner failed (${e instanceof Error ? e.name : 'Error'})`,
+          );
+        }
+      }
+      if (signal.aborted) break;
       try {
         const result = await this.runOnce({ signal, orphanSweep: sweep });
         if (result.outcome === 'idle') {
           logJobTick(SYNC_JOB_NAME, { outcome: 'idle' });
+          await this.maintainIfDue(signal, now);
         } else {
           logJobTick(SYNC_JOB_NAME, {
             outcome: 'ran',
@@ -163,6 +253,121 @@ export class SupplierRunner {
       await sleep(waitMs, signal);
     }
     return { passes };
+  }
+
+  /**
+   * The retention pass on an idle pass of the loop, at most once per
+   * MAINTENANCE_INTERVAL_MS in this process (PHASE4-DESIGN 8.1). Its counts
+   * go to the beacon; a failure is logged by class name only.
+   */
+  private async maintainIfDue(
+    signal: AbortSignal,
+    now: () => number,
+  ): Promise<void> {
+    if (!this.maintenance || signal.aborted) return;
+    if (
+      this.lastMaintenance !== 0 &&
+      now() - this.lastMaintenance < MAINTENANCE_INTERVAL_MS
+    ) {
+      return;
+    }
+    this.lastMaintenance = now();
+    try {
+      const counts = await this.maintenance.run(new Date(now()), signal);
+      logJobTick(SYNC_JOB_NAME, { outcome: 'ran', maintenance: counts });
+    } catch (e) {
+      this.logger.warn(
+        `Maintenance pass failed (${e instanceof Error ? e.name : 'Error'})`,
+      );
+    }
+  }
+
+  /** Which executor takes a claimed run; null: none in this process. */
+  private dispatchOf(run: ClaimedRun): Dispatch | null {
+    const apply = run.mode === RUN_MODE_APPLY;
+    if (!apply && run.mode !== RUN_MODE_DRY_RUN) return null;
+    switch (run.kind) {
+      case RUN_KIND_IMPORT:
+        if (!apply) return { to: 'dry_run' };
+        return this.applyExecutor ? { to: 'apply' } : null;
+      case RUN_KIND_REPRICE:
+        return this.repriceExecutor ? { to: 'reprice' } : null;
+      case RUN_KIND_CATALOG:
+        // The nightly import is an apply with fixed options; never a dry run.
+        return apply && this.applyExecutor ? { to: 'apply' } : null;
+      case RUN_KIND_STOCK:
+        return this.stockExecutor ? { to: 'stock' } : null;
+      case RUN_KIND_MEDIA:
+        return this.mediaExecutor ? { to: 'media' } : null;
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * Writes the outcome of a run that ended here to its schedule row, then
+   * sends the mail a lost slot or a recovery calls for (PHASE4-DESIGN 5.4,
+   * 7.1, 13). Never throws and never changes the run: a failure is logged
+   * by class name only.
+   */
+  private async afterRun(
+    run: ClaimedRun,
+    end: {
+      status: 'SUCCEEDED' | 'FAILED' | 'CANCELLED';
+      error: string | null;
+      stats: unknown;
+    },
+  ): Promise<void> {
+    if (!this.outcomes || !isScheduleKind(run.kind)) return;
+    let recorded: OutcomeRecord | null = null;
+    try {
+      recorded = await this.outcomes.record(
+        {
+          id: run.id,
+          connection_id: run.connection_id,
+          store_id: run.store_id,
+          kind: run.kind,
+          mode: run.mode,
+          status: end.status,
+          error: end.error,
+          options: run.options,
+          stats: end.stats,
+        },
+        new Date(),
+      );
+    } catch (e) {
+      this.logger.warn(
+        `Run ${run.id}: outcome not recorded (${e instanceof Error ? e.name : 'Error'})`,
+      );
+      return;
+    }
+    if (!recorded || !this.mailer) return;
+    const event: SyncMailEvent | null =
+      recorded.result === 'lost'
+        ? 'slot_lost'
+        : recorded.recovered_after_mail
+          ? 'recovered'
+          : null;
+    if (!event) return;
+    try {
+      await within(
+        this.mailer.afterOutcome({
+          connection_id: run.connection_id,
+          store_id: run.store_id,
+          kind: recorded.kind,
+          run_id: run.id,
+          event,
+          error_code: recorded.error_code,
+          scheduled: storedRunTrigger(run.options) === 'schedule',
+          now: new Date(),
+        }),
+        MAIL_SEND_TIMEOUT_MS,
+      );
+    } catch (e) {
+      this.logger.warn(
+        `Run ${run.id}: failure mail not sent (${e instanceof Error ? e.name : 'Error'})`,
+      );
+    }
   }
 
   async runOnce(
@@ -195,28 +400,35 @@ export class SupplierRunner {
     this.logger.log(`Run ${run.id} claimed (attempt ${run.attempt})`);
 
     const fail = async (error: string): Promise<RunnerOutcome> => {
-      await this.claims.finish(run.id, { status: 'FAILED', error });
+      const ours = await this.claims.finish(run.id, {
+        status: 'FAILED',
+        error,
+      });
       this.logger.warn(`Run ${run.id} FAILED: ${error.split(':')[0]}`);
+      if (ours !== false) {
+        await this.afterRun(run, {
+          status: 'FAILED',
+          error,
+          stats: run.stats,
+        });
+      }
       return { outcome: 'finished', runId: run.id, status: 'FAILED' };
     };
-    const apply = run.mode === RUN_MODE_APPLY;
-    const knownMode = apply || run.mode === RUN_MODE_DRY_RUN;
-    const reprice = run.kind === RUN_KIND_REPRICE ? this.repriceExecutor : null;
-    const supported =
-      knownMode &&
-      (run.kind === RUN_KIND_IMPORT
-        ? !apply || !!this.applyExecutor
-        : run.kind === RUN_KIND_REPRICE && !!reprice);
-    if (!supported) {
+    const dispatch = this.dispatchOf(run);
+    if (!dispatch) {
       return fail(
         'RUN_KIND_UNSUPPORTED: this runner does not execute this kind of run',
       );
     }
-    // A price run and an apply that writes from the ledger make no supplier
-    // call: the stored login is neither needed nor read.
+    // A price run, a media run and an apply that writes from the ledger make
+    // no supplier call: the stored login is neither needed nor read. The
+    // nightly CATALOG apply and every stock run read the supplier.
     const needsLogin =
-      !reprice &&
-      (!apply || resolveApplyOptions(run.options).source === 'fetch');
+      dispatch.to === 'dry_run' ||
+      dispatch.to === 'stock' ||
+      (dispatch.to === 'apply' &&
+        (run.kind === RUN_KIND_CATALOG ||
+          resolveApplyOptions(run.options).source === 'fetch'));
     const connection = await this.prisma.supplierConnection.findUnique({
       where: { id: run.connection_id },
       select: {
@@ -225,6 +437,7 @@ export class SupplierRunner {
         connector_key: true,
         config: true,
         credentials_set_at: true,
+        hold_at: true,
       },
     });
     if (!connection) {
@@ -238,6 +451,13 @@ export class SupplierRunner {
       if (gate === 'store_gone') await this.clearLogin(connection.id);
       return fail(
         'SUPPLIER_APP_OFF: the supplier sync app is not in effect for this store',
+      );
+    }
+    // An admin hold (PHASE4-DESIGN 14.3): no supplier call, the login is not
+    // read. Checked next to the store gate.
+    if (connection.hold_at) {
+      return fail(
+        `${RUN_ERROR_ON_HOLD}: the platform has put this connection on hold`,
       );
     }
     let creds: SupplierCredentials | null = null;
@@ -256,6 +476,9 @@ export class SupplierRunner {
     const beat = setInterval(() => {
       void this.claims.heartbeat(run.id).catch(() => undefined);
     }, this.heartbeatMs);
+    // The memory record of the run (PHASE4-DESIGN 10.2): sampled while it
+    // executes, cleared in `finally` next to the heartbeat.
+    this.mem?.start();
     try {
       const input: ApplyExecuteInput = {
         run,
@@ -270,11 +493,10 @@ export class SupplierRunner {
         signal,
         storeGate: () => this.storeGate(connection.store_id),
       };
-      const result = reprice
-        ? await reprice.execute(input)
-        : apply && this.applyExecutor
-          ? await this.applyExecutor.execute(input)
-          : await this.executeDryRun(input);
+      const result = await this.execute(dispatch, input);
+      if (this.mem?.active) {
+        result.stats = { ...result.stats, mem: this.mem.stop() };
+      }
       const ours = await this.claims.finish(run.id, {
         status: result.status,
         error: result.error,
@@ -300,6 +522,11 @@ export class SupplierRunner {
         });
       }
       this.logger.log(`Run ${run.id} ${result.status}`);
+      await this.afterRun(run, {
+        status: result.status,
+        error: result.error,
+        stats: result.stats,
+      });
       return { outcome: 'finished', runId: run.id, status: result.status };
     } catch (e) {
       if (e instanceof SupplierError && e.shutdown) {
@@ -317,6 +544,26 @@ export class SupplierRunner {
       return fail(`INTERNAL_ERROR: ${name}`);
     } finally {
       clearInterval(beat);
+      if (this.mem?.active) this.mem.stop();
+    }
+  }
+
+  /** Runs the claimed run on the executor `dispatchOf` chose. */
+  private execute(
+    dispatch: Dispatch,
+    input: ApplyExecuteInput,
+  ): Promise<ExecuteResult> {
+    switch (dispatch.to) {
+      case 'reprice':
+        return this.repriceExecutor!.execute(input);
+      case 'apply':
+        return this.applyExecutor!.execute(input);
+      case 'stock':
+        return this.stockExecutor!.execute(input);
+      case 'media':
+        return this.mediaExecutor!.execute(input);
+      default:
+        return this.executeDryRun(input);
     }
   }
 

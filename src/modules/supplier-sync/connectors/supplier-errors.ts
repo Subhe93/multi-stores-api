@@ -51,6 +51,12 @@ export const ISSUE_CODES = [
   'CATEGORY_ID_COLLISION',
   // A whole read did not mark unseen rows MISSING (runs/missing-sweep.ts).
   'MISSING_SWEEP_SKIPPED',
+  // Fetch-side stops of a catalogue read (runs/list-stop.ts): the model id
+  // list is empty or under half of the last whole read, or the catalogue
+  // call answered no row for most ids asked.
+  'SUPPLIER_LIST_SHORT',
+  'SUPPLIER_LIST_EMPTY',
+  'SUPPLIER_CATALOG_HOLLOW',
 ] as const;
 export type IssueCode = (typeof ISSUE_CODES)[number];
 

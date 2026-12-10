@@ -21,12 +21,13 @@ import {
   MAX_MODEL_LIMIT,
   MODEL_CODE_MAX,
   OUTLET_MODES,
+  QUEUEABLE_RUN_KINDS,
   REPRICE_TRIGGER_MAX,
-  RUN_KINDS,
   RUN_MODES,
-  type RunKind,
+  type QueueableRunKind,
   type RunMode,
 } from '../supplier-sync.constants';
+import { MEDIA_MAX_FILES_MAX } from '../media/media.constants';
 
 /** Largest rule set version a request may name. */
 export const RULE_SET_VERSION_MAX = 1_000_000;
@@ -138,15 +139,62 @@ export class RunOptionsDto {
   @IsString({ each: true })
   @MaxLength(ACCEPT_CODE_MAX, { each: true })
   accept?: string[];
+
+  // -- Phase 4 (PHASE4-DESIGN 3.5, 9, 14.1) -----------------------------------
+  // The service refuses an option of another kind (SUPPLIER_RUN_OPTIONS_INVALID)
+  // and refuses both flags on anything but a manual run.
+
+  /** STOCK, manual only: the three share guards become WARN for this run. */
+  @IsOptional()
+  @IsBoolean()
+  accept_guard?: boolean;
+
+  /** IMPORT, manual only: the supplier really cut the catalogue (list stop off). */
+  @IsOptional()
+  @IsBoolean()
+  accept_short_list?: boolean;
+
+  // -- Phase 5, kind MEDIA (PHASE5-DESIGN 10.1) -------------------------------
+  // `model_codes` and `origin` above are shared. Values of `purge`
+  // (MEDIA_PURGE_MODES) are checked in the service, by code.
+
+  /** Files this run may download (1 to 10,000; default 4,000). */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(MEDIA_MAX_FILES_MAX)
+  max_files?: number;
+
+  /** Conditional re-check of stored files that are due. */
+  @IsOptional()
+  @IsBoolean()
+  recheck?: boolean;
+
+  /** FAILED and SOURCE_GONE sources go back to PENDING. */
+  @IsOptional()
+  @IsBoolean()
+  retry_failed?: boolean;
+
+  /** 'none' | 'unreferenced' | 'all' ('all' only with media_mode off). */
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  purge?: string;
+
+  /** Dry run only: request the first 64 KB of up to 20 addresses. */
+  @IsOptional()
+  @IsBoolean()
+  sample_check?: boolean;
 }
 
 /**
- * POST /stores/my/supplier-sync/runs. Kind IMPORT or REPRICE; mode DRY_RUN
- * or APPLY. The route only queues the run: the runner process executes it.
+ * POST /stores/my/supplier-sync/runs. Kind IMPORT, REPRICE, STOCK or MEDIA;
+ * mode DRY_RUN or APPLY. CATALOG is never accepted: only the schedule
+ * creates it. The route only queues the run: the runner process executes it.
  */
 export class StartRunDto {
-  @IsIn(RUN_KINDS)
-  kind!: RunKind;
+  @IsIn(QUEUEABLE_RUN_KINDS)
+  kind!: QueueableRunKind;
 
   @IsIn(RUN_MODES)
   mode!: RunMode;

@@ -268,6 +268,31 @@ export function mapNetworkError(where: string, e: unknown): SupplierError {
   );
 }
 
+/** Names of answer headers that look like a rate limit (PHASE4-DESIGN 11.3). */
+const LIMIT_HEADER_NAME =
+  /^(?:retry-after|ratelimit(?:-[a-z0-9-]{1,32})?|x-ratelimit-[a-z0-9-]{1,32}|x-rate-limit-[a-z0-9-]{1,32})$/;
+const LIMIT_HEADERS_MAX = 12;
+
+/**
+ * The limit-like headers of one answer: lower-case name -> numeric value.
+ * A value that is not a plain number (an HTTP date, a policy string) is left
+ * out: names and numbers only, never free text of the supplier.
+ */
+export function limitHeaderFacts(
+  headers: Record<string, string>,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  let n = 0;
+  for (const [rawName, value] of Object.entries(headers)) {
+    const name = rawName.toLowerCase();
+    if (!LIMIT_HEADER_NAME.test(name)) continue;
+    if (!/^\s*\d{1,12}(?:\.\d{1,6})?\s*$/.test(value)) continue;
+    out[name] = Number(value);
+    if (++n >= LIMIT_HEADERS_MAX) break;
+  }
+  return out;
+}
+
 export class SupplierHttp {
   private readonly hosts: Set<string>;
   private readonly calls: Map<string, CallSpec>;
@@ -276,6 +301,12 @@ export class SupplierHttp {
   private readonly allowPrivate: boolean;
   private readonly connectMs: number;
   private readonly idleMs: number;
+  /**
+   * Limit-like answer headers this client saw (largest value per name).
+   * One client serves one run attempt; the executor copies it into
+   * `stats.calls.limit_headers` as report facts.
+   */
+  readonly limitHeaders: Record<string, number> = {};
 
   constructor(policy: SupplierHttpPolicy, deps: SupplierHttpDeps = {}) {
     this.hosts = new Set(
@@ -502,6 +533,16 @@ export class SupplierHttp {
       for (const [k, v] of Object.entries(res.headers)) {
         const s = headerValue(v);
         if (s !== undefined) flat[k.toLowerCase()] = s;
+      }
+      for (const [name, value] of Object.entries(limitHeaderFacts(flat))) {
+        const seen = this.limitHeaders[name];
+        if (
+          seen === undefined &&
+          Object.keys(this.limitHeaders).length >= LIMIT_HEADERS_MAX
+        ) {
+          continue;
+        }
+        this.limitHeaders[name] = seen === undefined ? value : Math.max(seen, value);
       }
       // Rule 6.
       if (res.status >= 300 && res.status < 400) {

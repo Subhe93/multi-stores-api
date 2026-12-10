@@ -15,6 +15,10 @@ import {
   type AbAttributionPort,
 } from '../../../common/ports/ab-attribution.port';
 import {
+  CATALOG_MODE_PORT,
+  type CatalogModePort,
+} from '../../../common/ports/catalog-mode.port';
+import {
   labelsForLocale,
   type VariantOptionLabels,
 } from '../../../common/catalog/variant-option-labels';
@@ -332,6 +336,11 @@ export class KustomCheckoutService {
     @Optional()
     @Inject(AB_ATTRIBUTION_PORT)
     private abAttribution?: AbAttributionPort,
+    // Catalog mode port (gap F3): optional and last for the same reason.
+    // Absent = no check before the session row (as before).
+    @Optional()
+    @Inject(CATALOG_MODE_PORT)
+    private catalogMode?: CatalogModePort,
   ) {}
 
   /**
@@ -1038,6 +1047,10 @@ export class KustomCheckoutService {
       });
     }
     const client = await this.clientFor(ctx);
+    // Catalog mode, gap F3: with Kustom configured on a catalog store
+    // by mistake, refuse (409, catalog mode) before the session row
+    // below, not only when it is priced. Reuses the store's cached app rows.
+    await this.catalogMode?.ensureOrderable(ctx.id);
     const bases = this.kustom.requirePublicUrls();
     this.purgeStaleSessions();
 

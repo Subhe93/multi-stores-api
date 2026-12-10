@@ -79,6 +79,9 @@ export interface SupplierConnector {
 
 export type ShapesSource = 'documented' | 'probe';
 
+export const STOCK_ABSENT_MEANINGS = ['unknown', 'zero'] as const;
+export type StockAbsentMeans = (typeof STOCK_ABSENT_MEANINGS)[number];
+
 export interface ConnectorCapabilities {
   languages: string[];
   defaultLanguage: string;
@@ -98,11 +101,30 @@ export interface ConnectorCapabilities {
   defaultWarehouses: string[];
   /** Stock is read per warehouse, not per sku. */
   stockMode: 'warehouse';
+  /**
+   * What it means when a variant has no row in any chosen stock answer
+   * (PHASE4-DESIGN 3.2). 'unknown': absence says nothing, the stored number
+   * is kept and turns unknown after the stale limit (also right when the
+   * supplier lists zero rows). 'zero': absent means none on hand.
+   */
+  stockAbsentMeans: StockAbsentMeans;
   hasPriceList: boolean;
   hasChangedSince: boolean;
   detailBatchSize: number;
   /** Image hosts (never receive the token). */
   mediaHostSuffixes: string[];
+  /**
+   * The exact hosts the media fetcher may download from (PHASE5-DESIGN
+   * 5.1). Stricter than `mediaHostSuffixes`, which only decides what the
+   * ledger keeps. Never an API host.
+   */
+  mediaHosts: string[];
+  /**
+   * 'probe' once real catalogue answers showed `mediaHosts` to be the media
+   * hosts; while 'documented', only a bounded allowlist may run a media
+   * run (SUPPLIER_MEDIA_HOSTS_UNVERIFIED).
+   */
+  mediaHostsSource: ShapesSource;
   /**
    * 'documented' while the payload shapes come from the supplier's manual
    * and Swagger only; 'probe' once real answers confirmed them. Shown in

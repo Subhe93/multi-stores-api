@@ -2,8 +2,11 @@
 // PHASE7-DESIGN.md, sections 5.5, 5.6 and 7) and the pure helpers that build
 // them. No database here.
 //
-// What never leaves: supplier cost, stock, the login, the raw ledger payload
-// and any address on a supplier host.
+// What never leaves: supplier cost, a stock quantity on hand, a warehouse,
+// the login, the raw ledger payload and any address on a supplier host. Of
+// stock only the flags of the facts' `stock` block leave (PHASE4-DESIGN 3.7).
+
+import type { SupplierFactsStockBlock } from '../stock/stock.types';
 
 /** Requests per minute per client address, both routes. */
 export const SUPPLIER_STOREFRONT_THROTTLE = {
@@ -76,16 +79,17 @@ export const GO_MAX_STATEMENTS = 9;
 /**
  * Facts of a model without a sibling key (every model today): Store,
  * StoreLanguageConfig, Product, ProductVariant, SupplierConnection,
- * SupplierModel, SupplierVariant.
+ * SupplierModel, SupplierVariant and, for a product with synced variants,
+ * SupplierSyncSchedule (the stock stamp, PHASE4-DESIGN 3.7).
  */
-export const FACTS_STATEMENTS_WITHOUT_VERSIONS = 7;
+export const FACTS_STATEMENTS_WITHOUT_VERSIONS = 8;
 
 /**
- * Longest path of the facts read: the seven above plus, for a model with a
+ * Longest path of the facts read: the eight above plus, for a model with a
  * sibling key, SupplierModel siblings and, when one of another gender
  * exists, Product of the siblings, ProductTranslation and ProductImage.
  */
-export const FACTS_MAX_STATEMENTS = 11;
+export const FACTS_MAX_STATEMENTS = 12;
 
 // -- External references -------------------------------------------------------
 // The import (phase 2) writes `sup:<connector>:model:<code>` on a product and
@@ -152,6 +156,12 @@ export interface SupplierFactsAnswer {
   size_chart?: string[];
   variants: { variant_id: string; article: string }[];
   versions: FactsVersion[];
+  /**
+   * Known / unknown, incoming stock and the freshness stamp per variant
+   * (PHASE4-DESIGN 3.7). Absent when the setting `publish` is off, when no
+   * stock run ever succeeded, or when the product has no synced variant.
+   */
+  stock?: SupplierFactsStockBlock;
 }
 
 // -- Readers of the ledger payload ----------------------------------------------

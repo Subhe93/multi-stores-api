@@ -150,17 +150,24 @@ async function shoot(
   };
 }
 
-const refusing = (): CatalogModePort & { assertOrderable: jest.Mock } => ({
+type PortDouble = CatalogModePort & {
+  assertOrderable: jest.Mock;
+  ensureOrderable: jest.Mock;
+};
+
+const refusing = (): PortDouble => ({
   assertOrderable: jest.fn(() => {
     throw new ConflictException({
       code: 'STORE_CATALOG_MODE',
       message: 'This store does not take orders. Please send a quote request.',
     });
   }),
+  ensureOrderable: jest.fn(() => Promise.resolve()),
 });
 
-const passing = (): CatalogModePort & { assertOrderable: jest.Mock } => ({
+const passing = (): PortDouble => ({
   assertOrderable: jest.fn(() => undefined),
+  ensureOrderable: jest.fn(() => Promise.resolve()),
 });
 
 describe('catalog mode port on the order path', () => {
@@ -201,7 +208,46 @@ describe('catalog mode port on the order path', () => {
       // One synchronous call with the store id, nothing awaited.
       expect(port.assertOrderable.mock.calls).toEqual([[HARNESS_STORE_ID]]);
       expect(port.assertOrderable.mock.results[0].value).toBeUndefined();
+      // Gap F1: an order (never a quote) asks once more, awaited, with the
+      // same store id; it makes no call of its own on the Prisma double.
+      expect(port.ensureOrderable.mock.calls).toEqual(
+        scenario === 'quoteLines' ? [] : [[HARNESS_STORE_ID]],
+      );
     });
+
+    if (scenario !== 'quoteLines') {
+      it('gap F1: ensureOrderable refusing: 409 before pricing, stock, coupon and the order row', async () => {
+        const port = passing();
+        port.ensureOrderable.mockImplementation(() =>
+          Promise.reject(
+            new ConflictException({
+              code: 'STORE_CATALOG_MODE',
+              message:
+                'This store does not take orders. Please send a quote request.',
+            }),
+          ),
+        );
+        const h = build(port);
+        await expect(run(scenario, h)).rejects.toMatchObject({
+          response: { code: 'STORE_CATALOG_MODE' },
+        });
+        const p = h.prisma;
+        expect(p.product.findUnique).not.toHaveBeenCalled();
+        expect(p.productVariant.findUnique).not.toHaveBeenCalled();
+        expect(p.product.updateMany).not.toHaveBeenCalled();
+        expect(p.productVariant.updateMany).not.toHaveBeenCalled();
+        expect(p.order.create).not.toHaveBeenCalled();
+        expect(p.orderCommission.create).not.toHaveBeenCalled();
+        const calls = callsOf(
+          p as unknown as Record<string, unknown>,
+          'prisma',
+        );
+        expect(calls).toEqual(baseline[scenario].calls.slice(0, calls.length));
+        expect(
+          calls.some((c) => /\.(create|update|updateMany)\(/.test(c)),
+        ).toBe(false);
+      });
+    }
 
     it('port refusing: 409 STORE_CATALOG_MODE before any product read, stock move or order row', async () => {
       const port = refusing();
@@ -274,16 +320,20 @@ describe('catalog mode port on the order path', () => {
     expect(optional).toContain(entry!.index);
   });
 
-  it('orders.service.ts names the port in three places only', () => {
+  it('orders.service.ts names the port in four places only', () => {
     const text = fs.readFileSync(
       path.join(__dirname, 'orders.service.ts'),
       'utf8',
     );
     expect(text.match(/catalog-mode\.port'/g)).toHaveLength(1);
     expect(text.match(/@Inject\(CATALOG_MODE_PORT\)/g)).toHaveLength(1);
-    expect(text.match(/this\.catalogMode/g)).toHaveLength(1);
+    expect(text.match(/this\.catalogMode/g)).toHaveLength(2);
     expect(text).toMatch(
       /const b2bEnabled = await this\.b2b\.isEnabled\(orderStore\.id\);\s*\n(?:\s*\/\/[^\n]*\n)*\s*this\.catalogMode\?\.assertOrderable\(orderStore\.id\);/,
+    );
+    // Gap F1: the awaited form directly follows the store step of create().
+    expect(text).toMatch(
+      /paymentMethod: dto\.payment_method \|\| PaymentMethod\.COD,\s*\},\s*\);\s*\n(?:\s*\/\/[^\n]*\n)*\s*await this\.catalogMode\?\.ensureOrderable\(orderStore\.id\);/,
     );
     // The orders module imports nothing of the app itself.
     for (const file of fs.readdirSync(__dirname)) {

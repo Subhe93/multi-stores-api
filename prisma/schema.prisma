@@ -3922,6 +3922,12 @@ model SupplierConnection {
   config             Json      @default("{}")
   // Lease of save / verify / remove (conditional update, expires on its own).
   lock_until         DateTime?
+  // -- schedules and guard rails (plans/namez-business/PHASE4-DESIGN.md, 4) --
+  // Admin hold: no scheduled run is queued, a manual run is refused, a
+  // claimed run fails before any supplier call. Null = no hold.
+  hold_at            DateTime?
+  // The admin's reason, shown to the owner.
+  hold_note          String?   @db.VarChar(200)
   created_by         String?
   updated_by         String?
   created_at         DateTime  @default(now())
@@ -3934,6 +3940,8 @@ model SupplierConnection {
   auto_collections SupplierAutoCollection[]
   price_rule_sets  SupplierPriceRuleSet[]
   pending_prices   SupplierPendingPrice[]
+  schedules        SupplierSyncSchedule[]
+  media_sources    SupplierMediaSource[]
 
   @@unique([store_id, connector_key])
 }
@@ -3946,7 +3954,8 @@ model SupplierSyncRun {
   id                  String    @id @default(uuid())
   connection_id       String
   store_id            String
-  // 'IMPORT' in phase 1. Later: CATALOG | STOCK | REPRICE | MEDIA | TRANSLATE_APPLY.
+  // 'IMPORT' | 'REPRICE' | 'CATALOG' (queued by the schedule only) | 'STOCK'
+  // | 'MEDIA' (supplier-sync.constants.ts, STORED_RUN_KINDS).
   kind                String    @db.VarChar(24)
   // 'DRY_RUN' in phase 1. Later: APPLY.
   mode                String    @db.VarChar(8)
@@ -3967,6 +3976,9 @@ model SupplierSyncRun {
   // Final report (section 4), <= 256 KB serialized.
   report              Json?
   report_bytes        Int?
+  // Set when retention removed `report` (PHASE4-DESIGN 8.2); the row, its
+  // counters and its error code stay.
+  report_pruned_at    DateTime?
   issue_count         Int       @default(0)
   // Code + short message (<= 2 KB), never a payload or a secret.
   error               String?
@@ -4062,6 +4074,20 @@ model SupplierModel {
   //  zero_guard: {at, run_id, status_before} | null}
   // (pricing/pricing.types.ts, ModelPriceState). Sale prices only.
   price_state      Json?
+  // -- supplier media (plans/namez-business/PHASE5-DESIGN.md, section 9) --
+  // Own columns, not keys of `applied`: the import planner writes the whole
+  // next value of `applied` and would drop a key it does not know.
+  // What the media run last wrote (media/media.types.ts, MediaApplied).
+  media_applied    Json?
+  // Hash of the wanted set and its stored state as last applied.
+  media_hash       String?  @db.VarChar(64)
+  // {at, by} while the owner manages the model's images by hand.
+  media_lock       Json?
+  media_at         DateTime?
+  // Outcome in the last MEDIA run: WRITE | UNCHANGED | LOCKED | WAITING |
+  // ERROR. The counts of a media run are read from here.
+  last_media_run_id String?
+  last_media_action String? @db.VarChar(12)
   created_at       DateTime @default(now())
   updated_at       DateTime @updatedAt
 
@@ -4124,6 +4150,20 @@ model SupplierVariant {
   // Written to no shop table before phase 11.
   sale_alt         Json?
   sale_at          DateTime?
+  // -- stock (plans/namez-business/PHASE4-DESIGN.md, sections 3 and 4) --
+  // Outside source_hash: a stock change never marks the row changed, and a
+  // catalogue read never names these columns.
+  // Sum of `onhand` over the chosen warehouses; null = never known.
+  stock_qty          Int?
+  // {<warehouse>: {onhand, incoming, incoming_qty, state}}, at most four.
+  stock_detail       Json?
+  // YYYY-MM-DD of the earliest future arrival, and the quantity on it.
+  stock_incoming_on  String?   @db.VarChar(10)
+  stock_incoming_qty Int?
+  // First stock run in a row without a row for the sku; cleared on return.
+  stock_absent_since DateTime?
+  // When the stored stock last changed (no per-row "checked at").
+  stock_changed_at   DateTime?
   created_at       DateTime @default(now())
   updated_at       DateTime @updatedAt
 
@@ -4253,6 +4293,124 @@ model SupplierPendingPrice {
 
   @@unique([connection_id, supplier_sku, currency])
   @@index([connection_id, status])
+}
+
+// The schedule of one kind of run of a connection
+// (plans/namez-business/PHASE4-DESIGN.md, sections 4 and 5). Written by the
+// owner's schedule route (enabled, settings, first due_at) and by the runner
+// (slots, outcomes, mail throttle). The API program has no timer: only the
+// runner queues a due run.
+model SupplierSyncSchedule {
+  id              String    @id @default(uuid())
+  connection_id   String
+  // No foreign key to Store (the phase 1 rule).
+  store_id        String
+  // 'CATALOG' | 'STOCK'
+  kind            String    @db.VarChar(24)
+  enabled         Boolean   @default(false)
+  // What the owner chose (schedule/schedule.types.ts, ScheduleSettings).
+  settings        Json      @default("{}")
+  // Next slot, already with its jitter.
+  due_at          DateTime?
+  // Tries made for the current slot.
+  slot_tries      Int       @default(0)
+  last_queued_at  DateTime?
+  last_run_id     String?
+  // STOCK: the freshness stamp of the storefront (end of the last good run).
+  last_ok_at      DateTime?
+  last_ok_run_id  String?
+  last_failed_at  DateTime?
+  // A code only, never a message.
+  last_error_code String?   @db.VarChar(48)
+  // Lost slots in a row, and the first lost slot of the streak.
+  fail_streak     Int       @default(0)
+  down_since      DateTime?
+  // Throttle of the failure mail.
+  mail_count      Int       @default(0)
+  last_mail_at    DateTime?
+  last_mail_code  String?   @db.VarChar(48)
+  // 0..3: rate-limit signals slow scheduled runs down.
+  throttle_level  Int       @default(0)
+  // Small facts of the last good run: {rows_by_warehouse, matched, listed}.
+  state           Json?
+  created_at      DateTime  @default(now())
+  updated_at      DateTime  @updatedAt
+
+  connection SupplierConnection @relation(fields: [connection_id], references: [id], onDelete: Cascade)
+
+  @@unique([connection_id, kind])
+  @@index([enabled, due_at])
+}
+
+// One supplier media address of a connection
+// (plans/namez-business/PHASE5-DESIGN.md, section 9). The address is the
+// de-duplication key: a STORED row costs no request on a re-run.
+model SupplierMediaSource {
+  id                 String    @id @default(uuid())
+  connection_id      String
+  store_id           String
+  // 'image' (later 'video')
+  kind               String    @db.VarChar(8)
+  source_url         String    @db.VarChar(1024)
+  // 'PENDING' | 'FETCHING' | 'STORED' | 'SOURCE_GONE' | 'FAILED' | 'SKIPPED'
+  // | 'QUARANTINED'
+  status             String    @default("PENDING") @db.VarChar(12)
+  // SupplierMediaBlob.id of the stored content (plain id, no foreign key).
+  blob_id            String?
+  attempts           Int       @default(0)
+  // Last failure, a code only.
+  error_code         String?   @db.VarChar(48)
+  // Validators of the conditional re-check.
+  http_etag          String?   @db.VarChar(200)
+  http_last_modified String?   @db.VarChar(40)
+  // Bytes downloaded.
+  content_length     Int?
+  // The last run whose plan still wanted this address.
+  wanted_run_id      String?
+  // Whole plans in a row that no longer wanted it.
+  unwanted_count     Int       @default(0)
+  fetched_at         DateTime?
+  checked_at         DateTime?
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+
+  connection SupplierConnection @relation(fields: [connection_id], references: [id], onDelete: Cascade)
+
+  @@unique([connection_id, source_url])
+  @@index([connection_id, status])
+  @@index([blob_id])
+}
+
+// One stored content of a store (plans/namez-business/PHASE5-DESIGN.md,
+// section 9): WebP sizes under uploads/presized/<store id>/. No foreign key
+// and no cascade on purpose: the row must outlive a removed connection,
+// because the files and the product addresses do.
+model SupplierMediaBlob {
+  id              String    @id @default(uuid())
+  store_id        String
+  // sha256 of the downloaded bytes.
+  sha256          String    @db.VarChar(64)
+  // Encoding policy, 'p1'.
+  policy          String    @db.VarChar(8)
+  // uploads/presized/<store id>/<h>-p1
+  key_base        String    @db.VarChar(200)
+  // Widths that exist.
+  widths          Int[]
+  bytes_total     Int
+  bytes_source    Int
+  // Of the source picture.
+  width           Int
+  height          Int
+  // 'STORED' | 'LOST' | 'DELETE_PENDING' | 'DELETED' | 'DELETE_DENIED'
+  state           String    @default("STORED") @db.VarChar(16)
+  // Set when nothing points at it any more.
+  unreferenced_at DateTime?
+  first_run_id    String
+  created_at      DateTime  @default(now())
+  updated_at      DateTime  @updatedAt
+
+  @@unique([store_id, sha256, policy])
+  @@index([store_id, state])
 }
 
 // -- catalog_quote app: quote requests ----------------------------------------

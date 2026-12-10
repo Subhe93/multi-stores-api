@@ -194,6 +194,13 @@ export const APPLY_ISSUE_CODES = [
   'GUARD_SHORT_LIST',
   'GUARD_ENV_DEVELOPMENT',
   'GUARD_LEDGER_UNQUALIFIED',
+  // Phase 8 (a) (PHASE8-DESIGN 6, 12): a product already in the target
+  // language keeps its stored text because a changed field is not usable
+  // in that language yet (never back to the source language).
+  'TRANSLATION_PENDING',
+  // Phase 8 (a): no complete target-language text; the model is written in
+  // the source language as an unready draft, or skipped.
+  'TEXT_UNTRANSLATED',
 ] as const;
 export type ApplyIssueCode = (typeof APPLY_ISSUE_CODES)[number];
 
@@ -225,6 +232,8 @@ export const APPLY_ISSUE_LEVEL: Readonly<Record<ApplyIssueCode, IssueLevel>> = {
   GUARD_SHORT_LIST: 'ERROR',
   GUARD_ENV_DEVELOPMENT: 'ERROR',
   GUARD_LEDGER_UNQUALIFIED: 'ERROR',
+  TRANSLATION_PENDING: 'WARN',
+  TEXT_UNTRANSLATED: 'INFO',
 };
 
 /** The guard codes (a subset of the issue codes). */

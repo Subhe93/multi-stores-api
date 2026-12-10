@@ -2944,6 +2944,12 @@ export class OrdersService implements OnModuleInit {
         paymentMethod: dto.payment_method || PaymentMethod.COD,
       },
     );
+    // catalog_quote app, gap F1: when the app read inside loadOrderStore
+    // failed (nothing cached), its synchronous check could not refuse and a
+    // card order has no payment-method refusal. Ask once more before the
+    // first write (coupon claim, stock, order row). A cache hit for every
+    // store whose rows were just read: no query. Unknown still never refuses.
+    await this.catalogMode?.ensureOrderable(orderStore.id);
     const isIndependentStore = orderStore.store_type === StoreType.INDEPENDENT;
     // b2b app: a COMPANY request the store does not accept is refused rather
     // than silently placed as a person (the storefront showed net prices).

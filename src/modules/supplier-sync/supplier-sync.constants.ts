@@ -34,6 +34,49 @@ export const RUN_KIND_IMPORT = 'IMPORT' as const;
 export const RUN_KIND_REPRICE = 'REPRICE' as const;
 export const RUN_KINDS = [RUN_KIND_IMPORT, RUN_KIND_REPRICE] as const;
 export type RunKind = (typeof RUN_KINDS)[number];
+
+// Kinds of phases 4 and 5 (PHASE4-DESIGN 3.1, 6; PHASE5-DESIGN 10).
+// RUN_KINDS above stays the phase 2/3 list (its contract spec pins it).
+/** The nightly catalogue run: the phase 2 apply with fixed options. Queued by the schedule only. */
+export const RUN_KIND_CATALOG = 'CATALOG' as const;
+/** Stock values of the chosen warehouses: ledger, then the shop's stock column. */
+export const RUN_KIND_STOCK = 'STOCK' as const;
+/** Supplier pictures: no supplier API call, the ledger and the media host only. */
+export const RUN_KIND_MEDIA = 'MEDIA' as const;
+/** Kinds the owner route may queue (POST /runs). CATALOG is never one of them. */
+export const QUEUEABLE_RUN_KINDS = [
+  RUN_KIND_IMPORT,
+  RUN_KIND_REPRICE,
+  RUN_KIND_STOCK,
+  RUN_KIND_MEDIA,
+] as const;
+export type QueueableRunKind = (typeof QUEUEABLE_RUN_KINDS)[number];
+/** Every kind a run row may carry (SupplierSyncRun.kind). */
+export const STORED_RUN_KINDS = [
+  RUN_KIND_IMPORT,
+  RUN_KIND_REPRICE,
+  RUN_KIND_CATALOG,
+  RUN_KIND_STOCK,
+  RUN_KIND_MEDIA,
+] as const;
+export type StoredRunKind = (typeof STORED_RUN_KINDS)[number];
+
+/**
+ * Who queued a run, stored as `options.trigger` of CATALOG, STOCK and MEDIA
+ * runs. A REPRICE run keeps its own `trigger` (REPRICE_TRIGGERS). A
+ * scheduled run has `created_by: null` and does not count against the
+ * owner's runs per day (PHASE4-DESIGN 5.3).
+ */
+export const RUN_TRIGGERS = ['manual', 'schedule'] as const;
+export type RunTrigger = (typeof RUN_TRIGGERS)[number];
+
+/** `options.trigger` of a stored run; anything unreadable is 'manual'. */
+export function storedRunTrigger(rawOptions: unknown): RunTrigger {
+  if (!rawOptions || typeof rawOptions !== 'object') return 'manual';
+  return (rawOptions as Record<string, unknown>).trigger === 'schedule'
+    ? 'schedule'
+    : 'manual';
+}
 export const RUN_MODE_DRY_RUN = 'DRY_RUN' as const;
 export const RUN_MODE_APPLY = 'APPLY' as const;
 export const RUN_MODES = [RUN_MODE_DRY_RUN, RUN_MODE_APPLY] as const;
@@ -119,6 +162,53 @@ export interface ConnectionConfig {
   platform_category_id?: string | null;
   /** Pause between two model transactions of an apply, in ms. */
   write_pause_ms?: number;
+  // -- Phase 4 (PHASE4-DESIGN 4, 11.2, 7.2): keys without a column ----------
+  /** Supplier calls per connection in any 24 h (resolveCallsPerDay). */
+  calls_per_day?: number;
+  /** The store's copy of the failure mail; the admin's copy is always sent. */
+  failure_mail?: boolean;
+  // -- Phase 5 (PHASE5-DESIGN 3, 5.3, 10.1): read by resolveMediaSettings
+  // (media/media.types.ts). Flat keys `media_*`; see MediaSettings.
+  media_mode?: string;
+  media_permission?: unknown;
+  media_gallery_cap?: number;
+  media_pause_ms?: number;
+  media_daily_mb?: number;
+  media_quota_mb?: number;
+  media_recheck_days?: number;
+  // -- Phase 8, branch (a) (PHASE8-DESIGN 2): read by resolveTextSettings
+  // (translate/translate.types.ts). Supplier Swedish only, no provider.
+  translation?: unknown;
+}
+
+// -- Phase 4: settings without a column (PHASE4-DESIGN 11.2, 7.2) -------------
+
+export const CALLS_PER_DAY_DEFAULT = 600;
+export const CALLS_PER_DAY_MIN = 100;
+export const CALLS_PER_DAY_MAX = 2_000;
+export const FAILURE_MAIL_DEFAULT = true;
+
+/** SupplierConnection.config.calls_per_day, bounded; default 600. */
+export function resolveCallsPerDay(config: unknown): number {
+  const v =
+    config && typeof config === 'object'
+      ? (config as Record<string, unknown>).calls_per_day
+      : undefined;
+  if (typeof v !== 'number' || !Number.isFinite(v))
+    return CALLS_PER_DAY_DEFAULT;
+  return Math.min(
+    CALLS_PER_DAY_MAX,
+    Math.max(CALLS_PER_DAY_MIN, Math.floor(v)),
+  );
+}
+
+/** SupplierConnection.config.failure_mail; only an explicit false switches it off. */
+export function resolveFailureMail(config: unknown): boolean {
+  const v =
+    config && typeof config === 'object'
+      ? (config as Record<string, unknown>).failure_mail
+      : undefined;
+  return v === false ? false : FAILURE_MAIL_DEFAULT;
 }
 
 export interface RunOptions {
@@ -262,6 +352,55 @@ export interface QueuedSettings {
   ledger_run_id: string | null;
   /** Apply only: the dry run whose preview allowed it. */
   dry_run_id: string | null;
+  /**
+   * Phase 8, branch (a): the supplier-Swedish text settings when the run was
+   * queued. Absent when translation is off and on runs queued before.
+   */
+  translation?: TextQueuedSettings;
+}
+
+// -- Phase 8, branch (a): text settings snapshot (PHASE8-DESIGN 2, 7.2) -------
+
+/**
+ * The only mode built: the supplier's own target-language text, per field,
+ * when it really is in that language. No machine translation, no provider,
+ * no key (the probe of 2026-12-09 showed real Swedish from the supplier).
+ */
+export const TEXT_MODES = ['supplier_first'] as const;
+export type TextMode = (typeof TEXT_MODES)[number];
+/** A model with no complete target text: created in the source language as a draft, or skipped. */
+export const UNTRANSLATED_POLICIES = ['source_draft', 'skip'] as const;
+export type UntranslatedPolicy = (typeof UNTRANSLATED_POLICIES)[number];
+
+/** `options.queued.translation` of an IMPORT / CATALOG run. */
+export interface TextQueuedSettings {
+  enabled: true;
+  mode: TextMode;
+  /** The fallback language of the text ('en-GB'). */
+  source_lang: string;
+  /** The supplier language whose text is written ('sv-SE'). */
+  target_lang: string;
+  untranslated: UntranslatedPolicy;
+}
+
+/** `options.queued.translation` as stored; null when absent, off or unreadable. */
+export function readTextQueued(raw: unknown): TextQueuedSettings | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  if (o.enabled !== true) return null;
+  const source = typeof o.source_lang === 'string' ? o.source_lang.trim() : '';
+  const target = typeof o.target_lang === 'string' ? o.target_lang.trim() : '';
+  if (!source || !target || source.length > 10 || target.length > 10) {
+    return null;
+  }
+  if (source === target) return null;
+  return {
+    enabled: true,
+    mode: pick(o.mode, TEXT_MODES, 'supplier_first'),
+    source_lang: source,
+    target_lang: target,
+    untranslated: pick(o.untranslated, UNTRANSLATED_POLICIES, 'source_draft'),
+  };
 }
 
 /** `options.queued` of a run row; null when a phase 2 key is missing. */
@@ -291,6 +430,7 @@ export function storedQueuedSettings(
           Math.max(MIN_WRITE_PAUSE_MS, Math.floor(o.write_pause_ms)),
         )
       : DEFAULT_WRITE_PAUSE_MS;
+  const translation = readTextQueued(o.translation);
   return {
     environment,
     brand,
@@ -303,6 +443,48 @@ export function storedQueuedSettings(
     shapes_source: text(o.shapes_source) ?? 'documented',
     ledger_run_id: text(o.ledger_run_id),
     dry_run_id: text(o.dry_run_id),
+    // Only when present: a run queued without it reads exactly as before.
+    ...(translation ? { translation } : {}),
+  };
+}
+
+// -- Phase 4: options of an IMPORT / CATALOG read, PHASE4-DESIGN 9 ------------
+
+/**
+ * Fetch-side options read next to ApplyOptions (kept apart so the phase 2
+ * reader and its defaults stay exactly as they are).
+ */
+export interface FetchGuardOptions {
+  /**
+   * The owner confirmed that the supplier really cut the catalogue: the
+   * list stop (SUPPLIER_LIST_SHORT) does not apply to this manual run, and
+   * the run becomes the new baseline. Never set on a scheduled run.
+   */
+  accept_short_list: boolean;
+}
+
+export function resolveFetchGuardOptions(raw: unknown): FetchGuardOptions {
+  const o = (
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  ) as Record<string, unknown>;
+  return {
+    accept_short_list:
+      o.accept_short_list === true && storedRunTrigger(o) !== 'schedule',
+  };
+}
+
+/**
+ * The fixed options of a CATALOG run (PHASE4-DESIGN 6): the scheduler sets
+ * them, a request never can. `publish` comes from the schedule settings.
+ */
+export function catalogApplyOptions(publish: PublishMode): ApplyOptions {
+  return {
+    source: 'fetch',
+    model_codes: null,
+    origin: null,
+    image_mode: 'none',
+    publish,
+    refresh_text: false,
   };
 }
 
@@ -525,3 +707,78 @@ export const SYNC_LOOP_WAIT_MS = 10_000;
 export const SYNC_ORPHAN_SWEEP_MS = 5 * 60 * 1000;
 /** The dashboard shows "sync process not running" past this age of the beacon. */
 export const SYNC_PROCESS_SEEN_WINDOW_MS = 120_000;
+
+// -- Phases 4, 5 and 8 (a): coded refusals of the owner and admin routes ------
+// Each is answered as `{ code, message }`; the dashboard has a friendly text
+// per code. APPLY_REFUSAL_CODES above stays the phase 2 list (a spec pins it).
+
+/** Why POST /runs refuses a STOCK run, or an IMPORT run for phase 4 reasons (PHASE4-DESIGN 14.1, 11.2). */
+export const STOCK_REFUSAL_CODES = [
+  'SUPPLIER_DAILY_BUDGET',
+  'SUPPLIER_ON_HOLD',
+  // A manual stock APPLY needs a successful stock dry run of the last 24 h.
+  'SUPPLIER_STOCK_DRY_RUN_REQUIRED',
+] as const;
+export type StockRefusalCode = (typeof STOCK_REFUSAL_CODES)[number];
+
+/** Why PUT /schedule/:kind refuses to switch a schedule on (PHASE4-DESIGN 5.1). */
+export const SCHEDULE_REFUSAL_CODES = [
+  'SUPPLIER_NOT_VERIFIED',
+  'SUPPLIER_ENV_DEVELOPMENT',
+  // CATALOG: no whole manual apply yet, or the shapes are still documented.
+  // STOCK: no successful manual stock APPLY yet.
+  'SUPPLIER_SCHEDULE_NOT_READY',
+  'SUPPLIER_ON_HOLD',
+  'SUPPLIER_SCHEDULE_KIND_INVALID',
+  'SUPPLIER_SCHEDULE_SETTINGS_INVALID',
+] as const;
+export type ScheduleRefusalCode = (typeof SCHEDULE_REFUSAL_CODES)[number];
+
+/** Why POST /runs refuses a MEDIA run (PHASE5-DESIGN 10.2). */
+export const MEDIA_REFUSAL_CODES = [
+  'SUPPLIER_MEDIA_MODE_OFF',
+  'SUPPLIER_MEDIA_PERMISSION_REQUIRED',
+  'SUPPLIER_MEDIA_HOSTS_UNVERIFIED',
+  'SUPPLIER_MEDIA_STORAGE_LOCAL',
+  'SUPPLIER_MEDIA_DRY_RUN_REQUIRED',
+  'SUPPLIER_MEDIA_NOTHING_IMPORTED',
+  // The phase 2 option image_mode 'supplier_url' while media_mode is not off.
+  'SUPPLIER_IMAGE_MODE_REFUSED',
+  'SUPPLIER_ENV_DEVELOPMENT',
+  'SUPPLIER_LEDGER_STALE',
+  'SUPPLIER_RUN_ACTIVE',
+  'SUPPLIER_RUN_LIMIT',
+  'SUPPLIER_RUN_OPTIONS_INVALID',
+] as const;
+export type MediaRefusalCode = (typeof MEDIA_REFUSAL_CODES)[number];
+
+/** Refusals of PUT /media/settings. */
+export const MEDIA_SETTINGS_ERROR_CODES = [
+  'SUPPLIER_RUN_ACTIVE',
+  'SUPPLIER_MEDIA_SETTINGS_INVALID',
+  // A permission record without the confirmation text.
+  'SUPPLIER_MEDIA_CONFIRMATION_REQUIRED',
+] as const;
+export type MediaSettingsErrorCode =
+  (typeof MEDIA_SETTINGS_ERROR_CODES)[number];
+
+/** Refusals of the supplier-text settings route (PHASE8-DESIGN 9, branch (a) subset). */
+export const TEXT_SETTINGS_ERROR_CODES = [
+  'SUPPLIER_RUN_ACTIVE',
+  // Target not the store's primary locale, or source / target not a
+  // language of the connection, or both the same.
+  'SUPPLIER_TRANSLATION_LANG_INVALID',
+] as const;
+export type TextSettingsErrorCode = (typeof TEXT_SETTINGS_ERROR_CODES)[number];
+
+/** Refusals of the admin routes (PHASE4-DESIGN 14.3). */
+export const ADMIN_SYNC_ERROR_CODES = [
+  'SUPPLIER_CONNECTION_NOT_FOUND',
+  'SUPPLIER_HOLD_NOTE_INVALID',
+] as const;
+export type AdminSyncErrorCode = (typeof ADMIN_SYNC_ERROR_CODES)[number];
+
+/** Most characters of an admin hold note (SupplierConnection.hold_note). */
+export const HOLD_NOTE_MAX = 200;
+/** Error code of a run that was claimed while the connection is on hold. */
+export const RUN_ERROR_ON_HOLD = 'SUPPLIER_ON_HOLD';

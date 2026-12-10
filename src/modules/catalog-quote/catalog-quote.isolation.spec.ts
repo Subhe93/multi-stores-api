@@ -425,7 +425,6 @@ describe('edits to shared files stay minimal', () => {
     for (const file of [
       'modules/store-apps/store-apps.service.ts',
       'modules/mail/mail.service.ts',
-      'modules/orders/guest-order.service.ts',
       'modules/payments/kustom-checkout.service.ts',
       'modules/payments/payments.service.ts',
       'modules/retention/retention.service.ts',
@@ -435,6 +434,26 @@ describe('edits to shared files stay minimal', () => {
       expect([
         file,
         linesNaming(file, /catalog[-_]quote|CatalogQuote|CATALOG_MODE/i),
+      ]).toEqual([file, []]);
+    }
+  });
+
+  it('gaps F2 and F3: the guest order and Kustom checkout services name the port only', () => {
+    for (const file of [
+      'modules/orders/guest-order.service.ts',
+      'modules/payments/kustom/kustom-checkout.service.ts',
+    ]) {
+      // The port import line and its @Inject; nothing of the app module.
+      expect([file, linesNaming(file, /CATALOG_MODE/)]).toEqual([
+        file,
+        [
+          expect.stringMatching(/^\s*CATALOG_MODE_PORT,$/),
+          expect.stringMatching(/^\s*@Inject\(CATALOG_MODE_PORT\)$/),
+        ],
+      ]);
+      expect([
+        file,
+        linesNaming(file, /modules\/catalog-quote|\.\.\/catalog-quote|CatalogQuote/),
       ]).toEqual([file, []]);
     }
   });

@@ -15,6 +15,8 @@ import {
 } from 'class-validator';
 import { ReauthDto } from '../../security/dto/security.dto';
 import {
+  CALLS_PER_DAY_MAX,
+  CALLS_PER_DAY_MIN,
   MAX_DETAIL_BATCH,
   MAX_PAUSE_MS,
   MAX_WAREHOUSES,
@@ -104,6 +106,21 @@ export class ConnectionConfigDto {
   @Min(MIN_WRITE_PAUSE_MS)
   @Max(MAX_WRITE_PAUSE_MS)
   write_pause_ms?: number;
+
+  // -- Phase 4 (PHASE4-DESIGN 4, 7.2, 11.2): no column, read by
+  // resolveCallsPerDay / resolveFailureMail.
+
+  /** Supplier calls per connection in any 24 h. */
+  @IsOptional()
+  @IsInt()
+  @Min(CALLS_PER_DAY_MIN)
+  @Max(CALLS_PER_DAY_MAX)
+  calls_per_day?: number;
+
+  /** The store's copy of the failure mail (the admin's copy is always sent). */
+  @IsOptional()
+  @IsBoolean()
+  failure_mail?: boolean;
 }
 
 /** PUT /stores/my/supplier-sync/connection (+ step-up when a login is sent). */

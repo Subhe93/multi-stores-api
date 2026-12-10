@@ -26,7 +26,8 @@
     "docker:up": "docker compose up -d",
     "docker:down": "docker compose down",
     "supplier:runner": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js",
-    "supplier:sync": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --loop"
+    "supplier:sync": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --loop",
+    "supplier:maintain": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --maintain"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"

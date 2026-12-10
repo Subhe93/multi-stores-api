@@ -111,6 +111,28 @@ describe('the port call inside the orders service', () => {
     );
   });
 
+  it('create: gap F1, the awaited port call follows the store step and comes before every write', () => {
+    const body = method(service, 'async create(');
+    const check = 'await this.catalogMode?.ensureOrderable(orderStore.id)';
+    expect(body.split(check)).toHaveLength(2);
+    expect(before(body, 'this.loadOrderStore(', check)).toBe(true);
+    // Nothing but the closing of the loadOrderStore call between the two.
+    const between = body.slice(
+      body.indexOf('this.loadOrderStore('),
+      body.indexOf(check),
+    );
+    expect(between).not.toMatch(/await /);
+    for (const later of [
+      'this.promotionsService.claimRedemption(',
+      'this.prisma.productVariant.updateMany(',
+      'this.prisma.product.updateMany(',
+      'client.order.create(',
+      '$transaction(',
+    ]) {
+      expect([later, before(body, check, later)]).toEqual([later, true]);
+    }
+  });
+
   it('quoteLines: loadOrderStore is the first store step, before pricing', () => {
     const body = method(service, 'async quoteLines(');
     expect(body.match(/this\.loadOrderStore\(/g)).toHaveLength(1);
@@ -172,8 +194,6 @@ describe('order routes', () => {
     ).toMatch(/this\.guestOrders\.place\(dto,/);
     const place = method('orders/guest-order.service.ts', 'async place(');
     expect(place.match(/this\.orders\.create\(/g)).toHaveLength(1);
-    // F2 (accepted, pinned): the guest's customer is resolved before the
-    // order code runs, so its rows exist when layer 3 refuses.
     expect(
       before(
         place,
@@ -181,6 +201,18 @@ describe('order routes', () => {
         'this.orders.create(',
       ),
     ).toBe(true);
+    // Gap F2 (closed): the port is asked before the guest's User, Customer
+    // and Address rows are written, and nothing is awaited before it.
+    // The sent id is lower-cased first (security review M3).
+    const check = 'await this.catalogMode.ensureOrderable(sentStoreId)';
+    expect(place.split(check)).toHaveLength(2);
+    expect(before(place, check, 'this.auth.resolveGuestOrderCustomer(')).toBe(
+      true,
+    );
+    expect(before(place, check, 'this.addressFor(')).toBe(true);
+    expect(place.slice(0, place.indexOf(check))).not.toMatch(
+      /await (?!this\.catalogMode\.ensureOrderable)/,
+    );
   });
 
   it('POST /orders/quote -> OrdersService.quote -> quoteLines', () => {
@@ -220,6 +252,15 @@ describe('Kustom routes', () => {
     expect(method(checkout, 'private async clientFor(')).toMatch(
       /ORDER_KUSTOM_UNAVAILABLE/,
     );
+    // Gap F3 (closed): the port is asked right after the Kustom setup check
+    // and before the stale-session purge and the session row.
+    const check = 'await this.catalogMode?.ensureOrderable(ctx.id)';
+    expect(body.split(check)).toHaveLength(2);
+    expect(before(body, 'await this.clientFor(ctx)', check)).toBe(true);
+    expect(before(body, check, 'this.purgeStaleSessions()')).toBe(true);
+    expect(
+      before(body, check, 'this.prisma.kustomCheckoutSession.create('),
+    ).toBe(true);
   });
 
   it('the Kustom-first session prices through quoteLines and orders through create (both pass the port)', () => {
@@ -296,15 +337,26 @@ describe('card payment routes need an existing order', () => {
     },
   );
 
-  it('the payments module does not create order rows and does not name the app', () => {
+  it('the payments module does not create order rows and names the app only for gap F3', () => {
+    const kustomCheckout = join(
+      MODULES,
+      'payments/kustom/kustom-checkout.service.ts',
+    );
     for (const f of PRODUCTION.filter((p) =>
       /[\\/]modules[\\/]payments[\\/]/.test(p),
     )) {
+      if (f === kustomCheckout) continue;
       const text = readFileSync(f, 'utf8');
       expect([
         relative(SRC, f),
         /catalog[-_]quote|CATALOG_MODE/i.test(text),
       ]).toEqual([relative(SRC, f), false]);
     }
+    // The Kustom checkout service: the port import, its injection and the
+    // one awaited call of createSession; nothing of the app module itself.
+    const text = readFileSync(kustomCheckout, 'utf8');
+    expect(text).not.toMatch(/catalog[-_]quote|CatalogQuote/);
+    expect(text.match(/CATALOG_MODE_PORT/g)).toHaveLength(2);
+    expect(text.match(/this\.catalogMode/g)).toHaveLength(1);
   });
 });
