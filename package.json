@@ -110,7 +110,8 @@
     "rootDir": "src",
     "roots": [
       "<rootDir>",
-      "<rootDir>/../prisma"
+      "<rootDir>/../prisma",
+      "<rootDir>/../scripts/ops"
     ],
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {

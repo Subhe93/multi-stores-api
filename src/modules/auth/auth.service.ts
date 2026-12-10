@@ -48,7 +48,7 @@ import { platformHosts } from '../../common/domains/platform-hosts';
 import { storeCaptchaHosts } from '../../common/security/store-captcha-hosts';
 
 /** Bcrypt cost of every password hash written by the auth flows. */
-const PASSWORD_BCRYPT_COST = 12;
+export const PASSWORD_BCRYPT_COST = 12;
 
 /** expires_at of a Session row that marks a surrendered refresh token. */
 const REVOKED_MARKER = new Date(0);
