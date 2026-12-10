@@ -245,8 +245,8 @@ describe('dry run on the WSCLIENTS connector (in memory)', () => {
         price_tier: 'box',
         model_limit: null,
         failed_code: null,
-        // No answer of the supplier was ever compared with the shapes.
-        shapes_source: 'documented',
+        // Every part of the shape table is confirmed by the probe.
+        shapes_source: 'probe',
       });
       expect(report.counts.models).toMatchObject({
         listed: expected.listed_distinct,

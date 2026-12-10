@@ -73,13 +73,16 @@ describe('documented fixtures', () => {
     expect(m.assumed.stock).toMatch(/No Swagger schema.*ASSUMED/);
   });
 
-  it('keeps shapesSource "documented" while the probe set lacks the Roly price tiers', () => {
+  it('stays a documented set while shapesSource is "probe" (the probe set holds the Roly price tiers)', () => {
     const sets = readdirSync(join(FIXTURE_DIR, '..')).sort();
-    // The probe set of 2026-12-09 (probe-fixtures.spec.ts) has no Roly
-    // price row: the source switch waits for it.
+    // The probe set (probe-fixtures.spec.ts) holds a Roly fixed price list
+    // since the probe of 2026-12-10: the source switched to 'probe'.
     expect(sets).toEqual(['documented', 'probe']);
-    expect(ROLY_SHAPES_SOURCE).toBe('documented');
-    expect(new RolyConnector().capabilities().shapesSource).toBe('documented');
+    expect(readdirSync(join(FIXTURE_DIR, '..', 'probe'))).toContain(
+      'pricelist.roly-fixed.probe.json',
+    );
+    expect(ROLY_SHAPES_SOURCE).toBe('probe');
+    expect(new RolyConnector().capabilities().shapesSource).toBe('probe');
   });
 
   it('holds invented data only: no login, no real token, marked media addresses', () => {

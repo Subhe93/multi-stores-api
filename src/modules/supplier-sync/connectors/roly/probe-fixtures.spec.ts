@@ -4,6 +4,7 @@ import { checkRows, type LevelShape } from '../shape-check';
 import type { ConnectorIssue, ShapeObservation } from '../supplier-connector';
 import { MODEL_LIST_SEPARATOR, CATALOG_VERSION } from './roly.calls';
 import { RolyConnector } from './roly.connector';
+import { isDouble, sameAmount } from '../normalize.util';
 import {
   groupModel,
   normalizeCatalogRow,
@@ -22,7 +23,8 @@ import {
 } from './roly.shapes';
 
 // Runs the shape table and the normaliser over the fixtures built from the
-// read-only probe of 2026-12-09 (plans/namez-business/PROBE-FINDINGS.md).
+// read-only probes of 2026-12-09 and 2026-12-10 (Roly price list)
+// (plans/namez-business/PROBE-FINDINGS.md).
 
 type Row = Record<string, unknown>;
 
@@ -88,6 +90,7 @@ describe('probe fixtures (real answers of 2026-12-09)', () => {
     expect(files.sort()).toEqual([
       'MANIFEST.json',
       'catalog.en-GB.probe.json',
+      'pricelist.roly-fixed.probe.json',
       'shapes.probe.json',
       'tree.roly.en-GB.probe.json',
     ]);
@@ -215,8 +218,8 @@ describe('probe fixtures (real answers of 2026-12-09)', () => {
       for (const limit of P.limits) {
         expect(probed[limit].types).toEqual(['string']);
       }
-      // Stamina range rows: the Roly tiers arrive as null, so their real
-      // values stay unprobed.
+      // Stamina range rows: the Roly tiers arrive as null (their numbers
+      // were probed on a Roly model: see the fixed price list below).
       for (const tier of [P.box, P.pack, P.unit, P.boxConf, P.unitPvp]) {
         expect(probed[tier].types).toEqual(['null']);
       }
@@ -458,8 +461,122 @@ describe('probe fixtures (real answers of 2026-12-09)', () => {
     });
   });
 
+  describe('Roly fixed price list (probe of 2026-12-10, made-up amounts)', () => {
+    const P = ROLY_FIELDS.price;
+    const file = read<Record<string, Row[]>>('pricelist.roly-fixed.probe.json');
+    const rows = file[ROLY_ENVELOPES.price.arrayKey];
+    const TIERS = [
+      P.box,
+      P.pack,
+      P.unit,
+      P.boxConf,
+      P.packConf,
+      P.unitConf,
+      P.boxPvp,
+      P.packPvp,
+      P.unitPvp,
+    ];
+    const NULLS = [...P.range, ...P.rangeConf, ...P.rangePvp, ...P.limits];
+
+    it('is the real envelope with one row per size / colour, in the probed types', () => {
+      expect(Object.keys(file)).toEqual([ROLY_ENVELOPES.price.arrayKey]);
+      expect(rows).toHaveLength(5);
+      for (const row of rows) {
+        // Exactly the field names of the Stamina probe: one table for both.
+        expect(Object.keys(row).sort()).toEqual(
+          Object.keys(shapes.pricelist.shape.fields!.pricelist.rows!).sort(),
+        );
+        for (const f of [P.sku, P.model, P.size, P.color, P.shop, P.type]) {
+          expect(typeof row[f]).toBe('string');
+        }
+        expect(row[P.model]).toBe('CA6424');
+        expect(row[P.shop]).toBe('roly');
+        expect(row[P.currency]).toBe('EUR');
+        expect(row[P.type]).toBe('fixed');
+        for (const f of [P.outlet, P.packIncr, P.unitsIncr, ...TIERS]) {
+          expect({ f, type: typeof row[f] }).toEqual({ f, type: 'number' });
+        }
+        for (const f of NULLS) expect({ f, v: row[f] }).toEqual({ f, v: null });
+      }
+    });
+
+    it('passes the shape check with no unknown field, no mismatch and no issue', () => {
+      const res = check(ROLY_SHAPES.price, rows);
+      expect(res.issues).toEqual([]);
+      expect(res.unknown).toEqual([]);
+      expect(res.mismatches).toEqual([]);
+      expect(res.out).toHaveLength(rows.length);
+    });
+
+    it('normalises to box / pack / unit tiers with the probed relations', () => {
+      for (const row of rows) {
+        const price = normalizePriceRow(row, { assumedCurrency: 'EUR' })!;
+        expect(price).toMatchObject({
+          sku: row[P.sku],
+          // Sent by the supplier: not assumed.
+          currency: 'EUR',
+          currency_assumed: false,
+          kind: 'fixed',
+          limits: [null, null, null],
+          pvp_checked: true,
+          unparsed: false,
+          outlet: false,
+          type: 'fixed',
+          shop: 'roly',
+          pack_incr: '5',
+          units_incr: '20',
+        });
+        for (const tiers of [price.customer, price.conf]) {
+          expect(tiers.ranges).toEqual([]);
+          expect(tiers.box).not.toBeNull();
+          // pack = 1.05 x box, unit = 1.2 x box (as probed).
+          expect(
+            sameAmount(tiers.pack!, (Number(tiers.box) * 1.05).toFixed(4)),
+          ).toBe(true);
+          expect(
+            sameAmount(tiers.unit!, (Number(tiers.box) * 1.2).toFixed(4)),
+          ).toBe(true);
+        }
+        // pvp = 2 x conf.
+        expect(isDouble(price.conf.box!, String(row[P.boxPvp]))).toBe(true);
+      }
+      const first = normalizePriceRow(rows[0])!;
+      expect(first.customer).toEqual({
+        box: '2',
+        pack: '2.1',
+        unit: '2.4',
+        ranges: [],
+      });
+      expect(first.conf).toEqual({
+        box: '1',
+        pack: '1.05',
+        unit: '1.2',
+        ranges: [],
+      });
+      const last = normalizePriceRow(rows[4])!;
+      expect(last.customer).toEqual({
+        box: '4',
+        pack: '4.2',
+        unit: '4.8',
+        ranges: [],
+      });
+      expect(last.conf).toEqual({
+        box: '2',
+        pack: '2.1',
+        unit: '2.4',
+        ranges: [],
+      });
+    });
+
+    it('holds made-up round amounts only', () => {
+      for (const row of rows) {
+        expect([2, 4]).toContain(row[P.box]);
+      }
+    });
+  });
+
   describe('shapes source', () => {
-    it('reports "probe" per probed part, and stays "documented" overall until the Roly price tiers are probed', () => {
+    it('reports "probe" for every part, so the connector reports "probe"', () => {
       expect(ROLY_SHAPES_BY_PART).toEqual({
         login: 'probe',
         models: 'probe',
@@ -467,13 +584,11 @@ describe('probe fixtures (real answers of 2026-12-09)', () => {
         catalog: 'probe',
         stock: 'probe',
         price_stamina_range: 'probe',
-        price_roly_tiers: 'documented',
+        price_roly_tiers: 'probe',
       });
-      // 'probe' would lift the 50-model limit of a full import and reprice.
-      expect(ROLY_SHAPES_SOURCE).toBe('documented');
-      expect(new RolyConnector().capabilities().shapesSource).toBe(
-        'documented',
-      );
+      // 'probe' lifts the 50-model limit of a full import and reprice.
+      expect(ROLY_SHAPES_SOURCE).toBe('probe');
+      expect(new RolyConnector().capabilities().shapesSource).toBe('probe');
       expect(new RolyConnector().capabilities().languages).toContain('sv-SE');
     });
   });

@@ -1,14 +1,16 @@
 {
  "source": "probe",
- "notice": "REAL SUPPLIER DATA, TRIMMED. Taken from the read-only probe on the production account of 2026-12-09 (plans/namez-business/PROBE-FINDINGS.md). Public catalogue data only: no login, no token, no price value, no stock quantity, no personal data.",
+ "notice": "REAL SUPPLIER DATA, TRIMMED. Taken from the read-only probe on the production account of 2026-12-09 (plans/namez-business/PROBE-FINDINGS.md). Public catalogue data only: no login, no token, no price value (the Roly price list file keeps the real field names, types and envelope with MADE-UP amounts), no stock quantity, no personal data.",
  "probe_runs": [
   "2026-12-09T20-12-59",
-  "2026-12-09T20-16-00"
+  "2026-12-09T20-16-00",
+  "2026-12-10 (Roly price list, model CA6424)"
  ],
  "files": {
   "catalog.en-GB.probe.json": "The 3 catalogue rows the probe kept (one Stamina model, NE2035), getcatalog v2.4, en-GB, in the real envelope { item: [...] }.",
   "tree.roly.en-GB.probe.json": "The 2 top-level nodes the probe kept of the Roly category tree, en-GB (root array, as sent; branchorder ends with a carriage return).",
-  "shapes.probe.json": "Field names and JSON types per call, reduced from both probe.json files (no counts, no values)."
+  "shapes.probe.json": "Field names and JSON types per call, reduced from both probe.json files (no counts, no values).",
+  "pricelist.roly-fixed.probe.json": "The price list of ONE Roly model (CA6424, probe of 2026-12-10) in the real envelope { pricelist: [...] }: 5 rows (one per size / colour), fixed list. Real field names and JSON types (tiers, _conf, _pvp, packincr, unitsincr as numbers, currency \"EUR\", range fields and limits null). EVERY AMOUNT IS MADE UP (round numbers in the probed relations: pack = 1.05 x box, unit = 1.2 x box, pvp = 2 x conf); product codes, sizes and colours are invented too."
  },
  "trimmed": {
   "description": "The probe clipped it to 80 characters; the fixture keeps those 80 characters.",
@@ -17,9 +19,9 @@
  },
  "not_in_this_set": {
   "sv-SE rows": "The probe compared them with en-GB (6 of 7 rows differ) but stored none.",
-  "price rows": "Shape only (shapes.probe.json, call pricelist). One Stamina model, range list. No Roly model was priced.",
+  "price rows": "Stamina: shape only (shapes.probe.json, call pricelist), one model, range list. Roly: pricelist.roly-fixed.probe.json, invented amounts only; no real price value is stored.",
   "stock rows": "Shape only (shapes.probe.json, call getuserstock).",
   "model ids": "Shape only (an array of strings)."
  },
- "date": "2026-12-09"
+ "date": "2026-12-10"
 }

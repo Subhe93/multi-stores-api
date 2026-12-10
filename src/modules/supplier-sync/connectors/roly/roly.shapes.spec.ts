@@ -79,11 +79,12 @@ describe('Roly shape table (WSCLIENTS)', () => {
     const extract = readFixture<SwaggerExtract>('swagger-extract.json');
     const S = extract.schemas;
 
-    it('stays documented while the Roly price tiers are not probed', () => {
-      expect(ROLY_SHAPES_BY_PART.price_roly_tiers).toBe('documented');
-      expect(ROLY_SHAPES_SOURCE).toBe('documented');
+    it('is probe once the Roly price tiers are probed (2026-12-10)', () => {
+      expect(ROLY_SHAPES_BY_PART.price_roly_tiers).toBe('probe');
+      expect(ROLY_SHAPES_SOURCE).toBe('probe');
       const src = readFileSync(join(__dirname, 'roly.shapes.ts'), 'utf8');
-      expect(src).toMatch(/!! PARTLY VERIFIED: PRICES OF ROLY NOT PROBED !!/);
+      expect(src).toMatch(/VERIFIED BY PROBE: EVERY PART\./);
+      expect(src).not.toMatch(/PARTLY VERIFIED/);
     });
 
     it('holds every field of DataArticulosV1_5 with its type, and no other', () => {

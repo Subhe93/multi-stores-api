@@ -182,7 +182,7 @@ describe('SupplierConnectionService', () => {
         max_detail_batch: 25,
         defaults: DEFAULT_CONFIG,
         // No answer of the supplier was ever compared with these shapes.
-        shapes_source: 'documented',
+        shapes_source: 'probe',
         catalog_version: 'v2.4',
       });
       // The view names no host and no path of the supplier.

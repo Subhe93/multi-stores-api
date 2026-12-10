@@ -176,7 +176,7 @@ describe('SupplierRunsService', () => {
         source_langs: ['nb-NO'],
         platform_category_id: null,
         write_pause_ms: 50,
-        shapes_source: 'documented',
+        shapes_source: 'probe',
         ledger_run_id: null,
         dry_run_id: null,
       });
@@ -378,7 +378,7 @@ describe('SupplierRunsService', () => {
       source_langs: ['en-GB'],
       platform_category_id: 'cat-1',
       write_pause_ms: 50,
-      shapes_source: 'documented',
+      shapes_source: 'probe',
       ledger_run_id: null,
       dry_run_id: null,
     };
@@ -821,6 +821,24 @@ describe('SupplierRunsService', () => {
 
     it('allows a full import only once the shapes are confirmed by the probe', async () => {
       const refusal = { status: 409, code: 'SUPPLIER_SHAPES_UNVERIFIED' };
+      // A connector whose shapes are still 'documented' (the real Roly one
+      // is 'probe' since 2026-12-10): the 50-model limit applies.
+      const real = registry.find('roly')!;
+      expect(real.capabilities().shapesSource).toBe('probe');
+      const documented = {
+        key: real.key,
+        capabilities: () => ({
+          ...real.capabilities(),
+          shapesSource: 'documented',
+        }),
+      } as unknown as SupplierConnector;
+      const documentedService = new SupplierRunsService(
+        ownerPrisma(db, shop),
+        connections,
+        { find: () => documented } as unknown as ConnectorRegistry,
+        ruleSets,
+        new StoreCurrencyReader(pricePrisma(ownerPrisma(db, shop), priceShop)),
+      );
       const many = Array.from({ length: 51 }, (_, i) => `M${i}`);
       const id = await addDryRun({
         options: { queued: QUEUED },
@@ -829,37 +847,27 @@ describe('SupplierRunsService', () => {
         }),
       });
       const all = { kind: 'IMPORT', mode: 'APPLY' } as StartRunDto;
-      expect(await failure(service.start('u', STORE, all))).toEqual(refusal);
+      expect(await failure(documentedService.start('u', STORE, all))).toEqual(
+        refusal,
+      );
       expect(
         await failure(
-          service.start('u', STORE, applyWith({ model_codes: many })),
+          documentedService.start('u', STORE, applyWith({ model_codes: many })),
         ),
       ).toEqual(refusal);
       // A model limit is not an allowlist: an import never takes one.
       expect(
         await failure(
-          service.start('u', STORE, {
+          documentedService.start('u', STORE, {
             ...all,
             options: { model_limit: 10 },
           } as StartRunDto),
         ),
       ).toEqual({ status: 400, code: 'SUPPLIER_RUN_OPTIONS_INVALID' });
 
-      // The same request with confirmed shapes.
-      const real = registry.find('roly')!;
-      const probed = {
-        key: real.key,
-        capabilities: () => ({ ...real.capabilities(), shapesSource: 'probe' }),
-      } as unknown as SupplierConnector;
-      const probedService = new SupplierRunsService(
-        ownerPrisma(db, shop),
-        connections,
-        { find: () => probed } as unknown as ConnectorRegistry,
-        ruleSets,
-        new StoreCurrencyReader(pricePrisma(ownerPrisma(db, shop), priceShop)),
-      );
+      // The same request with confirmed shapes (the real connector).
       runRow(id).options = { queued: { ...QUEUED, shapes_source: 'probe' } };
-      const run = await probedService.start('u', STORE, all);
+      const run = await service.start('u', STORE, all);
       expect(run.options).toMatchObject({
         model_codes: null,
         queued: { shapes_source: 'probe' },
@@ -1125,7 +1133,7 @@ describe('SupplierRunsService', () => {
       ledger_run_id: read,
       include_outlet: false,
       write_pause_ms: 50,
-      shapes_source: 'documented',
+      shapes_source: 'probe',
       dry_run_id: null,
       ...extra,
     });
@@ -1598,24 +1606,46 @@ describe('SupplierRunsService', () => {
     it('prices a full catalogue only once the shapes are confirmed by the probe', async () => {
       const refused = { status: 409, code: 'SUPPLIER_SHAPES_UNVERIFIED' };
       const many = Array.from({ length: 51 }, (_, i) => `M${i}`);
+      // A connector whose shapes are still 'documented' (the real Roly one
+      // is 'probe' since 2026-12-10): the 50-model limit applies.
+      const real = registry.find('roly')!;
+      expect(real.capabilities().shapesSource).toBe('probe');
+      const documented = {
+        key: real.key,
+        capabilities: () => ({
+          ...real.capabilities(),
+          shapesSource: 'documented',
+        }),
+      } as unknown as SupplierConnector;
+      const documentedService = new SupplierRunsService(
+        pricePrisma(ownerPrisma(db, shop), priceShop),
+        connections,
+        { find: () => documented } as unknown as ConnectorRegistry,
+        ruleSets,
+        new StoreCurrencyReader(pricePrisma(ownerPrisma(db, shop), priceShop)),
+      );
       await addModel('M0');
       // A preview writes nothing: it is allowed for the whole catalogue.
-      const all = await service.start('u', STORE, PREVIEW);
+      const all = await documentedService.start('u', STORE, PREVIEW);
       runRow(all.id).status = 'CANCELLED';
       expect(
         await failure(
-          service.start('u', STORE, applyWith({ model_codes: undefined })),
+          documentedService.start(
+            'u',
+            STORE,
+            applyWith({ model_codes: undefined }),
+          ),
         ),
       ).toEqual(refused);
       expect(
         await failure(
-          service.start('u', STORE, applyWith({ model_codes: many })),
+          documentedService.start('u', STORE, applyWith({ model_codes: many })),
         ),
       ).toEqual(refused);
       // A list of at most 50 models passes this check (and needs its preview).
       expect(
         await failure(
-          service.start(
+          documentedService.start(
             'u',
             STORE,
             applyWith({ model_codes: many.slice(0, 50) }),
@@ -1623,24 +1653,12 @@ describe('SupplierRunsService', () => {
         ),
       ).toEqual(required);
 
-      // The same full apply with confirmed shapes.
-      const real = registry.find('roly')!;
-      const probed = {
-        key: real.key,
-        capabilities: () => ({ ...real.capabilities(), shapesSource: 'probe' }),
-      } as unknown as SupplierConnector;
-      const probedService = new SupplierRunsService(
-        pricePrisma(ownerPrisma(db, shop), priceShop),
-        connections,
-        { find: () => probed } as unknown as ConnectorRegistry,
-        ruleSets,
-        new StoreCurrencyReader(pricePrisma(ownerPrisma(db, shop), priceShop)),
-      );
+      // The same full apply with confirmed shapes (the real connector).
       await addPreview(
         { options: planned({ model_codes: null }) },
         { options: { ...planned({ model_codes: null }), queued: queuedOf() } },
       );
-      const run = await probedService.start(
+      const run = await service.start(
         'u',
         STORE,
         applyWith({ model_codes: undefined }),

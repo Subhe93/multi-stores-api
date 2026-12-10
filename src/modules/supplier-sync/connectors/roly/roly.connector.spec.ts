@@ -99,7 +99,7 @@ describe('RolyConnector on the fake supplier (documented fixtures)', () => {
     expect(caps.priceCurrency).toBe('EUR');
     expect(caps.detailBatchSize).toBe(25);
     expect(caps.hasChangedSince).toBe(false);
-    expect(caps.shapesSource).toBe('documented');
+    expect(caps.shapesSource).toBe('probe');
     expect(caps.catalogVersion).toBe('v2.4');
     expect(c.key).toBe('roly');
     expect(c.credentialFields()).toEqual([
