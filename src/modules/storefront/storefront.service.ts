@@ -2912,6 +2912,12 @@ export class StorefrontService {
       );
       const shaped = {
         ...publicProduct,
+        // Manufacturer part number for the page's JSON-LD: served only for the
+        // store's own products (a supplier's model code stays merchant-only),
+        // and only when set. Variant mpn rides on each variant row.
+        ...(ownerProduct.mpn && !ownerProduct.provider_id
+          ? { mpn: ownerProduct.mpn }
+          : {}),
         // M170 A: `alt_translations` only on images that have a map (an
         // image without one serializes exactly as before).
         images: product.images.map(publicImage),
@@ -4120,6 +4126,7 @@ export class StorefrontService {
             : undefined,
           stock: v.stock_quantity ?? undefined,
           sku: v.sku ?? undefined,
+          mpn: v.mpn ?? undefined,
           images: v.images || [],
         })),
         faqs: own.faqs,

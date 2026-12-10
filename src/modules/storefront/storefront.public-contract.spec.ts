@@ -560,7 +560,12 @@ describe('public contract: products', () => {
       'prima',
       'riskettan-2026-12-01',
     )) as Record<string, unknown>;
-    expectProductContract(p);
+    // The product page alone serves the own product's mpn (for its JSON-LD);
+    // every other product read keeps it merchant-only.
+    expect(p.mpn).toBe('M-1');
+    const { mpn: _mpn, ...withoutMpn } = p;
+    void _mpn;
+    expectProductContract(withoutMpn);
     expect(p).toHaveProperty('custom_fields');
     expect(p).toHaveProperty('bundles');
     // Empty video / story relations are omitted entirely.

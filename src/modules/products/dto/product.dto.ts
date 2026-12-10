@@ -108,6 +108,15 @@ export class ProductVariantSyncDto {
   @IsString()
   sku?: string;
 
+  // Manufacturer part number of this variant (feeds prefer it over the
+  // product's mpn). Trimmed; null or '' clears; absent keeps the stored
+  // value on update.
+  @IsOptional()
+  @ValidateIf((_, v) => v !== null)
+  @IsString()
+  @MaxLength(70)
+  mpn?: string | null;
+
   @IsOptional()
   @IsNumber()
   @Type(() => Number)
