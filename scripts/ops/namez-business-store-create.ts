@@ -62,7 +62,7 @@ export const APP_KEYS = [
   'product_layout',
 ] as const;
 export const DEFAULT_SECRET_FILE =
-  '/home/multistores/secrets/namez-business-owner.txt';
+  '/var/lib/multistores/secrets/namez-business-owner.txt';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
