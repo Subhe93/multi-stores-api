@@ -113,9 +113,15 @@ export const MAX_DETAIL_BATCH = 50;
 export const MAX_MODEL_LIMIT = 5_000;
 
 // -- Runs ---------------------------------------------------------------------
-export const MAX_DRY_RUNS_PER_DAY = 6;
-/** Apply runs one connection may queue in 24 hours. */
-export const MAX_APPLY_RUNS_PER_DAY = 6;
+/** Reads a per-day run cap override from the environment (1..100), else the default. */
+function runCapFromEnv(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 100 ? raw : fallback;
+}
+/** Dry runs one connection may queue in 24 hours (env SUPPLIER_MAX_DRY_RUNS_PER_DAY). */
+export const MAX_DRY_RUNS_PER_DAY = runCapFromEnv('SUPPLIER_MAX_DRY_RUNS_PER_DAY', 6);
+/** Apply runs one connection may queue in 24 hours (env SUPPLIER_MAX_APPLY_RUNS_PER_DAY). */
+export const MAX_APPLY_RUNS_PER_DAY = runCapFromEnv('SUPPLIER_MAX_APPLY_RUNS_PER_DAY', 6);
 export const RUN_HEARTBEAT_MS = 15_000;
 export const RUN_STALE_MS = 90_000;
 export const RUN_MAX_ATTEMPTS = 3;
