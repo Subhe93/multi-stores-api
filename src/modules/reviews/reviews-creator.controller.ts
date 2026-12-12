@@ -92,6 +92,12 @@ export class ReviewsCreatorController {
     return this.reviews.removeReply(userId, id);
   }
 
+  // M183: lift the moderation hold of the review's customer + product.
+  @Delete(':id/hold')
+  clearHold(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.reviews.clearHold(userId, id);
+  }
+
   @Delete(':id')
   remove(@CurrentUser('id') userId: string, @Param('id') id: string) {
     return this.reviews.ownerDelete(userId, id);

@@ -255,6 +255,105 @@ describe('ReviewsService: auto_publish never overrides the moderator', () => {
   });
 });
 
+describe('ReviewsService: the owner sees and lifts a moderation hold (M183)', () => {
+  const autoPublish = () => {
+    const h = buildReviews();
+    h.apps.settings.set(A, { auto_publish: true });
+    return h;
+  };
+
+  /** Anna's review written again after the owner deleted the first one. */
+  async function heldReview(h: ReviewsHarness) {
+    const first = await h.service.submitMine(USERS.anna, A, submission());
+    await h.service.ownerDelete(IDS.ownerA, first.id!);
+    const second = await h.service.submitMine(USERS.anna, A, submission());
+    expect(second.status).toBe('PENDING');
+    return second.id!;
+  }
+
+  it('held is true for a review written under a hold, false otherwise, in the list and single answers', async () => {
+    const h = autoPublish();
+    const heldId = await heldReview(h);
+    const other = await h.service.submitMine(
+      USERS.bertil,
+      A,
+      submission({ display_name: 'Bertil' }),
+    );
+    const list = await h.service.ownerList(IDS.ownerA, {});
+    const byId = new Map(list.items.map((i) => [i.id, i.held]));
+    expect(byId.get(heldId)).toBe(true);
+    expect(byId.get(other.id!)).toBe(false);
+    // A single answer (reply) carries it too.
+    const replied = await reply(h, heldId, 'Thanks!');
+    expect(replied.held).toBe(true);
+    const bertil = await reply(h, other.id!, 'Thanks!');
+    expect(bertil.held).toBe(false);
+  });
+
+  it('a hold on the custom mug does not mark the necklace review', async () => {
+    const h = autoPublish();
+    const mug = submission({ product_id: IDS.customMug });
+    const first = await h.service.submitMine(USERS.anna, A, mug);
+    await h.service.ownerDelete(IDS.ownerA, first.id!);
+    const mugAgain = await h.service.submitMine(USERS.anna, A, mug);
+    const necklace = await h.service.submitMine(USERS.anna, A, submission());
+    const list = await h.service.ownerList(IDS.ownerA, {});
+    const byId = new Map(list.items.map((i) => [i.id, i.held]));
+    expect(byId.get(mugAgain.id!)).toBe(true);
+    expect(byId.get(necklace.id!)).toBe(false);
+  });
+
+  it('clearHold removes the hold: the next review of the pair follows auto_publish again', async () => {
+    const h = autoPublish();
+    const heldId = await heldReview(h);
+    const cleared = await h.service.clearHold(IDS.ownerA, heldId);
+    expect(cleared).toMatchObject({
+      id: heldId,
+      status: 'PENDING',
+      held: false,
+    });
+    expect(holds(h)).toHaveLength(0);
+    // Nothing public changed: no revalidation for lifting a hold.
+    h.revalidation.revalidateStoreById.mockClear();
+    await h.service.clearHold(IDS.ownerA, heldId);
+    expect(h.revalidation.revalidateStoreById).not.toHaveBeenCalled();
+    // With the hold gone, a first review of the pair follows auto_publish:
+    // drop the waiting row directly (every delete route places a new hold).
+    h.prisma.db.productReview = h.reviews().filter((r) => r.id !== heldId);
+    const next = await h.service.submitMine(USERS.anna, A, submission());
+    expect(next.status).toBe('APPROVED');
+  });
+
+  it('clearHold with no hold is a no-op 200 answer', async () => {
+    const h = autoPublish();
+    const r = await h.service.submitMine(USERS.anna, A, submission());
+    const res = await h.service.clearHold(IDS.ownerA, r.id!);
+    expect(res).toMatchObject({ id: r.id, held: false });
+  });
+
+  it('clearHold on a review of another store -> 404 REVIEW_NOT_FOUND, nothing deleted', async () => {
+    const h = autoPublish();
+    const heldId = await heldReview(h);
+    expect(await errorOf(h.service.clearHold(IDS.ownerB, heldId))).toEqual({
+      status: 404,
+      code: 'REVIEW_NOT_FOUND',
+    });
+    expect(await errorOf(h.service.clearHold(IDS.ownerA, 'x'))).toEqual({
+      status: 404,
+      code: 'REVIEW_NOT_FOUND',
+    });
+    expect(holds(h)).toHaveLength(1);
+  });
+
+  it('approving still lifts the hold (and the answer says held: false)', async () => {
+    const h = autoPublish();
+    const heldId = await heldReview(h);
+    const approved = await moderate(h, heldId, 'APPROVED');
+    expect(approved.held).toBe(false);
+    expect(holds(h)).toHaveLength(0);
+  });
+});
+
 describe('ReviewsService: moderation acts on the text the owner read', () => {
   it('stale approve: the customer edited after the owner loaded the row -> 409 REVIEW_CHANGED, stays PENDING', async () => {
     const h = buildReviews();

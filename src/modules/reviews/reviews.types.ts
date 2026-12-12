@@ -146,6 +146,8 @@ export interface ReviewEligibility {
   reason: null | 'NOT_PURCHASED';
   display_name_suggestion: string;
   review: OwnReview | null;
+  /** M183: the product, same shape as ReviewLinkContext.product. */
+  product: ReviewLinkContext['product'];
 }
 
 export interface OrderReviewItems {
@@ -263,6 +265,11 @@ export interface OwnerReview {
   product: ReviewProductInfo | null;
   order: { id: string; order_number: string } | null;
   customer: { id: string; name: string };
+  /**
+   * M183: a moderation hold exists for this customer + product: their next
+   * review waits for the owner even with automatic publishing.
+   */
+  held: boolean;
 }
 
 /** The translation of the store primary locale, else English, else any. */
@@ -311,6 +318,7 @@ export function toProductInfo(
 export function toOwnerReview(
   row: OwnerReviewRow,
   primaryLocale: string | null | undefined,
+  held = false,
 ): OwnerReview {
   return {
     id: row.id,
@@ -336,6 +344,7 @@ export function toOwnerReview(
       id: row.customer.id,
       name: `${row.customer.first_name} ${row.customer.last_name}`.trim(),
     },
+    held,
   };
 }
 

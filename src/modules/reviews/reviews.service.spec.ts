@@ -427,6 +427,15 @@ describe('ReviewsService: customer reads and delete', () => {
       reason: null,
       display_name_suggestion: 'Anna S.',
       review: null,
+      // M183: the product, same shape as the review-link context.
+      product: {
+        id: IDS.necklace,
+        translations: [
+          { locale: 'sv', title: 'Namnhalsband', slug: 'namnhalsband' },
+          { locale: 'de', title: 'Namenskette', slug: 'namenskette' },
+        ],
+        image_url: '/uploads/necklace.jpg',
+      },
     });
     const row = seedAnnaReview(h, { status: 'REJECTED' });
     const state = await h.service.eligibility(USERS.anna, A, IDS.necklace);
@@ -1050,6 +1059,7 @@ describe('ReviewsService: owner list', () => {
       },
       order: { id: IDS.annaOrder, order_number: 'ORD-1' },
       customer: { id: IDS.anna, name: 'Anna Svensson' },
+      held: false,
     });
     expect(third.product).toEqual({
       id: IDS.customMug,

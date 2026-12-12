@@ -974,6 +974,9 @@ model Order {
   // deleted_at IS NOT NULL).
   deleted_at              DateTime?
   deleted_by              String?
+  // M183: when the reviews app's review-request email for this order was
+  // claimed (set once, before sending; never cleared). Null = not asked yet.
+  review_request_sent_at  DateTime?
   // Browser context the storefront sent at checkout, for the server-side
   // Meta Purchase event: { fbp?, fbc?, source_url?, ip?, user_agent? }. Null
   // when the storefront sent none. PrismaService omits it from every read by

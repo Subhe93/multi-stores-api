@@ -26,12 +26,17 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
       kind: 'one',
       foreign: 'store_id',
     },
+    creator: { model: 'creator', kind: 'one', local: 'creator_id' },
   },
-  creator: { store: { model: 'store', kind: 'one', foreign: 'creator_id' } },
+  creator: {
+    store: { model: 'store', kind: 'one', foreign: 'creator_id' },
+    user: { model: 'user', kind: 'one', local: 'user_id' },
+  },
   customer: { user: { model: 'user', kind: 'one', local: 'user_id' } },
   order: {
     customer: { model: 'customer', kind: 'one', local: 'customer_id' },
     items: { model: 'orderItem', kind: 'many', foreign: 'order_id' },
+    timeline: { model: 'orderTimeline', kind: 'many', foreign: 'order_id' },
   },
   orderItem: {
     order: { model: 'order', kind: 'one', local: 'order_id' },
@@ -92,6 +97,10 @@ const MODELS = [
   'orderItem',
   'productReview',
   'productReviewHold',
+  // M183 mail tasks.
+  'orderTimeline',
+  'storeApp',
+  'emailLog',
 ] as const;
 
 export type FakeModel = (typeof MODELS)[number];
@@ -137,6 +146,14 @@ function scalarMatches(value: unknown, filter: unknown): boolean {
       if ((arg as unknown[]).some((x) => sameValue(value, x))) return false;
     } else if (op === 'not') {
       if (scalarMatches(value, arg)) return false;
+    } else if (op === 'gt' || op === 'gte' || op === 'lt' || op === 'lte') {
+      if (value == null || arg == null) return false;
+      const a = value instanceof Date ? value.getTime() : (value as number);
+      const b = arg instanceof Date ? arg.getTime() : (arg as number);
+      if (op === 'gt' && !(a > b)) return false;
+      if (op === 'gte' && !(a >= b)) return false;
+      if (op === 'lt' && !(a < b)) return false;
+      if (op === 'lte' && !(a <= b)) return false;
     } else {
       throw new Error(`fake db: unsupported filter operator "${op}"`);
     }

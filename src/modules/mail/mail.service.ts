@@ -287,6 +287,20 @@ export class MailService {
     return emailSafeLogoPath(logoUrl, this.publicStorage);
   }
 
+  /**
+   * Absolute, email-safe (PNG) URL of a store logo for builders outside this
+   * service (M183 review mails); undefined without a logo. Same result as the
+   * logo of the order emails.
+   */
+  async emailLogoUrl(
+    logoUrl: string | null | undefined,
+  ): Promise<string | undefined> {
+    if (!logoUrl) return undefined;
+    const publicBase =
+      this.config.get<string>('PUBLIC_API_URL') || 'http://localhost:3001';
+    return absoluteUrl(await this.emailLogo(logoUrl), publicBase);
+  }
+
   /** Register an order-email extension (see OrderMailExtension). */
   registerOrderMailExtension(extension: OrderMailExtension): void {
     this.orderExtensions.push(extension);

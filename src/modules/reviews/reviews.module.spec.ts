@@ -15,15 +15,18 @@ import { RolesGuard } from '../../common/guards/roles.guard';
 import { UserThrottlerGuard } from '../../common/guards/user-throttler.guard';
 import { RevalidationService } from '../../common/revalidation/revalidation.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { MailService } from '../mail/mail.service';
 import { StoreAppsService } from '../store-apps/store-apps.service';
 import { ReviewsCreatorController } from './reviews-creator.controller';
 import { ReviewsStorefrontController } from './reviews-storefront.controller';
 import { ReviewsModule } from './reviews.module';
 import { ReviewsService } from './reviews.service';
+import { ReviewNotificationsService } from './review-notifications.service';
 import { fakeConfig } from './reviews-fake-db.mockspec';
 
 // The globals ReviewsModule relies on (Prisma, Config, StoreApps,
-// Revalidation are global modules in the real application).
+// Revalidation, Mail are global modules in the real application; the
+// RetentionService is optional and absent here).
 @Global()
 @Module({
   providers: [
@@ -31,12 +34,14 @@ import { fakeConfig } from './reviews-fake-db.mockspec';
     { provide: StoreAppsService, useValue: {} },
     { provide: RevalidationService, useValue: {} },
     { provide: ConfigService, useValue: fakeConfig() },
+    { provide: MailService, useValue: {} },
   ],
   exports: [
     PrismaService,
     StoreAppsService,
     RevalidationService,
     ConfigService,
+    MailService,
   ],
 })
 class GlobalsModule {}
@@ -78,6 +83,10 @@ describe('ReviewsModule', () => {
       ],
     }).compile();
     expect(moduleRef.get(ReviewsService)).toBeInstanceOf(ReviewsService);
+    // M183: the mail tasks resolve without a RetentionService (optional).
+    expect(moduleRef.get(ReviewNotificationsService)).toBeInstanceOf(
+      ReviewNotificationsService,
+    );
     await moduleRef.close();
   });
 });
@@ -108,6 +117,7 @@ describe('reviews route table', () => {
         'PATCH /stores/my/reviews/:id/status',
         'PUT /stores/my/reviews/:id/reply',
         'DELETE /stores/my/reviews/:id/reply',
+        'DELETE /stores/my/reviews/:id/hold',
         'DELETE /stores/my/reviews/:id',
         'POST /stores/my/reviews/links',
       ].sort(),

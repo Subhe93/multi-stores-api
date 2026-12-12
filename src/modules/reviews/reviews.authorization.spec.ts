@@ -88,6 +88,8 @@ const ownerRoutes = (
     path: '/stores/my/reviews/links',
     body: { order_id: orderId },
   },
+  // M183: lift a moderation hold.
+  { method: 'delete', path: `/stores/my/reviews/${reviewId}/hold` },
 ];
 
 async function bootApp(h: ReviewsHarness, realThrottler = false) {
@@ -518,11 +520,19 @@ describe('reviews endpoints: authorization (HTTP)', () => {
       const before = { ...b };
       const bearer = await tokens.ownerA();
       const sign = jest.spyOn(h.tokens, 'sign');
-      const [, , status, reply, removeReply, remove, links] = ownerRoutes(
+      const [, , status, reply, removeReply, remove, links, hold] = ownerRoutes(
         b.id,
         IDS.ceciliaOrder,
       );
-      for (const route of [status, reply, removeReply, remove]) {
+      // A hold of Cecilia's pair in store B must survive owner A's call.
+      h.prisma.db.productReviewHold.push({
+        id: 'hold-b',
+        store_id: IDS.storeB,
+        customer_id: IDS.cecilia,
+        product_id: IDS.productB,
+        custom_product_id: null,
+      });
+      for (const route of [status, reply, removeReply, remove, hold]) {
         const res = await call(route, bearer).expect(404);
         expect(res.body.code).toBe('REVIEW_NOT_FOUND');
       }
@@ -530,6 +540,9 @@ describe('reviews endpoints: authorization (HTTP)', () => {
       expect(res.body.code).toBe('ORDER_NOT_FOUND');
       expect(sign).not.toHaveBeenCalled();
       expect(h.reviews().find((r) => r.id === b.id)).toEqual(before);
+      expect(h.prisma.db.productReviewHold.map((x) => x.id)).toEqual([
+        'hold-b',
+      ]);
       // The list and the badge of owner A never count store B.
       const list = await call(ownerRoutes()[0], bearer).expect(200);
       expect(list.body.items.map((i: { id: string }) => i.id)).not.toContain(
@@ -553,6 +566,26 @@ describe('reviews endpoints: authorization (HTTP)', () => {
       expect(made.body.links).toHaveLength(3);
       await call(remove, bearer).expect(200, { deleted: true });
       expect(h.reviews().map((r) => r.id)).not.toContain(a.id);
+    });
+
+    it('DELETE /:id/hold (M183): the owner lifts the hold of their own review; a non-uuid id -> 404', async () => {
+      const { a } = seedReviews();
+      h.prisma.db.productReviewHold.push({
+        id: 'hold-a',
+        store_id: IDS.storeA,
+        customer_id: IDS.anna,
+        product_id: IDS.necklace,
+        custom_product_id: null,
+      });
+      const bearer = await tokens.ownerA();
+      const hold = ownerRoutes(a.id)[7];
+      const res = await call(hold, bearer).expect(200);
+      expect(res.body).toMatchObject({ id: a.id, held: false });
+      expect(h.prisma.db.productReviewHold).toHaveLength(0);
+      // Idempotent.
+      await call(hold, bearer).expect(200);
+      const bad = await call(ownerRoutes('not-a-uuid')[7], bearer).expect(404);
+      expect(bad.body.code).toBe('REVIEW_NOT_FOUND');
     });
 
     it('approve / reply without the version the owner read, or with a stale one -> 409 REVIEW_CHANGED, nothing written', async () => {

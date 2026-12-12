@@ -23,6 +23,104 @@ const meta = { ip: '203.0.113.9' };
 
 const INVALID = { status: 401, code: 'REVIEW_LINK_INVALID' };
 
+describe('M183: link building shared with the review-request mail', () => {
+  it('createLinks answers exactly the keys and rows of before the refactor', async () => {
+    const h = buildReviews();
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    const { links } = await h.service.createLinks(IDS.ownerA, IDS.annaOrder);
+    expect(
+      links.map((l) => ({
+        ...l,
+        url: l.url.replace(/#token=.*$/, '#token=<t>'),
+        expires_at: typeof l.expires_at,
+      })),
+    ).toEqual([
+      {
+        order_item_id: IDS.annaOrderLine,
+        product_title: 'Namnhalsband',
+        url: 'https://shop.example.test/store/alpha/reviews/write#token=<t>',
+        expires_at: 'string',
+        review_status: null,
+      },
+      {
+        order_item_id: IDS.annaOrderRingLine,
+        product_title: 'Ring',
+        url: 'https://shop.example.test/store/alpha/reviews/write#token=<t>',
+        expires_at: 'string',
+        review_status: null,
+      },
+      {
+        order_item_id: IDS.annaMugLine,
+        product_title: 'Mugg',
+        url: 'https://shop.example.test/store/alpha/reviews/write#token=<t>',
+        expires_at: 'string',
+        review_status: null,
+      },
+    ]);
+    // The owner route keeps its log line (never a token).
+    const lines = log.mock.calls.map((c) => String(c[0]));
+    expect(lines).toContain(
+      `review links created: store=${A} order=${IDS.annaOrder} by=${IDS.ownerA} count=3`,
+    );
+    expect(lines.join(' ')).not.toContain('token=');
+    log.mockRestore();
+  });
+
+  it('buildOrderLinks titles follow the locale given (else the store primary rule)', async () => {
+    const h = buildReviews();
+    const store = await h.service.storeScope(A);
+    const order = await h.service.loadOrderForLinks(A, IDS.annaOrder);
+    const de = await h.service.buildOrderLinks(store!, order!, 'de');
+    expect(de.map((l) => l.product_title)).toEqual([
+      'Namenskette',
+      'Ring',
+      'Mugg',
+    ]);
+    expect(await h.service.loadOrderForLinks(IDS.storeB, IDS.annaOrder)).toBe(
+      null,
+    );
+    expect(await h.service.loadOrderForLinks(A, 'nope')).toBe(null);
+  });
+
+  it('eligibility.product has the shape of the link context product, also when not eligible', async () => {
+    const h = buildReviews();
+    const ctx = await h.service.linkContext(A, await h.linkToken());
+    const mine = await h.service.eligibility(
+      {
+        id: IDS.annaUser,
+        email: 'a@example.test',
+        role: 'CUSTOMER',
+        status: 'ACTIVE',
+        storeId: A,
+      },
+      A,
+      IDS.necklace,
+    );
+    expect(mine.product).toEqual(ctx.product);
+    // Bertil never bought the ring: not eligible, the product is still there.
+    const other = await h.service.eligibility(
+      {
+        id: IDS.bertilUser,
+        email: 'b@example.test',
+        role: 'CUSTOMER',
+        status: 'ACTIVE',
+        storeId: A,
+      },
+      A,
+      IDS.ring,
+    );
+    expect(other.eligible).toBe(false);
+    expect(Object.keys(other.product).sort()).toEqual(
+      Object.keys(ctx.product).sort(),
+    );
+    expect(other.product).toMatchObject({
+      id: IDS.ring,
+      translations: [{ locale: 'sv', title: 'Ring', slug: 'Silver-Ring' }],
+      image_url: null,
+    });
+  });
+});
+
 describe('ReviewsService: owner creates review links', () => {
   it('one link per distinct product of the order, bound to its first line', async () => {
     const h = buildReviews();

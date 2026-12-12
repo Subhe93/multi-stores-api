@@ -168,8 +168,9 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
   },
   // M171: verified-buyer product reviews (moderated in the dashboard, shown on
   // the product page, aggregateRating in the product JSON-LD). Any store
-  // type. The only setting (auto_publish) is read on the server at submit
-  // time and never reaches the storefront payload.
+  // type. Settings (server-side only, never in the storefront payload):
+  // auto_publish, request_email, request_delay_days, notify_owner (M183:
+  // review-request email to the buyer and new-review email to the owner).
   reviews: {
     key: 'reviews',
     name_key: 'reviews.name',

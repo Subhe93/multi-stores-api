@@ -200,6 +200,25 @@ describe('reviews public payload contract', () => {
       reply: null,
     });
     expect(JSON.stringify(out)).not.toContain('secret');
+    // M183: the owner-only `held` flag never reaches a public item.
+    expect(out).not.toHaveProperty('held');
+  });
+
+  it('M183: the public list items carry no held flag even under a hold', async () => {
+    const h = buildReviews();
+    h.reviews().push(
+      reviewRow({ product_id: IDS.necklace, customer_id: IDS.anna }),
+    );
+    h.prisma.db.productReviewHold.push({
+      id: 'hold-1',
+      store_id: A,
+      customer_id: IDS.anna,
+      product_id: IDS.necklace,
+      custom_product_id: null,
+    });
+    const page = await h.service.publicList(A, 'namnhalsband', 1);
+    expect(page.items).toHaveLength(1);
+    expect(JSON.stringify(page)).not.toContain('held');
   });
 
   it('review text is returned as typed (plain text; the reader escapes it)', async () => {

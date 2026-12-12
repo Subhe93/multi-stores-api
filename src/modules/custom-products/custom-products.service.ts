@@ -140,6 +140,14 @@ function sanitizeAnswer<T extends { answer: string }>(t: T): T {
   return { ...t, answer: sanitizeCreatorHtml(t.answer) ?? '' };
 }
 
+/** M183: approve / reject of a product that no longer waits for review. */
+function notPendingReview(): BadRequestException {
+  return new BadRequestException({
+    code: 'CUSTOM_PRODUCT_NOT_PENDING_REVIEW',
+    message: 'This custom product is not waiting for review.',
+  });
+}
+
 @Injectable()
 export class CustomProductsService {
   constructor(
@@ -1697,9 +1705,7 @@ export class CustomProductsService {
     const cp = await this.assertProviderOwnsBase(id, userId);
 
     if (cp.status !== ProductStatus.PENDING_REVIEW) {
-      throw new BadRequestException(
-        `Cannot approve a custom product with status ${cp.status}`,
-      );
+      throw notPendingReview();
     }
 
     const updated = await this.prisma.customProduct.update({
@@ -1745,9 +1751,7 @@ export class CustomProductsService {
     const cp = await this.assertProviderOwnsBase(id, userId);
 
     if (cp.status !== ProductStatus.PENDING_REVIEW) {
-      throw new BadRequestException(
-        `Cannot reject a custom product with status ${cp.status}`,
-      );
+      throw notPendingReview();
     }
 
     const updated = await this.prisma.customProduct.update({

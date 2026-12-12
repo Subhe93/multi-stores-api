@@ -170,7 +170,9 @@ const storeScopeSelect = {
   language_config: { select: { primary_locale: true } },
 } satisfies Prisma.StoreSelect;
 
-type StoreScope = Prisma.StoreGetPayload<{ select: typeof storeScopeSelect }>;
+export type StoreScope = Prisma.StoreGetPayload<{
+  select: typeof storeScopeSelect;
+}>;
 
 /** The order columns the eligibility rule reads. */
 const orderFactsSelect = {
@@ -194,6 +196,58 @@ const orderLineSelect = {
 
 type OrderLine = Prisma.OrderItemGetPayload<{ select: typeof orderLineSelect }>;
 
+/** An order as review-link creation reads it (owner route and M183 mail). */
+const orderForLinksSelect = {
+  ...orderFactsSelect,
+  customer_id: true,
+  hostname: true,
+  customer: {
+    select: {
+      user_id: true,
+      user: { select: { role: true, status: true, store_id: true } },
+    },
+  },
+  items: {
+    orderBy: { id: 'asc' },
+    select: {
+      ...orderLineSelect,
+      product: {
+        select: {
+          creator_id: true,
+          translations: { select: { locale: true, title: true } },
+        },
+      },
+      custom_product: {
+        select: {
+          creator_id: true,
+          translations: { select: { locale: true, title: true } },
+        },
+      },
+    },
+  },
+} satisfies Prisma.OrderSelect;
+
+export type OrderForLinks = Prisma.OrderGetPayload<{
+  select: typeof orderForLinksSelect;
+}>;
+
+/**
+ * The buyer of an order can use a review link: an ACTIVE CUSTOMER account of
+ * that very store (a link of a blocked or foreign account would never open).
+ */
+export function reviewLinkBuyerOk(
+  order: Pick<OrderForLinks, 'customer'>,
+  storeId: string,
+): boolean {
+  const buyer = order.customer?.user;
+  return (
+    !!buyer &&
+    buyer.role === UserRole.CUSTOMER &&
+    buyer.status === UserStatus.ACTIVE &&
+    buyer.store_id === storeId
+  );
+}
+
 function isUniqueViolation(err: unknown): boolean {
   return (
     err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
@@ -209,6 +263,31 @@ const HONEYPOT_ANSWER: SubmitReviewResult = {
   id: null,
   status: ProductReviewStatus.PENDING,
 };
+
+/** A row whose customer + product pair a moderation hold can cover. */
+interface HoldKeyRow {
+  customer: { id: string };
+  product: { id: string } | null;
+  custom_product: { id: string } | null;
+}
+
+function holdKey(
+  customerId: string,
+  productId: string | null,
+  customProductId: string | null,
+): string {
+  return customProductId
+    ? `${customerId}:custom:${customProductId}`
+    : `${customerId}:product:${productId ?? ''}`;
+}
+
+function holdKeyOfRow(row: HoldKeyRow): string {
+  return holdKey(
+    row.customer.id,
+    row.product?.id ?? null,
+    row.custom_product?.id ?? null,
+  );
+}
 
 @Injectable()
 export class ReviewsService {
@@ -232,6 +311,14 @@ export class ReviewsService {
     });
     if (!store) throw errors.storeNotFound();
     return store;
+  }
+
+  /** The store scope by id, null when unknown (M183 mail tasks). */
+  async storeScope(storeId: string): Promise<StoreScope | null> {
+    return this.prisma.store.findUnique({
+      where: { id: storeId },
+      select: storeScopeSelect,
+    });
   }
 
   /** The store of the signed-in creator (never a store id from the request). */
@@ -446,7 +533,7 @@ export class ReviewsService {
     const store = await this.storeById(storeId);
     if (!UUID_RE.test(productId ?? '')) throw errors.productNotFound();
     const target = await this.targetById(store, productId);
-    const [order, review] = await Promise.all([
+    const [order, review, product] = await Promise.all([
       this.prisma.order.findFirst(
         eligibleLineQuery(store.id, customer.id, target),
       ),
@@ -458,6 +545,7 @@ export class ReviewsService {
         },
         select: ownReviewSelect,
       }),
+      this.productContext(store, target),
     ]);
     const eligible = !!order?.items[0];
     return {
@@ -468,6 +556,38 @@ export class ReviewsService {
         customer.last_name,
       ),
       review: review ? toOwnReview(review) : null,
+      product,
+    };
+  }
+
+  /**
+   * The product facts a review form shows (title / slug per locale, image),
+   * shared by the link context and the signed-in eligibility answer. 404
+   * REVIEW_PRODUCT_NOT_FOUND when it no longer belongs to the store.
+   */
+  private async productContext(
+    store: StoreScope,
+    target: ReviewTarget,
+  ): Promise<ReviewLinkContext['product']> {
+    const product =
+      target.kind === 'product'
+        ? await this.prisma.product.findFirst({
+            where: { id: target.id, creator_id: store.creator_id },
+            select: reviewProductSelect,
+          })
+        : await this.prisma.customProduct.findFirst({
+            where: { id: target.id, creator_id: store.creator_id },
+            select: reviewCustomProductSelect,
+          });
+    if (!product) throw errors.productNotFound();
+    return {
+      id: product.id,
+      translations: product.translations.map((t) => ({
+        locale: t.locale,
+        title: t.title,
+        slug: t.slug,
+      })),
+      image_url: productImageUrl(product),
     };
   }
 
@@ -633,15 +753,7 @@ export class ReviewsService {
   ): Promise<ReviewLinkContext> {
     const link = await this.resolveLink(storeId, token);
     const [product, review] = await Promise.all([
-      link.target.kind === 'product'
-        ? this.prisma.product.findFirst({
-            where: { id: link.target.id, creator_id: link.store.creator_id },
-            select: reviewProductSelect,
-          })
-        : this.prisma.customProduct.findFirst({
-            where: { id: link.target.id, creator_id: link.store.creator_id },
-            select: reviewCustomProductSelect,
-          }),
+      this.productContext(link.store, link.target),
       this.prisma.productReview.findFirst({
         where: {
           store_id: link.store.id,
@@ -651,17 +763,8 @@ export class ReviewsService {
         select: ownReviewSelect,
       }),
     ]);
-    if (!product) throw errors.productNotFound();
     return {
-      product: {
-        id: product.id,
-        translations: product.translations.map((t) => ({
-          locale: t.locale,
-          title: t.title,
-          slug: t.slug,
-        })),
-        image_url: productImageUrl(product),
-      },
+      product,
       display_name_suggestion: displayNameSuggestion(
         link.customer.first_name,
         link.customer.last_name,
@@ -979,8 +1082,11 @@ export class ReviewsService {
     };
     for (const g of groups) counts[g.status] = g._count._all;
     const locale = this.primaryLocale(store);
+    const held = await this.heldKeys(store.id, rows);
     return {
-      items: rows.map((row) => toOwnerReview(row, locale)),
+      items: rows.map((row) =>
+        toOwnerReview(row, locale, held.has(holdKeyOfRow(row))),
+      ),
       total,
       page,
       limit,
@@ -1028,7 +1134,56 @@ export class ReviewsService {
       select: ownerReviewSelect,
     });
     if (!row) throw errors.reviewNotFound();
-    return toOwnerReview(row, this.primaryLocale(store));
+    const held = await this.heldKeys(store.id, [row]);
+    return toOwnerReview(
+      row,
+      this.primaryLocale(store),
+      held.has(holdKeyOfRow(row)),
+    );
+  }
+
+  /**
+   * The moderation holds among the customer + product pairs of `rows`, as
+   * `customer:product|custom` keys (one query).
+   */
+  private async heldKeys(
+    storeId: string,
+    rows: readonly HoldKeyRow[],
+  ): Promise<Set<string>> {
+    const customers = [...new Set(rows.map((r) => r.customer.id))];
+    if (customers.length === 0) return new Set();
+    const holds = await this.prisma.productReviewHold.findMany({
+      where: { store_id: storeId, customer_id: { in: customers } },
+      select: { customer_id: true, product_id: true, custom_product_id: true },
+    });
+    return new Set(
+      holds.map((h) =>
+        holdKey(h.customer_id, h.product_id, h.custom_product_id),
+      ),
+    );
+  }
+
+  /**
+   * DELETE /stores/my/reviews/:id/hold (M183): the owner trusts this
+   * customer's reviews of the product again, so their next review follows
+   * `auto_publish`. Idempotent; 404 REVIEW_NOT_FOUND for a review of another
+   * store. Nothing public changes (no revalidation).
+   */
+  async clearHold(userId: string, reviewId: string): Promise<OwnerReview> {
+    const store = await this.storeOfOwner(userId);
+    const row = await this.ownerRow(store, reviewId);
+    await this.prisma.productReviewHold.deleteMany({
+      where: {
+        store_id: store.id,
+        customer_id: row.customer_id,
+        product_id: row.product_id,
+        custom_product_id: row.custom_product_id,
+      },
+    });
+    this.logger.log(
+      `review hold cleared: store=${store.id} review=${row.id} by=${userId}`,
+    );
+    return this.ownerView(store, row.id);
   }
 
   /**
@@ -1171,49 +1326,48 @@ export class ReviewsService {
     if (!(await this.storeApps.isEnabled(store.id, REVIEWS_APP_KEY))) {
       throw errors.notEnabled();
     }
-    const order = await this.prisma.order.findFirst({
-      where: { id: orderId, store_id: store.id },
-      select: {
-        ...orderFactsSelect,
-        customer_id: true,
-        hostname: true,
-        customer: {
-          select: {
-            user_id: true,
-            user: { select: { role: true, status: true, store_id: true } },
-          },
-        },
-        items: {
-          orderBy: { id: 'asc' },
-          select: {
-            ...orderLineSelect,
-            product: {
-              select: {
-                creator_id: true,
-                translations: { select: { locale: true, title: true } },
-              },
-            },
-            custom_product: {
-              select: {
-                creator_id: true,
-                translations: { select: { locale: true, title: true } },
-              },
-            },
-          },
-        },
-      },
-    });
+    const order = await this.loadOrderForLinks(store.id, orderId);
     if (!order) throw errors.orderNotFound();
-    const buyer = order.customer.user;
-    // A link of a blocked (or foreign) account would never open.
-    const buyerOk =
-      buyer.role === UserRole.CUSTOMER &&
-      buyer.status === UserStatus.ACTIVE &&
-      buyer.store_id === store.id;
-    if (!buyerOk || !isReviewEligibleOrder(order, store.id)) {
+    if (
+      !reviewLinkBuyerOk(order, store.id) ||
+      !isReviewEligibleOrder(order, store.id)
+    ) {
       throw errors.orderNotEligible();
     }
+    const links = await this.buildOrderLinks(
+      store,
+      order,
+      this.primaryLocale(store),
+    );
+    this.logger.log(
+      `review links created: store=${store.id} order=${order.id} by=${userId} count=${links.length}`,
+    );
+    return { links };
+  }
 
+  /** An order of the store as link creation reads it (null when unknown). */
+  async loadOrderForLinks(
+    storeId: string,
+    orderId: string,
+  ): Promise<OrderForLinks | null> {
+    if (!UUID_RE.test(orderId ?? '')) return null;
+    return this.prisma.order.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: orderForLinksSelect,
+    });
+  }
+
+  /**
+   * One signed review link per distinct product of the order (the first line
+   * of each), with the buyer's review status of it and the product title in
+   * `locale`. The caller has checked the buyer and the order. Shared by the
+   * owner route and the M183 review-request mail.
+   */
+  async buildOrderLinks(
+    store: StoreScope,
+    order: OrderForLinks,
+    locale: string | null,
+  ): Promise<ReviewLinkRow[]> {
     const lines = this.distinctLines(store, order.items);
     const statuses = await this.statusByTarget(
       store.id,
@@ -1221,7 +1375,6 @@ export class ReviewsService {
       lines.map((l) => l.target),
     );
     const origin = await this.linkOrigin(store, order.hostname);
-    const locale = this.primaryLocale(store);
     const links: ReviewLinkRow[] = [];
     for (const line of lines) {
       const item = order.items.find((i) => i.id === line.order_item_id);
@@ -1244,10 +1397,7 @@ export class ReviewsService {
           statuses.get(`${line.target.kind}:${line.target.id}`) ?? null,
       });
     }
-    this.logger.log(
-      `review links created: store=${store.id} order=${order.id} by=${userId} count=${links.length}`,
-    );
-    return { links };
+    return links;
   }
 
   /**
