@@ -4716,6 +4716,7 @@ model BlogPostTag {
 
   @@id([post_id, tag_id])
   @@index([tag_id])
+  @@index([store_id, tag_id])
 }
 
 // Related products shown under the post. Target is product_id XOR

@@ -186,6 +186,9 @@ CREATE UNIQUE INDEX "BlogTagTranslation_store_id_locale_slug_key" ON "BlogTagTra
 CREATE INDEX "BlogPostTag_tag_id_idx" ON "BlogPostTag"("tag_id");
 
 -- CreateIndex
+CREATE INDEX "BlogPostTag_store_id_tag_id_idx" ON "BlogPostTag"("store_id", "tag_id");
+
+-- CreateIndex
 CREATE INDEX "BlogPostProduct_product_id_idx" ON "BlogPostProduct"("product_id");
 
 -- CreateIndex
