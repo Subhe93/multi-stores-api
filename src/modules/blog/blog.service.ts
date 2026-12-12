@@ -16,7 +16,11 @@ import {
   type BlogPathMove,
   type LocaleSlug,
 } from '../../common/slug/slug-moves';
-import { BlogStoreService, type BlogStoreScope } from './blog-store.service';
+import {
+  BlogStoreService,
+  blogResourcePaths,
+  type BlogStoreScope,
+} from './blog-store.service';
 import { BlogTagsService, assertFresh } from './blog-tags.service';
 import { BlogCategoriesService } from './blog-categories.service';
 import { resolveBlogSlug } from './blog-slugs';
@@ -298,9 +302,11 @@ export class BlogService {
     });
     if (count >= BLOG_LIMITS.posts_per_store) throw blogErrors.limit('POST');
     const id = randomUUID();
+    let createdTags: string[] = [];
     await withSlugRetry(() =>
       this.prisma.$transaction(async (tx) => {
         const tagIds = await this.tags.resolveInputs(tx, scope, dto.tags ?? []);
+        createdTags = tagIds.createdIds;
         await tx.blogPost.create({
           data: {
             id,
@@ -317,6 +323,7 @@ export class BlogService {
         await this.writeChildren(tx, scope, id, clean, tagIds.ids, []);
       }),
     );
+    await this.tags.releaseCreated(scope, createdTags);
     return this.toOwner(scope, await this.load(this.prisma, scope.id, id));
   }
 
@@ -343,9 +350,11 @@ export class BlogService {
         throw blogErrors.primaryRequired();
       primary.is_published = true;
     }
+    let createdTags: string[] = [];
     await withSlugRetry(() =>
       this.prisma.$transaction(async (tx) => {
         const tagIds = await this.tags.resolveInputs(tx, scope, dto.tags ?? []);
+        createdTags = tagIds.createdIds;
         const updated = await tx.blogPost.updateMany({
           where: {
             id: postId,
@@ -391,6 +400,7 @@ export class BlogService {
         }
       }),
     );
+    await this.tags.releaseCreated(scope, createdTags);
     if (wasPublic) {
       // New public slugs may have been old-URL redirect sources.
       const fresh = await this.load(this.prisma, scope.id, postId);
@@ -964,12 +974,7 @@ function publicSlugs(
 
 /** Every storefront path of the given translations (prefixed + unprefixed). */
 function postPaths(primary: string, list: readonly LocaleSlug[]): string[] {
-  const out = new Set<string>();
-  for (const t of list) {
-    out.add(blogPostPath(t.slug, t.locale === primary ? null : t.locale));
-    out.add(blogPostPath(t.slug, null));
-  }
-  return [...out];
+  return blogResourcePaths('post', primary, list);
 }
 
 /** `blog|none|category:<id>|product:<id>`; default `blog` (D17). */

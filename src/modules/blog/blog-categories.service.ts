@@ -124,8 +124,16 @@ export class BlogCategoriesService {
         }
       }),
     );
+    const row = await this.ownerOne(scope.id, id);
+    // A slug taken over from a deleted / renamed category is served again.
+    await this.store.releaseResourcePaths(
+      scope.id,
+      'category',
+      row.translations,
+      scope.primary,
+    );
     await this.store.revalidate(scope.id);
-    return this.ownerOne(scope.id, id);
+    return row;
   }
 
   async update(
@@ -231,8 +239,15 @@ export class BlogCategoriesService {
         );
       }),
     );
+    const row = await this.ownerOne(scope.id, categoryId);
+    await this.store.releaseResourcePaths(
+      scope.id,
+      'category',
+      row.translations,
+      scope.primary,
+    );
     await this.store.revalidate(scope.id);
-    return this.ownerOne(scope.id, categoryId);
+    return row;
   }
 
   /** PUT /categories/order: `ids` must be exactly the children of `parent_id`. */

@@ -1079,8 +1079,11 @@ export class BlogPublicService {
     // Tags: per locale, public posts carrying the tag.
     const tagPosts = new Map<string, (typeof rows)[number][]>();
     for (const r of rows)
-      for (const t of r.tags)
-        tagPosts.set(t.tag_id, [...(tagPosts.get(t.tag_id) ?? []), r]);
+      for (const t of r.tags) {
+        const list = tagPosts.get(t.tag_id);
+        if (list) list.push(r);
+        else tagPosts.set(t.tag_id, [r]);
+      }
     const tagIds = [...tagPosts.keys()]
       .sort(
         (a, b) =>
@@ -1098,10 +1101,16 @@ export class BlogPublicService {
           select: { tag_id: true, locale: true, slug: true },
         })
       : [];
+    const rowsByTag = new Map<string, typeof tagRows>();
+    for (const t of tagRows) {
+      const list = rowsByTag.get(t.tag_id);
+      if (list) list.push(t);
+      else rowsByTag.set(t.tag_id, [t]);
+    }
     const tags = tagIds.flatMap((id) => {
       const list = tagPosts.get(id)!;
       const slugs: Record<string, string> = {};
-      for (const t of tagRows.filter((x) => x.tag_id === id))
+      for (const t of rowsByTag.get(id) ?? [])
         if (list.some((r) => localesOf(r).includes(t.locale)))
           slugs[t.locale] = t.slug;
       if (!Object.keys(slugs).length) return [];

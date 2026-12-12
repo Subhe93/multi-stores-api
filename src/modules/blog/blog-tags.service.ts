@@ -155,7 +155,14 @@ export class BlogTagsService {
         });
       })
       .catch((err) => this.rethrowRace(err, clean[0].locale));
-    return this.ownerTag(scope.id, id);
+    const row = await this.ownerTag(scope.id, id);
+    await this.store.releaseResourcePaths(
+      scope.id,
+      'tag',
+      row.translations,
+      scope.primary,
+    );
+    return row;
   }
 
   async update(
@@ -245,8 +252,29 @@ export class BlogTagsService {
         );
       })
       .catch((err) => this.rethrowRace(err, clean[0].locale));
+    const row = await this.ownerTag(scope.id, tagId);
+    // A slug taken over from a deleted / renamed tag is served again.
+    await this.store.releaseResourcePaths(
+      scope.id,
+      'tag',
+      row.translations,
+      scope.primary,
+    );
     if (touched) await this.store.revalidate(scope.id);
-    return this.ownerTag(scope.id, tagId);
+    return row;
+  }
+
+  /** Releases old redirects from the paths of tags created on the fly. */
+  async releaseCreated(
+    scope: BlogStoreScope,
+    tagIds: readonly string[],
+  ): Promise<void> {
+    if (!tagIds.length) return;
+    const rows = await this.prisma.blogTagTranslation.findMany({
+      where: { store_id: scope.id, tag_id: { in: [...tagIds] } },
+      select: { locale: true, slug: true },
+    });
+    await this.store.releaseResourcePaths(scope.id, 'tag', rows, scope.primary);
   }
 
   async remove(userId: string, tagId: string): Promise<{ deleted: true }> {
@@ -300,8 +328,9 @@ export class BlogTagsService {
     tx: Prisma.TransactionClient,
     scope: BlogStoreScope,
     inputs: readonly BlogTagInput[],
-  ): Promise<{ ids: string[]; created: number }> {
+  ): Promise<{ ids: string[]; created: number; createdIds: string[] }> {
     const ids: string[] = [];
+    const createdIds: string[] = [];
     let created = 0;
     const known = new Set<string>();
     for (const input of inputs) {
@@ -319,7 +348,10 @@ export class BlogTagsService {
       } else if ('new_name' in input) {
         const r = await this.tagByName(tx, scope, input.new_name, input.locale);
         id = r.id;
-        if (r.created) created++;
+        if (r.created) {
+          created++;
+          createdIds.push(r.id);
+        }
       } else {
         throw blogErrors.tagInvalid();
       }
@@ -328,7 +360,7 @@ export class BlogTagsService {
       ids.push(id);
     }
     if (ids.length > BLOG_LIMITS.tags_per_post) throw blogErrors.tooManyTags();
-    return { ids, created };
+    return { ids, created, createdIds };
   }
 
   private async tagByName(

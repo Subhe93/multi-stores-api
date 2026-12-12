@@ -255,6 +255,7 @@ export function buildBlog(
   const schedule = new BlogScheduleService(
     p,
     revalidation as unknown as RevalidationService,
+    store,
   );
   /** All redirect moves written so far, flattened. */
   const moves = () =>

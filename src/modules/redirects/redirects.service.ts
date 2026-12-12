@@ -801,39 +801,65 @@ export class RedirectsService {
       select: { available: true, enabled: true },
     });
     if (!app?.available || !app.enabled) return;
+    // One query per target kind (a bulk upload checks up to
+    // BULK_REDIRECT_MAX_ROWS paths): the slugs in use, then a match per path.
+    const formsOf = (target: BlogLiveTarget) => [
+      ...new Set(
+        slugForms(
+          paths
+            .filter((p) => p.target === target && p.slug)
+            .map((p) => p.slug as string),
+        ),
+      ),
+    ];
+    const postForms = formsOf('post');
+    const categoryForms = formsOf('category');
+    const tagForms = formsOf('tag');
     const now = new Date();
+    const none: Promise<{ slug: string }[]> = Promise.resolve([]);
+    const [posts, categories, tags] = await Promise.all([
+      postForms.length
+        ? db.blogPostTranslation.findMany({
+            where: {
+              store_id: storeId,
+              slug: { in: postForms },
+              is_published: true,
+              title: { not: '' },
+              body: { not: '' },
+              post: {
+                status: { in: ['PUBLISHED', 'SCHEDULED'] },
+                published_at: { lte: now },
+              },
+            },
+            select: { slug: true },
+          })
+        : none,
+      categoryForms.length
+        ? db.blogCategoryTranslation.findMany({
+            where: { store_id: storeId, slug: { in: categoryForms } },
+            select: { slug: true },
+          })
+        : none,
+      tagForms.length
+        ? db.blogTagTranslation.findMany({
+            where: { store_id: storeId, slug: { in: tagForms } },
+            select: { slug: true },
+          })
+        : none,
+    ]);
+    const used: Record<Exclude<BlogLiveTarget, 'index'>, Set<string>> = {
+      post: new Set(posts.map((r) => r.slug)),
+      category: new Set(categories.map((r) => r.slug)),
+      tag: new Set(tags.map((r) => r.slug)),
+    };
     for (const p of paths) {
       if (p.target === 'index') {
         out.set(p.path, 'blog');
         continue;
       }
-      const forms = slugForms([p.slug as string]);
-      const hit =
-        p.target === 'post'
-          ? await db.blogPostTranslation.findFirst({
-              where: {
-                store_id: storeId,
-                slug: { in: forms },
-                is_published: true,
-                title: { not: '' },
-                body: { not: '' },
-                post: {
-                  status: { in: ['PUBLISHED', 'SCHEDULED'] },
-                  published_at: { lte: now },
-                },
-              },
-              select: { id: true },
-            })
-          : p.target === 'category'
-            ? await db.blogCategoryTranslation.findFirst({
-                where: { store_id: storeId, slug: { in: forms } },
-                select: { id: true },
-              })
-            : await db.blogTagTranslation.findFirst({
-                where: { store_id: storeId, slug: { in: forms } },
-                select: { id: true },
-              });
-      if (hit) out.set(p.path, 'blog');
+      const have = used[p.target];
+      if (slugForms([p.slug as string]).some((f) => have.has(f)))
+        out.set(p.path, 'blog');
     }
   }
 

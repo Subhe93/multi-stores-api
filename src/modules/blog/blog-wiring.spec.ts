@@ -248,21 +248,21 @@ describe('redirects: blog paths are live content (M184 §6.4)', () => {
   });
 
   function build(app: { available: boolean; enabled: boolean } | null) {
+    // Batched lookups: one findMany per kind returning the slugs in use.
+    const slugsIn =
+      (have: string[]) => (a: { where: { slug: { in: string[] } } }) =>
+        Promise.resolve(
+          a.where.slug.in
+            .filter((s) => have.includes(s))
+            .map((slug) => ({
+              slug,
+            })),
+        );
     const prisma = {
       storeApp: { findUnique: jest.fn(() => Promise.resolve(app)) },
-      blogPostTranslation: {
-        findFirst: jest.fn((a: { where: { slug: { in: string[] } } }) =>
-          Promise.resolve(a.where.slug.in.includes('hej') ? { id: 'x' } : null),
-        ),
-      },
-      blogCategoryTranslation: {
-        findFirst: jest.fn((a: { where: { slug: { in: string[] } } }) =>
-          Promise.resolve(
-            a.where.slug.in.includes('mode') ? { id: 'c' } : null,
-          ),
-        ),
-      },
-      blogTagTranslation: { findFirst: jest.fn(() => Promise.resolve(null)) },
+      blogPostTranslation: { findMany: jest.fn(slugsIn(['hej', 'tva'])) },
+      blogCategoryTranslation: { findMany: jest.fn(slugsIn(['mode'])) },
+      blogTagTranslation: { findMany: jest.fn(slugsIn([])) },
     };
     return {
       prisma,
@@ -287,7 +287,7 @@ describe('redirects: blog paths are live content (M184 §6.4)', () => {
     ]);
     expect(live.get('/blog')).toBe('blog');
     const postWhere = (
-      prisma.blogPostTranslation.findFirst.mock.calls[0] as unknown[]
+      prisma.blogPostTranslation.findMany.mock.calls[0] as unknown[]
     )[0] as {
       where: Record<string, unknown>;
     };
@@ -295,6 +295,18 @@ describe('redirects: blog paths are live content (M184 §6.4)', () => {
       store_id: IDS.storeA,
       is_published: true,
     });
+    // One query per kind however many paths (review: no N+1 on bulk uploads).
+    const many = build({ available: true, enabled: true });
+    const bulk = Array.from({ length: 50 }, (_, i) => `/blog/post-${i}`);
+    const res = await many.svc.liveContentAt(IDS.storeA, [
+      ...bulk,
+      '/blog/tva',
+      '/sv/blog/tag/y',
+    ]);
+    expect([...res.keys()]).toEqual(['/blog/tva']);
+    expect(many.prisma.blogPostTranslation.findMany).toHaveBeenCalledTimes(1);
+    expect(many.prisma.blogTagTranslation.findMany).toHaveBeenCalledTimes(1);
+    expect(many.prisma.blogCategoryTranslation.findMany).not.toHaveBeenCalled();
     for (const off of [
       null,
       { available: true, enabled: false },

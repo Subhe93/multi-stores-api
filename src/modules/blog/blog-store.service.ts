@@ -2,7 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma, StoreType } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RevalidationService } from '../../common/revalidation/revalidation.service';
-import type { BlogPathMove } from '../../common/slug/slug-moves';
+import {
+  blogPath,
+  type BlogPathKind,
+  type BlogPathMove,
+} from '../../common/slug/slug-moves';
 import { RedirectsService } from '../redirects/redirects.service';
 import { StoreAppsService } from '../store-apps/store-apps.service';
 import { publicPostWhere, publicTranslationWhere } from './blog-visibility';
@@ -148,6 +152,40 @@ export class BlogStoreService {
       localePrefixes: false,
     });
   }
+
+  /**
+   * Releases every storefront path of the given translations of one kind
+   * (prefixed and unprefixed form). Used whenever a slug starts to be served:
+   * an old SLUG_CHANGE / removal redirect from that path would otherwise
+   * shadow the resource (the proxy runs redirects before routing). `primary`
+   * is read from the store when not given.
+   */
+  async releaseResourcePaths(
+    storeId: string,
+    kind: BlogPathKind,
+    list: readonly { locale: string; slug: string }[],
+    primary?: string,
+  ): Promise<void> {
+    if (!list.length) return;
+    const p =
+      primary ?? (await this.redirects.storeLocales(storeId)).primary_locale;
+    await this.releasePaths(storeId, blogResourcePaths(kind, p, list));
+  }
+}
+
+/** Every storefront path of the given translations (prefixed + unprefixed). */
+export function blogResourcePaths(
+  kind: BlogPathKind,
+  primary: string,
+  list: readonly { locale: string; slug: string }[],
+): string[] {
+  const out = new Set<string>();
+  for (const t of list) {
+    if (!t.slug) continue;
+    out.add(blogPath(kind, t.slug, t.locale === primary ? null : t.locale));
+    out.add(blogPath(kind, t.slug, null));
+  }
+  return [...out];
 }
 
 function filterServed(
