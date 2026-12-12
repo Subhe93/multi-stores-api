@@ -103,6 +103,8 @@ function setup(
 
   const clock = { now: NOW };
   const sent: Sent[] = [];
+  // `outcome.ok = false` makes the next sends fail (FAILED EmailLog row).
+  const outcome = { ok: true };
   const mail = {
     send: jest.fn((args: Sent) => {
       sent.push(args);
@@ -112,9 +114,10 @@ function setup(
         store_id: args.storeId ?? null,
         event: args.event ?? null,
         order_id: args.orderId ?? null,
+        status: outcome.ok ? 'SENT' : 'FAILED',
         created_at: clock.now,
       });
-      return Promise.resolve({ sent: true });
+      return Promise.resolve({ sent: outcome.ok });
     }),
     emailLogoUrl: jest.fn((url: string | null | undefined) =>
       Promise.resolve(url ? `https://api.example.test${url}` : undefined),
@@ -139,7 +142,7 @@ function setup(
     h.service,
     retention as unknown as RetentionService,
   );
-  return { h, db, svc, mail, sent, clock, tasks, retention };
+  return { h, db, svc, mail, sent, clock, tasks, retention, outcome };
 }
 
 type World = ReturnType<typeof setup>;
@@ -360,6 +363,18 @@ describe('ReviewNotificationsService: review request (A1)', () => {
     expect(w.sent[0].text).toContain(REVIEW_REQUEST_TEXT.ku.title);
   });
 
+  it('M183 review fix: a paused or suspended store sends nothing and claims nothing', async () => {
+    for (const status of ['PAUSED', 'SUSPENDED']) {
+      const w = setup();
+      w.db.store.find((s) => s.id === A)!.status = status;
+      deliver(w, IDS.annaOrder, 7 * DAY + HOUR);
+      const res = await w.svc.runRequestEmails(NOW);
+      expect(res.purged).toBe(0);
+      expect(w.sent).toHaveLength(0);
+      expect(marker(w, IDS.annaOrder)).toBeNull();
+    }
+  });
+
   it('dryRun counts and claims nothing', async () => {
     const w = setup();
     deliver(w, IDS.annaOrder, 7 * DAY + HOUR);
@@ -489,6 +504,23 @@ describe('ReviewNotificationsService: owner notification (A2)', () => {
     const quiet = await w.svc.runOwnerNotify(w.clock.now);
     expect(quiet.details!.nothingNew).toBe(1);
     expect(w.sent).toHaveLength(2);
+  });
+
+  it('M183 review fix: a failed owner mail is not the watermark; the next hour announces the same reviews', async () => {
+    const w = setup({ settings: {} });
+    pending(w, 10 * 60 * 1000, { display_name: 'Lost?' });
+    w.outcome.ok = false;
+    const failed = await w.svc.runOwnerNotify(NOW);
+    expect(failed.details!.notSent).toBe(1);
+    expect(w.sent).toHaveLength(1);
+
+    w.outcome.ok = true;
+    w.clock.now = new Date(NOW.getTime() + HOUR);
+    const retry = await w.svc.runOwnerNotify(w.clock.now);
+    expect(retry.purged).toBe(1);
+    expect(w.sent).toHaveLength(2);
+    expect(w.sent[1].subject).toContain('(1)');
+    expect(w.sent[1].text).toContain('Lost?');
   });
 
   it('notify_owner false -> nothing', async () => {

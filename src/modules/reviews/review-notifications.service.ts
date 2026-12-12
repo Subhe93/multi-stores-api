@@ -5,7 +5,12 @@ import {
   type OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { OrderStatus, ProductReviewStatus } from '@prisma/client';
+import {
+  EmailLogStatus,
+  OrderStatus,
+  ProductReviewStatus,
+  StoreStatus,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import {
@@ -174,6 +179,13 @@ export class ReviewNotificationsService implements OnModuleInit {
     result: RetentionTaskResult,
     bump: Bump,
   ): Promise<void> {
+    // Only a LIVE store is public: a paused or suspended store sends no
+    // request (its links would open a storefront that is not served).
+    const live = await this.prisma.store.findFirst({
+      where: { id: storeId, status: StoreStatus.LIVE },
+      select: { id: true },
+    });
+    if (!live) return;
     const to = new Date(now.getTime() - delayDays * DAY_MS);
     const from = new Date(to.getTime() - REVIEW_REQUEST_CATCHUP_MS);
     const orders = await this.prisma.order.findMany({
@@ -339,7 +351,13 @@ export class ReviewNotificationsService implements OnModuleInit {
     bump: Bump,
   ): Promise<boolean> {
     const last = await this.prisma.emailLog.findFirst({
-      where: { store_id: storeId, event: REVIEW_PENDING_OWNER_EVENT },
+      // Only a delivered mail is the watermark: a FAILED / SKIPPED attempt
+      // must not swallow the reviews it was about.
+      where: {
+        store_id: storeId,
+        event: REVIEW_PENDING_OWNER_EVENT,
+        status: EmailLogStatus.SENT,
+      },
       orderBy: { created_at: 'desc' },
       select: { created_at: true },
     });

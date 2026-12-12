@@ -533,6 +533,7 @@ export function seedWorld(): FakeDb {
       store_type: 'MARKETPLACE',
       custom_domain: null,
       is_active: true,
+      status: 'LIVE',
     },
     {
       id: IDS.storeB,
@@ -541,6 +542,7 @@ export function seedWorld(): FakeDb {
       store_type: 'INDEPENDENT',
       custom_domain: null,
       is_active: true,
+      status: 'LIVE',
     },
   );
   db.storeLanguageConfig.push(
