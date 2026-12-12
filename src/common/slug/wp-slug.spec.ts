@@ -206,6 +206,8 @@ describe('uniqueness domains', () => {
     for (const [base, out] of [
       ['cart', 'cart-2'],
       ['products', 'products-2'],
+      // M184: the blog app's root route.
+      ['blog', 'blog-2'],
       ['sv', 'sv-2'],
       ['feed', 'feed-2'],
       ['2024', '2024-2'],
@@ -222,6 +224,7 @@ describe('uniqueness domains', () => {
     expect(await uniqueStaticPageSlug(db, 's1', 'about')).toBe('about-2');
     expect(await uniqueStaticPageSlug(db, 's1', 'about', 'l1')).toBe('about');
     expect(isReservedPageSlug('Cart')).toBe(true);
+    expect(isReservedPageSlug('Blog')).toBe(true);
   });
 
   it('platform categories: global, no reserved list', async () => {

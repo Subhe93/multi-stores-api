@@ -306,6 +306,22 @@ export const MEDIA_USAGE_SOURCES: readonly MediaUsageSource[] = [
     (storeId) => Prisma.sql`
       SELECT pft."definition"::text AS t FROM "PersonalizationFieldTemplate" pft
       WHERE pft."store_id" = ${storeId}`,
+  ), // ── Blog app (M184) ──────────────────────────────────────────────────────
+  src(
+    'BlogPost.cover_url',
+    'BlogPost',
+    'store',
+    (storeId) => Prisma.sql`
+      SELECT bp."cover_url" AS t FROM "BlogPost" bp
+      WHERE bp."store_id" = ${storeId}`,
+  ),
+  src(
+    'BlogPostTranslation.body',
+    'BlogPostTranslation',
+    'store',
+    (storeId) => Prisma.sql`
+      SELECT bpt."body" AS t FROM "BlogPostTranslation" bpt
+      WHERE bpt."store_id" = ${storeId}`,
   ),
 ];
 

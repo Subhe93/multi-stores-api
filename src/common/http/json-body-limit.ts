@@ -32,13 +32,15 @@ export const LARGE_JSON_BODY_LIMIT_BYTES = 2 * 1024 * 1024;
 
 /**
  * Path prefixes (global `api` prefix included) that get the larger limit:
- * product and custom-product writes, and the HTML translation route, whose
- * body is one description.
+ * product and custom-product writes, the HTML translation route, whose
+ * body is one description, and the blog owner routes (M184: a post carries
+ * the body of every locale, seven x 100 000 characters).
  */
 export const LARGE_JSON_BODY_PATHS: readonly string[] = [
   '/api/products',
   '/api/custom-products',
   '/api/translations/translate-html',
+  '/api/stores/my/blog',
 ];
 
 const LARGE_BODY_METHODS = new Set(['POST', 'PUT', 'PATCH']);

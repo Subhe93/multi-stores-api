@@ -10,14 +10,20 @@ import { SUPPORTED_LOCALES } from '../markets/market.types';
 //               non-INDEPENDENT stores), any translation slug;
 // - collection: `/collections/<root>/<child>/<self>`;
 // - root page:  `/<slug>` (legacy static page or builder STATIC/LANDING).
+// - blog (M184, app `blog` on): `/blog`, `/blog/feed`, `/blog/<post>`,
+//               `/blog/category/<slug>`, `/blog/tag/<slug>`.
 // Each may carry a `/<locale>/` prefix.
 
-export type LiveContentKind = 'product' | 'collection' | 'page';
+export type LiveContentKind = 'product' | 'collection' | 'page' | 'blog';
+
+/** What a blog path addresses (the index and the feed have no slug). */
+export type BlogLiveTarget = 'index' | 'post' | 'category' | 'tag';
 
 export type LivePathCandidate =
   | { kind: 'product'; slug: string }
   | { kind: 'collection'; segments: string[] }
-  | { kind: 'page'; slug: string };
+  | { kind: 'page'; slug: string }
+  | { kind: 'blog'; target: BlogLiveTarget; slug: string | null };
 
 const LOCALE_PREFIXES = new Set<string>(SUPPORTED_LOCALES);
 
@@ -44,6 +50,18 @@ export function livePathCandidate(
   }
   if (segs[0] === 'products') {
     return segs.length === 2 ? { kind: 'product', slug: segs[1] } : null;
+  }
+  if (segs[0] === 'blog') {
+    if (segs.length === 1) return { kind: 'blog', target: 'index', slug: null };
+    if (segs.length === 2) {
+      if (segs[1] === 'feed')
+        return { kind: 'blog', target: 'index', slug: null };
+      if (segs[1] === 'category' || segs[1] === 'tag') return null;
+      return { kind: 'blog', target: 'post', slug: segs[1] };
+    }
+    if (segs.length === 3 && (segs[1] === 'category' || segs[1] === 'tag'))
+      return { kind: 'blog', target: segs[1], slug: segs[2] };
+    return null;
   }
   if (segs[0] === 'collections') {
     return segs.length >= 2

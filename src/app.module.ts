@@ -60,6 +60,7 @@ import { DesignerModule } from './modules/designer/designer.module';
 import { OpsModule } from './modules/ops/ops.module';
 import { FeedsModule } from './modules/feeds/feeds.module';
 import { ReviewsModule } from './modules/reviews/reviews.module';
+import { BlogModule } from './modules/blog/blog.module';
 import { AbTestingModule } from './modules/ab-testing/ab-testing.module';
 import { SupplierListingModule } from './modules/supplier-sync/listing-index/supplier-listing.module';
 import { SupplierSyncModule } from './modules/supplier-sync/supplier-sync.module';
@@ -156,6 +157,8 @@ import { ConsentLogModule } from './modules/consent-log/consent-log.module';
     ConsentLogModule,
     // M171 reviews app: verified-buyer product reviews (storefront + owner).
     ReviewsModule,
+    // M184 store blog.
+    BlogModule,
     // M181: A/B experiments on product pages (store app ab_testing).
     AbTestingModule,
     // supplier_sync app: listing index of a synced catalog. Global: it binds

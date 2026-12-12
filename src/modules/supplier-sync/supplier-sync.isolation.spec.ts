@@ -453,6 +453,8 @@ describe('supplier_sync phase 1 isolation', () => {
         'modules/b2b/vat-number.util.ts',
         'modules/b2b/vies/vies.parse.ts',
         'modules/b2b/vies/vies.types.ts',
+        'modules/blog/blog-settings.ts',
+        'modules/blog/blog.types.ts',
         'modules/catalog-quote/catalog-quote-settings.ts',
         'modules/creator-categories/product-order.ts',
         'modules/designer/designer-settings.ts',

@@ -76,6 +76,9 @@ describe('MEDIA_USAGE_SOURCES', () => {
     ['StaticPageTranslation', ['"content"']],
     ['CreatorCategoryTranslation', ['"long_description"']],
     ['PromotionTranslation', ['"description"']],
+    // M184 blog app.
+    ['BlogPost', ['"cover_url"']],
+    ['BlogPostTranslation', ['"body"']],
   ];
 
   const statementOf = (table: string) => {

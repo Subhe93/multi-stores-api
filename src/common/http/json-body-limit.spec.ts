@@ -54,11 +54,12 @@ const payload = (charsPerLocale: number, ch = 'x') => ({
 });
 
 describe('largeJsonBody', () => {
-  it('covers the product, custom-product and translate-html routes', () => {
+  it('covers the product, custom-product, translate-html and blog routes', () => {
     expect(LARGE_JSON_BODY_PATHS).toEqual([
       '/api/products',
       '/api/custom-products',
       '/api/translations/translate-html',
+      '/api/stores/my/blog',
     ]);
     expect(LARGE_JSON_BODY_LIMIT_BYTES).toBe(2 * 1024 * 1024);
   });

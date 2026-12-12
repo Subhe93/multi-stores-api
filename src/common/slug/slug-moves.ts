@@ -126,3 +126,108 @@ export function collectionPathMoves(
   }
   return moves;
 }
+
+// ── Blog (M184) ─────────────────────────────────────────────────────────────
+// URL shapes (plans/blog/BLOG-DESIGN.md §9.4): `/blog/<post>`,
+// `/blog/category/<slug>` (leaf slug, never the parent path) and
+// `/blog/tag/<slug>`. Slugs are per locale; the primary locale is served
+// unprefixed and every other locale under `/<locale>/…`.
+
+export type BlogPathKind = 'post' | 'category' | 'tag';
+
+export function blogIndexPath(locale?: string | null): string {
+  return locale ? `/${locale.toLowerCase()}/blog` : '/blog';
+}
+
+export function blogPostPath(slug: string, locale?: string | null): string {
+  return `${blogIndexPath(locale)}/${encodeSlugForUrl(slug)}`;
+}
+
+export function blogCategoryPath(slug: string, locale?: string | null): string {
+  return `${blogIndexPath(locale)}/category/${encodeSlugForUrl(slug)}`;
+}
+
+export function blogTagPath(slug: string, locale?: string | null): string {
+  return `${blogIndexPath(locale)}/tag/${encodeSlugForUrl(slug)}`;
+}
+
+/** Path builder of a blog resource kind. */
+export function blogPath(
+  kind: BlogPathKind,
+  slug: string,
+  locale?: string | null,
+): string {
+  if (kind === 'category') return blogCategoryPath(slug, locale);
+  if (kind === 'tag') return blogTagPath(slug, locale);
+  return blogPostPath(slug, locale);
+}
+
+/** A blog move with what its `from` path addresses (for the caller's filter). */
+export interface BlogPathMove extends PathMove {
+  /** Locale the `from` path is served in (the primary one when unprefixed). */
+  locale: string;
+  /** Stored slug in the `from` path. */
+  slug: string;
+  /** True for the unprefixed form of a secondary-locale slug. */
+  unprefixed: boolean;
+}
+
+/**
+ * Moves of one blog post, category or tag whose public translations changed
+ * (generalised productSlugMoves, §3.3). `before` / `after` hold the PUBLIC
+ * translations only. A translation whose (locale, slug) is still served
+ * after the change does not move. Otherwise its URL goes to the new slug of
+ * the same locale, or, when that locale is no longer public (removed or
+ * hidden), to the primary-locale URL (the first public translation when the
+ * primary has none). The unprefixed form of a secondary slug (the post page
+ * resolves any served locale's slug) moves too unless some locale still uses
+ * that slug. The caller drops moves whose `from` another resource serves.
+ */
+export function blogSlugMoves(opts: {
+  primaryLocale: string;
+  before: readonly LocaleSlug[];
+  after: readonly LocaleSlug[];
+  kind: BlogPathKind;
+}): BlogPathMove[] {
+  const after = opts.after.filter((t) => !!t.slug);
+  if (!after.length) return [];
+  const primary = opts.primaryLocale;
+  const prefixOf = (locale: string) => (locale === primary ? null : locale);
+  const path = (slug: string, locale: string) =>
+    blogPath(opts.kind, slug, prefixOf(locale));
+  const afterByLocale = new Map(after.map((t) => [t.locale, t.slug]));
+  const afterPairs = new Set(after.map((t) => `${t.locale}\n${t.slug}`));
+  const afterSlugs = new Set(after.map((t) => t.slug));
+  const fallback = afterByLocale.has(primary)
+    ? path(afterByLocale.get(primary)!, primary)
+    : path(after[0].slug, after[0].locale);
+  const moves: BlogPathMove[] = [];
+  const seen = new Set<string>();
+  const add = (m: BlogPathMove) => {
+    if (m.from === m.to || seen.has(m.from)) return;
+    seen.add(m.from);
+    moves.push(m);
+  };
+  for (const t of opts.before) {
+    if (!t.slug || afterPairs.has(`${t.locale}\n${t.slug}`)) continue;
+    const kept = afterByLocale.get(t.locale);
+    const to = kept !== undefined ? path(kept, t.locale) : fallback;
+    add({
+      from: path(t.slug, t.locale),
+      to,
+      locale: t.locale,
+      slug: t.slug,
+      unprefixed: false,
+    });
+    if (t.locale !== primary && !afterSlugs.has(t.slug)) {
+      add({
+        from: blogPath(opts.kind, t.slug, null),
+        to: fallback,
+        locale: primary,
+        slug: t.slug,
+        unprefixed: true,
+      });
+    }
+  }
+  return moves;
+}

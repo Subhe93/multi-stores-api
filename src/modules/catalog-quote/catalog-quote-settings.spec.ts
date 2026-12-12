@@ -28,8 +28,8 @@ const DEFAULT_TIERS = [
 ];
 
 describe('catalog_quote registry entry', () => {
-  it('is the last key, independent-only, with exactly the public keys of the settings file', () => {
-    expect(STORE_APP_KEYS[STORE_APP_KEYS.length - 1]).toBe('catalog_quote');
+  it('follows supplier_sync (blog was added after it in M184), independent-only, with exactly the public keys of the settings file', () => {
+    expect(STORE_APP_KEYS[STORE_APP_KEYS.indexOf('supplier_sync') + 1]).toBe('catalog_quote');
     expect(STORE_APPS.catalog_quote).toEqual({
       key: 'catalog_quote',
       name_key: 'catalog_quote.name',

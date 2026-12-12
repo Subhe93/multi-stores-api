@@ -355,6 +355,8 @@ export const VIDEO_KEY_MENTIONED_SQL = Prisma.sql`(
   OR EXISTS (SELECT 1 FROM "PageSection" ps WHERE strpos(ps."settings"::text, uf."key") > 0)
   OR EXISTS (SELECT 1 FROM "PageSectionTranslation" pt WHERE strpos(pt."content"::text, uf."key") > 0)
   OR EXISTS (SELECT 1 FROM "PageVersion" pv WHERE strpos(pv."snapshot"::text, uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "BlogPost" bp WHERE strpos(bp."cover_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "BlogPostTranslation" bpt WHERE strpos(bpt."body", uf."key") > 0)
 )`;
 
 @Injectable()
@@ -842,6 +844,8 @@ export class UploadsService {
         OR EXISTS (SELECT 1 FROM "PageSection" ps WHERE ps."settings"::text LIKE ${inside})
         OR EXISTS (SELECT 1 FROM "PageSectionTranslation" pt WHERE pt."content"::text LIKE ${inside})
         OR EXISTS (SELECT 1 FROM "PageVersion" pv WHERE pv."snapshot"::text LIKE ${inside})
+        OR EXISTS (SELECT 1 FROM "BlogPost" bp WHERE bp."cover_url" LIKE ${suffix})
+        OR EXISTS (SELECT 1 FROM "BlogPostTranslation" bpt WHERE bpt."body" LIKE ${inside})
       LIMIT 1`;
     return rows.length > 0;
   }
@@ -1166,6 +1170,7 @@ export class UploadsService {
             select: { id: true },
           })) !== null,
         async () => this.referencedInPageJson(rel, store.id),
+        async () => this.referencedInBlog(rel, store.id),
       );
     }
     checks.push(() =>
@@ -1276,7 +1281,31 @@ export class UploadsService {
                      OR EXISTS (SELECT 1 FROM "PageSection" ps WHERE ps."page_id" = pg."id" AND ps."settings"::text LIKE ${inside})
                      OR EXISTS (SELECT 1 FROM "PageSection" ps JOIN "PageSectionTranslation" pt ON pt."section_id" = ps."id"
                                 WHERE ps."page_id" = pg."id" AND pt."content"::text LIKE ${inside})))
+        OR EXISTS (SELECT 1 FROM "BlogPost" bp WHERE bp."store_id" IS DISTINCT FROM ${storeId}
+                   AND bp."cover_url" LIKE ${suffix})
+        OR EXISTS (SELECT 1 FROM "BlogPostTranslation" bpt WHERE bpt."store_id" IS DISTINCT FROM ${storeId}
+                   AND bpt."body" LIKE ${inside})
       LIMIT 1`;
+    return rows.length > 0;
+  }
+
+  /**
+   * M184: a blog post of the store (cover, or the body HTML of any locale)
+   * mentioning `rel`. Raw SQL like the page JSON check.
+   */
+  private async referencedInBlog(
+    rel: string,
+    storeId: string,
+  ): Promise<boolean> {
+    const prisma = this.prisma;
+    if (!prisma) return false;
+    const esc = rel.replace(/[%_\\]/g, (c) => `\\${c}`);
+    const suffix = `%${esc}`;
+    const inside = `%${esc}%`;
+    const rows = await prisma.$queryRaw<{ found: number }[]>`
+      SELECT 1 AS found WHERE
+        EXISTS (SELECT 1 FROM "BlogPost" bp WHERE bp."store_id" = ${storeId} AND bp."cover_url" LIKE ${suffix})
+        OR EXISTS (SELECT 1 FROM "BlogPostTranslation" bpt WHERE bpt."store_id" = ${storeId} AND bpt."body" LIKE ${inside})`;
     return rows.length > 0;
   }
 

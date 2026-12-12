@@ -21,6 +21,7 @@ export const STORE_APP_KEYS = [
   'ab_testing',
   'supplier_sync',
   'catalog_quote',
+  'blog',
 ] as const;
 
 export type StoreAppKey = (typeof STORE_APP_KEYS)[number];
@@ -252,6 +253,17 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
       'stock_display',
       'stock_note',
     ],
+  },
+  // M184: store blog: posts per locale, categories, tags, related products, latest
+  // posts section. Any store type. Off and unavailable by default. Settings stay
+  // server-side; the public blog routes return what the pages need.
+  blog: {
+    key: 'blog',
+    name_key: 'blog.name',
+    description_key: 'blog.description',
+    requires_independent: false,
+    depends_on: [],
+    expose_settings_to_storefront: false,
   },
 };
 

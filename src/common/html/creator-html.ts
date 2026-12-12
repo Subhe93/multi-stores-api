@@ -546,3 +546,45 @@ export function sanitizeProductContentHtml(html: string): string {
   }
   return sanitizeHtml(html, productContentOptions).trim();
 }
+
+let blogOptions: sanitizeHtml.IOptions | null = null;
+
+/**
+ * Sanitizer for the body of a blog post translation (M184, D7). Its own
+ * module-level options object (never the cached `profileOptions` entry, which
+ * the legacy static pages share): the `('full', linkRefs)` profile, i.e.
+ * YouTube / Vimeo iframes and uploaded video (rendered through `RichHtml`
+ * with the consent facade) and `href="product:<uuid>"` links (the product
+ * embed figure `<figure class="ms-product-embed"><a href="product:…">` and
+ * inline product links), with `<h1>` turned into `<h2>` because the post
+ * title is the page's h1. Own upload URLs collapse to `/uploads/...`.
+ * Empty input or an empty result gives `''`. Idempotent.
+ */
+export function sanitizeBlogHtml(html: string | null | undefined): string {
+  if (html == null || html.trim() === '') return '';
+  if (!blogOptions) {
+    blogOptions = {
+      ...BASE_OPTIONS,
+      allowedTags: [...ALLOWED_TAGS, ...EMBED_TAGS].filter((t) => t !== 'h1'),
+      allowedSchemesByTag: {
+        ...(BASE_OPTIONS.allowedSchemesByTag as Record<string, string[]>),
+        a: [...(BASE_OPTIONS.allowedSchemes as string[]), 'product'],
+      },
+      transformTags: {
+        ...SHARED_TRANSFORMS,
+        a: linkRefAnchorAttribs,
+        h1: 'h2',
+      },
+    };
+  }
+  let out = sanitizeHtml(html, blogOptions).trim();
+  if (out === '') return '';
+  out = out.replace(IFRAME_BODY_RE, '<iframe$1></iframe>');
+  out = out
+    .replace(VIDEO_RE, (whole: string, attrs: string, body: string) =>
+      /\ssrc="/.test(attrs) || /<source\s/.test(body) ? whole : '',
+    )
+    .trim();
+  if (out === '') return '';
+  return normalizeUploadUrlsInText(out, apiUploadHosts()).text;
+}

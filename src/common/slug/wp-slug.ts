@@ -52,6 +52,8 @@ export const ROOT_ROUTE_RESERVED_SLUGS: ReadonlySet<string> = new Set([
   'api',
   'market-not-found',
   'builder-preview',
+  // M184: the blog app's storefront routes (`/blog`, `/blog/<post>`, ...).
+  'blog',
   'robots.txt',
   'sitemap.xml',
   'favicon.ico',

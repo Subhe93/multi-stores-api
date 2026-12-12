@@ -562,6 +562,7 @@ model Product {
   review_holds             ProductReviewHold[]
   content_page             Page?
   ab_experiment_products   AbExperimentProduct[]
+  blog_posts               BlogPostProduct[]
 
   @@unique([creator_id, external_ref])
   @@index([primary_creator_category_id])
@@ -1450,6 +1451,10 @@ model Store {
   reviews                   ProductReview[]
   review_holds              ProductReviewHold[]
   ab_experiments            AbExperiment[]
+  // M184 blog app.
+  blog_posts                BlogPost[]
+  blog_categories           BlogCategory[]
+  blog_tags                 BlogTag[]
 
   @@index([slug])
   @@index([status])
@@ -2228,6 +2233,7 @@ model CustomProduct {
   creator_categories       CustomProductCreatorCategory[]
   reviews                  ProductReview[]
   review_holds             ProductReviewHold[]
+  blog_posts               BlogPostProduct[]
   content_page             Page?
   ab_experiment_products   AbExperimentProduct[]
 
@@ -4540,4 +4546,194 @@ model QuoteCounter {
   updated_at DateTime @updatedAt
 
   @@unique([store_id, year])
+}
+
+// ── M184 blog app (plans/blog/BLOG-DESIGN.md §3) ────────────────────────────
+
+enum BlogPostStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+}
+
+// Blog app: one post per store, translated per locale. Public when
+// status IN (PUBLISHED, SCHEDULED) AND published_at <= now (publicPostWhere).
+// CHECK "BlogPost_published_at_chk": DRAFT or published_at set.
+model BlogPost {
+  id           String         @id @default(uuid())
+  store_id     String
+  status       BlogPostStatus @default(DRAFT)
+  // Public date (datePublished). Set on first publish; the owner may change it
+  // (backdate, schedule). Kept on unpublish so a re-publish keeps its date.
+  published_at DateTime?
+  category_id  String?
+  // `/uploads/...` path (own upload), never an external URL.
+  cover_url    String?        @db.VarChar(1024)
+  // Display name only; not a relation.
+  author_name  String?        @db.VarChar(80)
+  // Pinned on /blog page 1 and the "featured" section source; max 3 per store (service).
+  is_featured  Boolean        @default(false)
+  // Import identity, e.g. "wp:<host>:post:<id>" (P4); null = authored here.
+  external_ref String?        @db.VarChar(191)
+  // User.id of the creator of the row (not a relation on purpose).
+  created_by   String?
+  created_at   DateTime       @default(now())
+  updated_at   DateTime       @updatedAt
+
+  store        Store                 @relation(fields: [store_id], references: [id], onDelete: Cascade)
+  category     BlogCategory?         @relation(fields: [category_id], references: [id], onDelete: SetNull)
+  translations BlogPostTranslation[]
+  tags         BlogPostTag[]
+  products     BlogPostProduct[]
+
+  // Target of the composite FK of BlogPostTranslation (store isolation in the DB).
+  @@unique([id, store_id])
+  @@unique([store_id, external_ref])
+  @@index([store_id, status, published_at(sort: Desc)])
+  @@index([store_id, category_id, published_at(sort: Desc)])
+  @@index([store_id, updated_at(sort: Desc)])
+  @@index([store_id, is_featured])
+}
+
+model BlogPostTranslation {
+  id              String   @id @default(uuid())
+  post_id         String
+  // Copy of BlogPost.store_id, enforced by the composite FK below.
+  store_id        String
+  locale          String   @db.VarChar(5)
+  title           String   @db.VarChar(200)
+  // Stored decoded (WP form), unique per store and locale.
+  slug            String
+  // Plain text.
+  excerpt         String?  @db.VarChar(500)
+  // Plain text, computed on save from the body (D22); read-only for clients.
+  auto_excerpt    String   @default("") @db.VarChar(500)
+  // Sanitised HTML (blog profile).
+  body            String   @default("")
+  cover_alt       String?  @db.VarChar(200)
+  meta_title      String?  @db.VarChar(120)
+  meta_desc       String?  @db.VarChar(320)
+  reading_minutes Int      @default(1) @db.SmallInt
+  // Per-language "Show this language" switch (D4); the service sets true for
+  // the primary locale on create, false for others.
+  is_published    Boolean  @default(false)
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  post BlogPost @relation(fields: [post_id, store_id], references: [id, store_id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([post_id, locale])
+  @@unique([store_id, locale, slug])
+  @@index([slug])
+}
+
+// Hierarchical (D19): depth <= 3 and no cycles are enforced by the service
+// under a per-store advisory lock; CHECK "BlogCategory_parent_chk" refuses
+// parent_id = id. The parent FK is composite (same store) and NO ACTION, so a
+// store cascade deletes the whole tree in one statement while a lone delete
+// of a parent with children fails (the service re-parents children first).
+model BlogCategory {
+  id           String   @id @default(uuid())
+  store_id     String
+  parent_id    String?
+  // Order among siblings.
+  sort_order   Int      @default(0)
+  external_ref String?  @db.VarChar(191)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  store        Store                     @relation(fields: [store_id], references: [id], onDelete: Cascade)
+  parent       BlogCategory?             @relation("BlogCategoryTree", fields: [parent_id, store_id], references: [id, store_id], onDelete: NoAction, onUpdate: NoAction)
+  children     BlogCategory[]            @relation("BlogCategoryTree")
+  translations BlogCategoryTranslation[]
+  posts        BlogPost[]
+
+  @@unique([id, store_id])
+  @@unique([store_id, external_ref])
+  @@index([store_id, parent_id, sort_order])
+}
+
+model BlogCategoryTranslation {
+  id          String  @id @default(uuid())
+  category_id String
+  store_id    String
+  locale      String  @db.VarChar(5)
+  name        String  @db.VarChar(80)
+  slug        String
+  // Plain text.
+  description String? @db.VarChar(1000)
+  meta_title  String? @db.VarChar(120)
+  meta_desc   String? @db.VarChar(320)
+
+  category BlogCategory @relation(fields: [category_id, store_id], references: [id, store_id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([category_id, locale])
+  @@unique([store_id, locale, slug])
+}
+
+// Translated per locale like categories (D2, D18).
+model BlogTag {
+  id           String   @id @default(uuid())
+  store_id     String
+  external_ref String?  @db.VarChar(191)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  store        Store                @relation(fields: [store_id], references: [id], onDelete: Cascade)
+  translations BlogTagTranslation[]
+  posts        BlogPostTag[]
+
+  @@unique([id, store_id])
+  @@unique([store_id, external_ref])
+}
+
+model BlogTagTranslation {
+  id          String  @id @default(uuid())
+  tag_id      String
+  store_id    String
+  locale      String  @db.VarChar(5)
+  name        String  @db.VarChar(50)
+  // Stored decoded (WP form), unique per store and locale.
+  slug        String  @db.VarChar(200)
+  // Plain text, shown on the archive page 1.
+  description String? @db.VarChar(1000)
+
+  tag BlogTag @relation(fields: [tag_id, store_id], references: [id, store_id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([tag_id, locale])
+  @@unique([store_id, locale, slug])
+}
+
+// store_id copy + composite FKs: a post can never carry another store's tag.
+model BlogPostTag {
+  post_id    String
+  tag_id     String
+  store_id   String
+  sort_order Int    @default(0)
+
+  post BlogPost @relation(fields: [post_id, store_id], references: [id, store_id], onDelete: Cascade, onUpdate: Cascade)
+  tag  BlogTag  @relation(fields: [tag_id, store_id], references: [id, store_id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([post_id, tag_id])
+  @@index([tag_id])
+}
+
+// Related products shown under the post. Target is product_id XOR
+// custom_product_id (CHECK "BlogPostProduct_target_chk"), same rule as
+// ProductReview (M171).
+model BlogPostProduct {
+  id                String  @id @default(uuid())
+  post_id           String
+  product_id        String?
+  custom_product_id String?
+  sort_order        Int     @default(0)
+
+  post           BlogPost       @relation(fields: [post_id], references: [id], onDelete: Cascade)
+  product        Product?       @relation(fields: [product_id], references: [id], onDelete: Cascade)
+  custom_product CustomProduct? @relation(fields: [custom_product_id], references: [id], onDelete: Cascade)
+
+  @@unique([post_id, product_id])
+  @@unique([post_id, custom_product_id])
+  @@index([product_id])
+  @@index([custom_product_id])
 }

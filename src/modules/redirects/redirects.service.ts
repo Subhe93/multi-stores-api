@@ -44,6 +44,7 @@ import {
   livePathCandidate,
   slugForms,
   slugKey,
+  type BlogLiveTarget,
   type LiveContentKind,
 } from './redirect-live-content';
 import {
@@ -635,6 +636,11 @@ export class RedirectsService {
     const products = new Map<string, string[]>();
     const pages = new Map<string, string[]>();
     const collections: { path: string; segments: string[] }[] = [];
+    const blog: {
+      path: string;
+      target: BlogLiveTarget;
+      slug: string | null;
+    }[] = [];
     const add = (m: Map<string, string[]>, k: string, p: string) =>
       m.set(k, [...(m.get(k) ?? []), p]);
     // M156: language-country path segments (`/de-at/…`) are read only when
@@ -649,8 +655,13 @@ export class RedirectsService {
       if (!c) continue;
       if (c.kind === 'product') add(products, c.slug, p);
       else if (c.kind === 'page') add(pages, c.slug, p);
+      else if (c.kind === 'blog')
+        blog.push({ path: p, target: c.target, slug: c.slug });
       else collections.push({ path: p, segments: c.segments });
     }
+    if (!products.size && !pages.size && !collections.length && !blog.length)
+      return out;
+    if (blog.length) await this.markLiveBlogPaths(storeId, blog, out, db);
     if (!products.size && !pages.size && !collections.length) return out;
     const store = await db.store.findUnique({
       where: { id: storeId },
@@ -767,6 +778,63 @@ export class RedirectsService {
           out.set(c.path, 'collection');
     }
     return out;
+  }
+
+  /**
+   * M184: blog paths are live while the `blog` app is in effect: the index
+   * and the feed always, a post when a public translation has that slug, a
+   * category / tag when one of its translations has it (any locale; a
+   * redirect is refused rather than hiding a live archive).
+   */
+  private async markLiveBlogPaths(
+    storeId: string,
+    paths: readonly {
+      path: string;
+      target: BlogLiveTarget;
+      slug: string | null;
+    }[],
+    out: Map<string, LiveContentKind>,
+    db: Prisma.TransactionClient | PrismaService,
+  ): Promise<void> {
+    const app = await db.storeApp.findUnique({
+      where: { store_id_app_key: { store_id: storeId, app_key: 'blog' } },
+      select: { available: true, enabled: true },
+    });
+    if (!app?.available || !app.enabled) return;
+    const now = new Date();
+    for (const p of paths) {
+      if (p.target === 'index') {
+        out.set(p.path, 'blog');
+        continue;
+      }
+      const forms = slugForms([p.slug as string]);
+      const hit =
+        p.target === 'post'
+          ? await db.blogPostTranslation.findFirst({
+              where: {
+                store_id: storeId,
+                slug: { in: forms },
+                is_published: true,
+                title: { not: '' },
+                body: { not: '' },
+                post: {
+                  status: { in: ['PUBLISHED', 'SCHEDULED'] },
+                  published_at: { lte: now },
+                },
+              },
+              select: { id: true },
+            })
+          : p.target === 'category'
+            ? await db.blogCategoryTranslation.findFirst({
+                where: { store_id: storeId, slug: { in: forms } },
+                select: { id: true },
+              })
+            : await db.blogTagTranslation.findFirst({
+                where: { store_id: storeId, slug: { in: forms } },
+                select: { id: true },
+              });
+      if (hit) out.set(p.path, 'blog');
+    }
   }
 
   /**

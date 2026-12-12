@@ -351,6 +351,9 @@ describe('description media: reference check, sweep and quota', () => {
         'PageSection."settings"::text',
         'PageSectionTranslation."content"::text',
         'PageVersion."snapshot"::text',
+        // M184: blog cover and post body (uploaded video in a body).
+        'BlogPost."cover_url"',
+        'BlogPostTranslation."body"',
       ]),
     );
     expect(VIDEO_KEY_MENTIONED_SQL.values).toEqual([]);
