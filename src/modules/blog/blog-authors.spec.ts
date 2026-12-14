@@ -453,8 +453,31 @@ describe('post writes with an author (M186 §3.5)', () => {
       external_ref: typedNameRef('sara lind'),
     });
     const link = rawCalls(w).find((c) => c.sql.includes('SET "author_id"'));
-    expect(link?.values).toEqual([author.id, IDS.storeA, 'sara lind']);
+    expect(link?.values).toEqual([author.id, IDS.storeA, [post.id]]);
     expect(post.author_name).toBe('Sara Lind');
+  });
+
+  it('an explicit "no author" is never re-converted from the kept typed name', async () => {
+    const a = await make(w, { name: 'Anna' });
+    // A converted post: entity linked, typed name kept as the fallback.
+    const post = await w.posts.create(
+      IDS.ownerA,
+      postDto({ author_id: a.id, author_name: 'Anna' }),
+    );
+    const convert = jest.spyOn(w.authors, 'convertTypedNames');
+    const cleared = await w.posts.update(IDS.ownerA, post.id, {
+      ...postDto({ author_id: null, author_name: 'Anna' }),
+    });
+    expect(convert).not.toHaveBeenCalled();
+    expect(cleared.author_id).toBeNull();
+    expect(cleared.author_name).toBeNull();
+    expect(w.db.blogPost[0].author_name).toBeNull();
+    // A new post with an explicit null and a typed name stays unlinked too.
+    await w.posts.create(
+      IDS.ownerA,
+      postDto({ author_id: null, author_name: 'Anna' }),
+    );
+    expect(convert).not.toHaveBeenCalled();
   });
 });
 
@@ -513,8 +536,14 @@ describe('BlogAuthorsService.convertTypedNames (M186 §2.4)', () => {
     );
     const links = rawCalls(w).filter((c) => c.sql.includes('SET "author_id"'));
     expect(links).toHaveLength(5);
-    expect(links[0].sql).toContain('lower(btrim("author_name"))');
-    expect(links[0].values).toEqual([a[0].id, IDS.storeA, 'anna']);
+    expect(links[0].sql).not.toContain('lower(');
+    expect(links[0].sql).toContain('= ANY(');
+    // Linked by post id: both spellings of "Anna" share one author.
+    expect(links[0].values).toEqual([
+      a[0].id,
+      IDS.storeA,
+      [id('q', 1), id('q', 2)],
+    ]);
     // Raw SQL only: no Prisma update moved any post's updated_at.
     expect(w.db.blogPost.map((p) => (p.updated_at as Date).getTime())).toEqual(
       updatedBefore,
@@ -524,6 +553,33 @@ describe('BlogAuthorsService.convertTypedNames (M186 §2.4)', () => {
     expect(again.created).toBe(0);
     expect(w.db.blogAuthor).toHaveLength(5);
     expect(typedNameKey('  ÅSA ')).toBe('åsa');
+  });
+
+  it('links by id where Postgres lower() and JS disagree (Greek sigma, Turkish I)', async () => {
+    const w = buildBlog();
+    seedPost(w, 1, 'ΟΔΟΣ');
+    seedPost(w, 2, 'οδος');
+    seedPost(w, 3, 'İpek');
+    const r = await w.authors.convertTypedNames(IDS.storeA);
+    expect(r.created).toBe(2);
+    const links = rawCalls(w).filter((c) => c.sql.includes('SET "author_id"'));
+    expect(links.map((c) => c.values[2])).toEqual([
+      [id('q', 1), id('q', 2)],
+      [id('q', 3)],
+    ]);
+  });
+
+  it('a post write links every unlinked post of the store with that name', async () => {
+    const w = buildBlog();
+    seedPost(w, 1, 'Anna');
+    seedPost(w, 2, 'anna ');
+    seedPost(w, 3, 'Bob');
+    await w.authors.convertTypedNames(IDS.storeA, undefined, {
+      postId: id('q', 2),
+    });
+    const links = rawCalls(w).filter((c) => c.sql.includes('SET "author_id"'));
+    expect(links).toHaveLength(1);
+    expect(links[0].values[2]).toEqual([id('q', 1), id('q', 2)]);
   });
 
   it('reuses an existing author with the same base name', async () => {

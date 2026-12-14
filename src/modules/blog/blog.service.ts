@@ -336,7 +336,7 @@ export class BlogService {
           select: { id: true },
         });
         await this.writeChildren(tx, scope, id, clean, tagIds.ids, []);
-        await this.linkTypedName(tx, scope, id, clean.author_id ?? null, clean);
+        await this.linkTypedName(tx, scope, id, clean);
       }),
     ).catch(rethrowAuthorFk);
     await this.tags.releaseCreated(scope, createdTags);
@@ -380,7 +380,13 @@ export class BlogService {
           data: {
             category_id: clean.category_id,
             cover_url: clean.cover_url,
-            author_name: clean.author_name,
+            // An explicit "no author" on a post that had one also drops the
+            // kept typed name, so neither the public fallback nor the boot
+            // conversion brings the old author back.
+            author_name:
+              clean.author_id === null && existing.author_id
+                ? null
+                : clean.author_name,
             ...(clean.author_id !== undefined
               ? { author_id: clean.author_id }
               : {}),
@@ -389,13 +395,9 @@ export class BlogService {
           },
         });
         if (!updated.count) throw blogErrors.changed('POST');
-        await this.linkTypedName(
-          tx,
-          scope,
-          postId,
-          clean.author_id !== undefined ? clean.author_id : existing.author_id,
-          clean,
-        );
+        // `author_id` left out keeps the stored author (no conversion then).
+        if (!existing.author_id)
+          await this.linkTypedName(tx, scope, postId, clean);
         const after = await this.writeChildren(
           tx,
           scope,
@@ -692,10 +694,11 @@ export class BlogService {
     tx: Prisma.TransactionClient,
     scope: BlogStoreScope,
     postId: string,
-    authorId: string | null,
     clean: CleanPost,
   ): Promise<void> {
-    if (authorId || !clean.author_name) return;
+    // Only a client that does not send `author_id` (pre-M186) gets its typed
+    // name converted; an explicit null / '' means "no author" (D9).
+    if (clean.author_id !== undefined || !clean.author_name) return;
     await this.authors.convertTypedNames(scope.id, tx, { postId });
   }
 

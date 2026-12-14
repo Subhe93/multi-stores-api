@@ -72,7 +72,7 @@ export function typedNameRef(nameKey: string): string {
   return `m186:author_name:${createHash('md5').update(nameKey).digest('hex')}`;
 }
 
-/** Comparison key of a typed name: trimmed, lower case (SQL: lower(btrim())). */
+/** Comparison key of a typed name: trimmed, lower case (JS only, never SQL). */
 export function typedNameKey(name: string): string {
   return name.trim().toLowerCase();
 }
@@ -458,6 +458,30 @@ export class BlogAuthorsService implements OnApplicationBootstrap {
       if (!names.has(key)) names.set(key, name);
       byStore.set(r.store_id, names);
     }
+    // store -> name key -> ids of every unlinked post with that name. The keys
+    // are built in JS only: Postgres lower() differs from JS toLowerCase()
+    // (final sigma, dotted I, C/POSIX collation), so posts are linked by id,
+    // never by a name comparison in SQL.
+    const idsByStore = new Map<string, Map<string, string[]>>();
+    const storeRows = opts.postId
+      ? byStore.size
+        ? await tx.blogPost.findMany({
+            where: {
+              author_id: null,
+              author_name: { not: null },
+              store_id: { in: [...byStore.keys()] },
+            },
+            select: { id: true, store_id: true, author_name: true },
+          })
+        : []
+      : rows;
+    for (const r of storeRows) {
+      const key = typedNameKey(r.author_name ?? '');
+      if (!key || !byStore.get(r.store_id)?.has(key)) continue;
+      const keys = idsByStore.get(r.store_id) ?? new Map<string, string[]>();
+      keys.set(key, [...(keys.get(key) ?? []), r.id]);
+      idsByStore.set(r.store_id, keys);
+    }
     let created = 0;
     let linked = 0;
     for (const [sid, names] of byStore) {
@@ -505,8 +529,10 @@ export class BlogAuthorsService implements OnApplicationBootstrap {
           count++;
           created++;
         }
+        const ids = idsByStore.get(sid)?.get(key) ?? [];
+        if (!ids.length) continue;
         linked += Number(
-          await tx.$executeRaw`UPDATE "BlogPost" SET "author_id" = ${author.id} WHERE "store_id" = ${sid} AND "author_id" IS NULL AND lower(btrim("author_name")) = ${key}`,
+          await tx.$executeRaw`UPDATE "BlogPost" SET "author_id" = ${author.id} WHERE "store_id" = ${sid} AND "author_id" IS NULL AND "id" = ANY(${ids}::text[])`,
         );
       }
     }

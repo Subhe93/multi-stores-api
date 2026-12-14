@@ -4690,7 +4690,6 @@ model BlogCategoryTranslation {
   @@unique([store_id, locale, slug])
 }
 
-// Translated per locale like categories (D2, D18).
 // M186: a blog author of one store (WordPress-like user profile). ONE slug per
 // author (URL /blog/author/<slug> in every locale); per-locale texts in
 // BlogAuthorTranslation. `links` = { website?, instagram?, linkedin?, x?,
@@ -4741,6 +4740,7 @@ model BlogAuthorTranslation {
   @@unique([author_id, locale])
 }
 
+// Translated per locale like categories (D2, D18).
 model BlogTag {
   id           String   @id @default(uuid())
   store_id     String
