@@ -66,6 +66,13 @@ import {
   sanitizeContentSection,
   slotSectionError,
 } from './product-content.rules';
+import {
+  BLOG_APP_KEY,
+  BLOG_TEMPLATE_SECTION_KEY,
+  BlogTemplateType,
+  blogTemplateSeedSettings,
+  isBlogTemplateType,
+} from './blog-templates';
 
 /**
  * Default settings of the `product-listing` magic section. Used to seed both
@@ -323,6 +330,39 @@ export class PagesV2Service {
         sv: 'Kollektionssida',
         tr: 'Koleksiyon sayfası',
       },
+      // M185: blog builder templates.
+      [PageType.BLOG_INDEX_TEMPLATE]: {
+        en: 'Blog page',
+        ar: 'صفحة المدونة',
+        de: 'Blogseite',
+        fr: 'Page du blog',
+        sv: 'Bloggsida',
+        tr: 'Blog sayfası',
+      },
+      [PageType.BLOG_POST_TEMPLATE]: {
+        en: 'Blog post page',
+        ar: 'صفحة المقال',
+        de: 'Blogbeitragsseite',
+        fr: 'Page d’article',
+        sv: 'Inläggssida',
+        tr: 'Blog yazısı sayfası',
+      },
+      [PageType.BLOG_CATEGORY_TEMPLATE]: {
+        en: 'Blog category page',
+        ar: 'صفحة تصنيف المدونة',
+        de: 'Blog-Kategorieseite',
+        fr: 'Page de catégorie du blog',
+        sv: 'Bloggkategorisida',
+        tr: 'Blog kategori sayfası',
+      },
+      [PageType.BLOG_TAG_TEMPLATE]: {
+        en: 'Blog tag page',
+        ar: 'صفحة وسم المدونة',
+        de: 'Blog-Schlagwortseite',
+        fr: 'Page d’étiquette du blog',
+        sv: 'Bloggetikettsida',
+        tr: 'Blog etiket sayfası',
+      },
     };
     const byLocale = titles[type];
     return byLocale?.[locale] || byLocale?.en || 'Untitled';
@@ -505,6 +545,14 @@ export class PagesV2Service {
           'Product content pages are created from the product, not as a page',
       });
     }
+    // M185: blog templates are singletons created only by ensureBlogTemplate
+    // (app check and advisory lock live there).
+    if (isBlogTemplateType(dto.type)) {
+      throw new BadRequestException({
+        code: 'BLOG_TEMPLATE_USE_ENSURE',
+        message: 'Blog templates are created from the blog, not as a page',
+      });
+    }
     const storeId = await this.resolveCreatorStoreId(userId);
 
     // Slug rules per page type:
@@ -513,6 +561,8 @@ export class PagesV2Service {
     //   HEADER/FOOTER are storefront-wide chrome — rendered on every page.
     //   CATALOG_TEMPLATE serves /products, COLLECTION_TEMPLATE serves every
     //   /collections/[handle].
+    //   The four BLOG_*_TEMPLATE types are slugless singletons too, but are
+    //   refused above (created only by ensureBlogTemplate).
     // - STATIC and LANDING: require slug
     const slugless =
       dto.type === PageType.HOME ||
@@ -726,7 +776,8 @@ export class PagesV2Service {
       page?.type === PageType.HEADER ||
       page?.type === PageType.FOOTER ||
       page?.type === PageType.CATALOG_TEMPLATE ||
-      page?.type === PageType.COLLECTION_TEMPLATE
+      page?.type === PageType.COLLECTION_TEMPLATE ||
+      isBlogTemplateType(page?.type)
     ) {
       throw new BadRequestException({
         code: 'PAGE_CANNOT_BE_DELETED',
@@ -932,7 +983,7 @@ export class PagesV2Service {
   }
 
   /**
-   * Shared find-or-create for the two listing templates. Both are slugless,
+   * Find-or-create for the two listing templates. Both are slugless,
    * required singletons seeded with one `product-listing` section carrying
    * PRODUCT_LISTING_DEFAULT_SETTINGS.
    */
@@ -943,6 +994,51 @@ export class PagesV2Service {
       | typeof PageType.COLLECTION_TEMPLATE,
   ) {
     const storeId = await this.resolveCreatorStoreId(userId);
+    return this.ensureTemplateSingleton(storeId, type, 'product-listing', {
+      ...PRODUCT_LISTING_DEFAULT_SETTINGS,
+    });
+  }
+
+  /**
+   * M185: lazy provisioning of one blog template singleton (index, post,
+   * category or tag). Needs the `blog` app in effect (fails closed: an
+   * unreadable app state or a missing StoreAppsService counts as off).
+   * Seeds the matching magic section (`blog-listing` / `blog-article`) with
+   * its default settings; an existing row is returned unchanged.
+   */
+  async ensureBlogTemplate(userId: string, type: BlogTemplateType) {
+    const storeId = await this.resolveCreatorStoreId(userId);
+    if (!(await this.blogEnabled(storeId))) {
+      throw new ForbiddenException({
+        code: 'BLOG_APP_DISABLED',
+        message: 'The blog app is not enabled for this store',
+      });
+    }
+    return this.ensureTemplateSingleton(
+      storeId,
+      type,
+      BLOG_TEMPLATE_SECTION_KEY[type],
+      blogTemplateSeedSettings(type),
+    );
+  }
+
+  /** Whether the store's `blog` app is in effect (fails closed). */
+  private async blogEnabled(storeId: string): Promise<boolean> {
+    if (!this.storeApps) return false;
+    const on = await this.storeApps.enabledOrUnknown(storeId, BLOG_APP_KEY);
+    return on === true;
+  }
+
+  /**
+   * Find-or-create of a slugless, required template singleton seeded with
+   * one magic section. Shared by the listing and blog templates.
+   */
+  private async ensureTemplateSingleton(
+    storeId: string,
+    type: PageType,
+    sectionKey: string,
+    settings: Record<string, unknown>,
+  ) {
     const locale = await this.storePrimaryLocale(storeId);
 
     // The (store_id, type, static_kind) unique index does not fire for these
@@ -970,11 +1066,9 @@ export class PagesV2Service {
           sections: {
             create: [
               {
-                section_key: 'product-listing',
+                section_key: sectionKey,
                 sort_order: 0,
-                settings: {
-                  ...PRODUCT_LISTING_DEFAULT_SETTINGS,
-                } as Prisma.InputJsonValue,
+                settings: settings as Prisma.InputJsonValue,
               },
             ],
           },
@@ -1386,9 +1480,8 @@ export class PagesV2Service {
         const err = slotSectionError({
           pageType,
           parent_id: parentId,
-          slotCount: rows.filter((r) =>
-            isProductContentSlotKey(r.section_key),
-          ).length,
+          slotCount: rows.filter((r) => isProductContentSlotKey(r.section_key))
+            .length,
         });
         if (err) throw this.contentRuleError(err);
       }
@@ -1842,7 +1935,9 @@ export class PagesV2Service {
   /**
    * Takes a product's content off the storefront: clears the published
    * pointer and sets DRAFT. The draft sections and the versions are kept.
-   * Content pages only; works with the app off.
+   * Content pages and (M185) blog templates only ("Back to built-in
+   * design": the blog routes fall back to the built-in pages); works with
+   * the app off.
    */
   async unpublish(
     userId: string,
@@ -1850,10 +1945,10 @@ export class PagesV2Service {
   ): Promise<ProductContentPageSummary> {
     const storeId = await this.resolveCreatorStoreId(userId);
     const owned = await this.assertPageBelongsToStore(pageId, storeId);
-    if (!isProductContentPage(owned.type)) {
+    if (!isProductContentPage(owned.type) && !isBlogTemplateType(owned.type)) {
       throw new BadRequestException({
         code: 'PAGE_UNPUBLISH_NOT_SUPPORTED',
-        message: 'Only product content can be unpublished',
+        message: 'Only product content and blog templates can be unpublished',
       });
     }
     const page = await this.prisma.page.update({

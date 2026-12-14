@@ -180,6 +180,21 @@ describe('parseStorefrontPath', () => {
     ['/products/%E0%A4%A', { kind: 'unknown' }],
     ['/products/mug?x=1#y', { kind: 'product', slug: 'mug' }],
     ['products/mug', { kind: 'unknown' }],
+    // M185: blog routes (the blog folder wins over a root page "blog").
+    ['/blog', { kind: 'blogIndex' }],
+    ['/sv/blog', { kind: 'blogIndex' }],
+    ['/blog?s=x', { kind: 'blogIndex' }],
+    ['/blog/hello-world', { kind: 'blogPost', slug: 'hello-world' }],
+    ['/ar/blog/hello', { kind: 'blogPost', slug: 'hello' }],
+    ['/blog/category/news', { kind: 'blogCategory', slug: 'news' }],
+    ['/de/blog/category/news', { kind: 'blogCategory', slug: 'news' }],
+    ['/blog/tag/summer', { kind: 'blogTag', slug: 'summer' }],
+    ['/fr/blog/tag/summer', { kind: 'blogTag', slug: 'summer' }],
+    ['/blog/feed', { kind: 'unknown' }],
+    ['/sv/blog/feed', { kind: 'unknown' }],
+    ['/blog/category', { kind: 'blogPost', slug: 'category' }],
+    ['/blog/category/a/b', { kind: 'unknown' }],
+    ['/blog/a/b', { kind: 'unknown' }],
   ])('%s', (path, expected) => {
     expect(parseStorefrontPath(path)).toEqual(expected);
   });
@@ -454,6 +469,53 @@ describe('StorefrontEditTargetService.resolve', () => {
       plain.svc.resolve('namez-se', ownerToken(), '/products'),
     ).resolves.toMatchObject({
       edit_url: 'https://dash.test/creator/products',
+    });
+  });
+
+  it.each([
+    ['/blog', 'BLOG_INDEX_TEMPLATE'],
+    ['/sv/blog', 'BLOG_INDEX_TEMPLATE'],
+    ['/blog/hello', 'BLOG_POST_TEMPLATE'],
+    ['/ar/blog/hello', 'BLOG_POST_TEMPLATE'],
+    ['/blog/category/news', 'BLOG_CATEGORY_TEMPLATE'],
+    ['/de/blog/category/news', 'BLOG_CATEGORY_TEMPLATE'],
+    ['/blog/tag/summer', 'BLOG_TAG_TEMPLATE'],
+    ['/fr/blog/tag/summer', 'BLOG_TAG_TEMPLATE'],
+  ])(
+    'blog %s → its template in the builder, else the blog design screen',
+    async (path, type) => {
+      const withRow = setup({ homeDraft: { id: 'tpl-1' } });
+      await expect(
+        withRow.svc.resolve('namez-se', ownerToken(), path),
+      ).resolves.toEqual({
+        edit_url: 'https://dash.test/builder/tpl-1',
+        label_kind: 'page',
+      });
+      const findFirst = (
+        withRow.prisma.page as unknown as {
+          findFirst: jest.Mock;
+        }
+      ).findFirst;
+      expect(findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { store_id: 'store-1', type } }),
+      );
+      const none = setup();
+      await expect(
+        none.svc.resolve('namez-se', ownerToken(), path),
+      ).resolves.toEqual({
+        edit_url: 'https://dash.test/creator/blog#design',
+        label_kind: 'page',
+      });
+    },
+  );
+
+  it('blog feed → dashboard home (unknown route)', async () => {
+    const { svc } = setup();
+    await expect(
+      svc.resolve('namez-se', ownerToken(), '/blog/feed'),
+    ).resolves.toEqual({
+      edit_url: 'https://dash.test/creator',
+      label_kind: 'dashboard',
     });
   });
 

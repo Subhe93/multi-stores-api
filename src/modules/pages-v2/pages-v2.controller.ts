@@ -10,7 +10,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
-import { UserRole } from '@prisma/client';
+import { PageType, UserRole } from '@prisma/client';
 import { CurrentUser, Roles } from '../../common/decorators';
 import { RolesGuard } from '../../common/guards/roles.guard';
 import { PagesV2Service } from './pages-v2.service';
@@ -81,6 +81,34 @@ export class PagesV2Controller {
   @Post('mine/collection-template/ensure')
   ensureCollectionTemplate(@CurrentUser('id') userId: string) {
     return this.service.ensureCollectionTemplate(userId);
+  }
+
+  // M185: provision one blog template singleton if missing. Needs the blog
+  // app (403 BLOG_APP_DISABLED). Idempotent.
+  @Post('mine/blog-index-template/ensure')
+  ensureBlogIndexTemplate(@CurrentUser('id') userId: string) {
+    return this.service.ensureBlogTemplate(
+      userId,
+      PageType.BLOG_INDEX_TEMPLATE,
+    );
+  }
+
+  @Post('mine/blog-post-template/ensure')
+  ensureBlogPostTemplate(@CurrentUser('id') userId: string) {
+    return this.service.ensureBlogTemplate(userId, PageType.BLOG_POST_TEMPLATE);
+  }
+
+  @Post('mine/blog-category-template/ensure')
+  ensureBlogCategoryTemplate(@CurrentUser('id') userId: string) {
+    return this.service.ensureBlogTemplate(
+      userId,
+      PageType.BLOG_CATEGORY_TEMPLATE,
+    );
+  }
+
+  @Post('mine/blog-tag-template/ensure')
+  ensureBlogTagTemplate(@CurrentUser('id') userId: string) {
+    return this.service.ensureBlogTemplate(userId, PageType.BLOG_TAG_TEMPLATE);
   }
 
   // Product content (M180). Both `mine/...` routes are declared above

@@ -4274,8 +4274,9 @@ export class StorefrontService {
    * there is no published version yet — caller decides whether to fall back
    * to default content.
    *
-   * - HOME, PRODUCT_TEMPLATE, HEADER, FOOTER, CATALOG_TEMPLATE and
-   *   COLLECTION_TEMPLATE: there's one per store, no slug needed.
+   * - HOME, PRODUCT_TEMPLATE, HEADER, FOOTER, CATALOG_TEMPLATE,
+   *   COLLECTION_TEMPLATE and (M185) the four BLOG_*_TEMPLATE types: there's
+   *   one per store, no slug needed.
    * - STATIC and LANDING: identified by (store, slug).
    */
   async getPublishedPage(
@@ -4288,7 +4289,11 @@ export class StorefrontService {
             | 'HEADER'
             | 'FOOTER'
             | 'CATALOG_TEMPLATE'
-            | 'COLLECTION_TEMPLATE';
+            | 'COLLECTION_TEMPLATE'
+            | 'BLOG_INDEX_TEMPLATE'
+            | 'BLOG_POST_TEMPLATE'
+            | 'BLOG_CATEGORY_TEMPLATE'
+            | 'BLOG_TAG_TEMPLATE';
         }
       | { type: 'STATIC' | 'LANDING'; slug: string }
       // Either slugged type (M6.6: landing pages are served at the root too).

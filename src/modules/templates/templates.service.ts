@@ -18,6 +18,11 @@ const SINGLETON_TYPES: PageType[] = [
   PageType.PRODUCT_TEMPLATE,
   PageType.CATALOG_TEMPLATE,
   PageType.COLLECTION_TEMPLATE,
+  // M185: blog templates (a kit page of these types updates the singleton).
+  PageType.BLOG_INDEX_TEMPLATE,
+  PageType.BLOG_POST_TEMPLATE,
+  PageType.BLOG_CATEGORY_TEMPLATE,
+  PageType.BLOG_TAG_TEMPLATE,
 ];
 
 export interface ImportKitResult {

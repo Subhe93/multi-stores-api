@@ -297,6 +297,59 @@ export class StorefrontController {
     );
   }
 
+  // M185: blog templates — published snapshots for /blog (and search),
+  // /blog/<slug>, /blog/category/<slug> and /blog/tag/<slug>. Null when
+  // nothing is published; the storefront then renders the built-in blog
+  // pages. No app check: the web routes 404 before reading these when the
+  // blog app is off.
+  @Get(':slug/v2/blog-index-template')
+  getBlogIndexTemplate(
+    @Viewer() viewer: StorefrontViewer | null,
+    @Param('slug') slug: string,
+  ) {
+    return this.storefrontService.getPublishedPage(
+      slug,
+      { type: 'BLOG_INDEX_TEMPLATE' },
+      viewer,
+    );
+  }
+
+  @Get(':slug/v2/blog-post-template')
+  getBlogPostTemplate(
+    @Viewer() viewer: StorefrontViewer | null,
+    @Param('slug') slug: string,
+  ) {
+    return this.storefrontService.getPublishedPage(
+      slug,
+      { type: 'BLOG_POST_TEMPLATE' },
+      viewer,
+    );
+  }
+
+  @Get(':slug/v2/blog-category-template')
+  getBlogCategoryTemplate(
+    @Viewer() viewer: StorefrontViewer | null,
+    @Param('slug') slug: string,
+  ) {
+    return this.storefrontService.getPublishedPage(
+      slug,
+      { type: 'BLOG_CATEGORY_TEMPLATE' },
+      viewer,
+    );
+  }
+
+  @Get(':slug/v2/blog-tag-template')
+  getBlogTagTemplate(
+    @Viewer() viewer: StorefrontViewer | null,
+    @Param('slug') slug: string,
+  ) {
+    return this.storefrontService.getPublishedPage(
+      slug,
+      { type: 'BLOG_TAG_TEMPLATE' },
+      viewer,
+    );
+  }
+
   // Store-wide chrome — published snapshots of the HEADER and FOOTER pages.
   // Returns null when the creator hasn't published the chrome yet; the
   // storefront falls back to its built-in header/footer in that case.

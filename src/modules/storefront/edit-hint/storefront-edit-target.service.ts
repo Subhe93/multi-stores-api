@@ -181,9 +181,39 @@ export class StorefrontEditTargetService {
         if (v2) return { path: `/builder/${v2.id}`, kind: 'page' };
         return null;
       }
+      case 'blogIndex':
+        return this.blogTemplateTarget(store.id, 'BLOG_INDEX_TEMPLATE');
+      case 'blogPost':
+        return this.blogTemplateTarget(store.id, 'BLOG_POST_TEMPLATE');
+      case 'blogCategory':
+        return this.blogTemplateTarget(store.id, 'BLOG_CATEGORY_TEMPLATE');
+      case 'blogTag':
+        return this.blogTemplateTarget(store.id, 'BLOG_TAG_TEMPLATE');
       default:
         return null;
     }
+  }
+
+  /**
+   * M185: a blog page opens its template in the builder when the row exists
+   * (published or not), else the blog design screen. Never creates a row.
+   */
+  private async blogTemplateTarget(
+    storeId: string,
+    type:
+      | 'BLOG_INDEX_TEMPLATE'
+      | 'BLOG_POST_TEMPLATE'
+      | 'BLOG_CATEGORY_TEMPLATE'
+      | 'BLOG_TAG_TEMPLATE',
+  ): Promise<{ path: string; kind: EditLabelKind }> {
+    const row = await this.prisma.page.findFirst({
+      where: { store_id: storeId, type },
+      orderBy: { created_at: 'asc' },
+      select: { id: true },
+    });
+    return row
+      ? { path: `/builder/${row.id}`, kind: 'page' }
+      : { path: '/creator/blog#design', kind: 'page' };
   }
 }
 

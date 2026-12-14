@@ -2076,6 +2076,13 @@ enum PageType {
   // product-content ensure endpoint. Its published sections render inside
   // the product template at the `product-content` slot section.
   PRODUCT_CONTENT
+  // M185: blog builder templates (store app `blog`). One per store, no slug,
+  // never deletable, created only by the ensure endpoints. Rendered by the
+  // storefront /blog routes around the blog-listing / blog-article section.
+  BLOG_INDEX_TEMPLATE
+  BLOG_POST_TEMPLATE
+  BLOG_CATEGORY_TEMPLATE
+  BLOG_TAG_TEMPLATE
 }
 
 // ── Navigation menus (WordPress-style) ─────────────────────────

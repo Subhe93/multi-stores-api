@@ -11,6 +11,13 @@ import { SUPPORTED_LOCALES } from '../../markets/market.types';
  * - `/products/<slug>`      → product page (any translated slug)
  * - `/collections`          → collections index
  * - `/collections/<a>/<b>`  → hierarchical collection page
+ * - `/blog`                 → blog index / search (BLOG_INDEX_TEMPLATE, M185)
+ * - `/blog/<slug>`          → blog post (BLOG_POST_TEMPLATE)
+ * - `/blog/category/<slug>` → blog category archive (BLOG_CATEGORY_TEMPLATE)
+ * - `/blog/tag/<slug>`      → blog tag archive (BLOG_TAG_TEMPLATE)
+ *                             (`/blog/feed` and deeper paths are unknown;
+ *                             the blog folder always wins over a root page
+ *                             named `blog`)
  * - `/cart`, `/checkout/…`, `/account/…`, `/auth/…`, `/market-not-found`
  *                           → private / transactional pages (no edit button)
  * - `/<slug>`               → root STATIC / LANDING page (v2 or legacy)
@@ -22,6 +29,10 @@ export type StorefrontRoute =
   | { kind: 'product'; slug: string }
   | { kind: 'collections' }
   | { kind: 'collection'; path: string[] }
+  | { kind: 'blogIndex' }
+  | { kind: 'blogPost'; slug: string }
+  | { kind: 'blogCategory'; slug: string }
+  | { kind: 'blogTag'; slug: string }
   | { kind: 'page'; slug: string }
   | { kind: 'private' }
   | { kind: 'unknown' };
@@ -102,8 +113,29 @@ export function parseStorefrontPath(
       : { kind: 'collection', path: rest };
   }
 
+  // M185: the web `blog/` folder is a static route segment, so it is
+  // matched before the root-page rule.
+  if (first === 'blog') return parseBlogPath(rest);
+
   if (rest.length === 0 && !RESERVED_PAGE_SLUGS.has(first)) {
     return { kind: 'page', slug: first };
+  }
+  return { kind: 'unknown' };
+}
+
+/** The blog routes of the web `app/store/[storeSlug]/blog/` folder. */
+function parseBlogPath(rest: string[]): StorefrontRoute {
+  if (rest.length === 0) return { kind: 'blogIndex' };
+  if (rest.length === 1) {
+    // `/blog/feed` is the RSS route handler, not a post.
+    if (rest[0] === 'feed') return { kind: 'unknown' };
+    return { kind: 'blogPost', slug: rest[0] };
+  }
+  if (rest.length === 2 && rest[0] === 'category') {
+    return { kind: 'blogCategory', slug: rest[1] };
+  }
+  if (rest.length === 2 && rest[0] === 'tag') {
+    return { kind: 'blogTag', slug: rest[1] };
   }
   return { kind: 'unknown' };
 }
