@@ -1,6 +1,8 @@
 import {
   ArrayMaxSize,
   IsBoolean,
+  IsISO8601,
+  ValidateIf,
   IsString,
   IsOptional,
   IsEnum,
@@ -360,4 +362,22 @@ export class BulkOrderIdsDto {
 export class SetOrderTestFlagDto {
   @IsBoolean()
   is_test: boolean;
+}
+
+/**
+ * PUT /orders/:id/internal-note (M187). `internal_note`: the new note, null
+ * or an empty string clears it (the server trims; the 2000 character limit
+ * is checked after trimming, as 400 ORDER_NOTE_TOO_LONG). Optional
+ * `expected_updated_at`: the `internal_note_updated_at` the client loaded
+ * (null = it saw no note); a different stored stamp is 409
+ * ORDER_NOTE_CHANGED.
+ */
+export class UpdateOrderInternalNoteDto {
+  @ValidateIf((o: UpdateOrderInternalNoteDto) => o.internal_note !== null)
+  @IsString()
+  internal_note: string | null;
+
+  @IsOptional()
+  @IsISO8601()
+  expected_updated_at?: string | null;
 }

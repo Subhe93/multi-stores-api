@@ -1,4 +1,5 @@
 import { buyerOrderItem, publicTimeline } from './buyer-order-view';
+import { withoutInternalNote } from './order-internal-note';
 
 /**
  * The order as a PROVIDER may read it (GET /orders as PROVIDER,
@@ -19,7 +20,8 @@ import { buyerOrderItem, publicTimeline } from './buyer-order-view';
  *   other providers' amount by subtraction (with two providers, the other
  *   one's exact cost price x quantity). `vat_amount` stays (the order's tax
  *   lines show it anyway).
- * - the timeline loses the internal bookkeeping rows (publicTimeline).
+ * - the timeline loses the internal bookkeeping rows (publicTimeline);
+ * - the order loses the store's staff-only internal note (M187).
  * Every other key is kept. Pure.
  */
 
@@ -56,7 +58,7 @@ export function forProvider<T>(
 ): T {
   if (!isRow(order)) return order;
   const items = Array.isArray(order.items) ? (order.items as unknown[]) : null;
-  const out: Row = { ...order };
+  const out: Row = withoutInternalNote({ ...order });
   if ('timeline' in order) out.timeline = publicTimeline(order.timeline);
   if (items) {
     out.items = items.map((it) =>

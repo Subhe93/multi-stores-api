@@ -9,6 +9,11 @@ import { PrismaClient } from '@prisma/client';
  *     public), so the column is kept out of every read by default.
  *   - Order.tracking_context: the buyer's IP / user agent / Meta cookies,
  *     read only by MetaConversionsService.
+ *   - Order.internal_note / internal_note_updated_at / internal_note_updated_by
+ *     (M187): the staff-only note of an order. Order rows travel to buyers,
+ *     guests, emails, invoices and payment providers, so the columns are kept
+ *     out of all of them; only the creator / admin order reads and the note
+ *     endpoint opt in (ORDER_INTERNAL_NOTE_OPT_IN, order-internal-note.ts).
  *   - ProductTranslation.email_note: the per-product order confirmation
  *     note (headless booking E2). Translations are read with
  *     `translations: true` by the storefront, cart, page builder and more,
@@ -34,7 +39,12 @@ import { PrismaClient } from '@prisma/client';
  */
 export const PRISMA_GLOBAL_OMIT = {
   store: { meta_capi_token: true },
-  order: { tracking_context: true },
+  order: {
+    tracking_context: true,
+    internal_note: true,
+    internal_note_updated_at: true,
+    internal_note_updated_by: true,
+  },
   productTranslation: { email_note: true },
   productImage: { alt_translations: true },
   supplierConnection: { credentials_enc: true },

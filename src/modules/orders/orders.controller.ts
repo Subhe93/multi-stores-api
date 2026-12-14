@@ -21,6 +21,7 @@ import {
   CreateOrderDto,
   DeleteOrderDto,
   SetOrderTestFlagDto,
+  UpdateOrderInternalNoteDto,
   UpdateOrderStatusDto,
   UpdateFulfillmentDto,
 } from './dto/order.dto';
@@ -265,6 +266,26 @@ export class OrdersController {
     @ReqMeta() meta: RequestMeta,
   ) {
     return this.ordersService.setTestFlag(id, dto.is_test, user, meta);
+  }
+
+  // Creator (own store) / Admin — set, change or clear the staff-only
+  // internal note of an order (M187). Never shown to the customer.
+  @Put(':id/internal-note')
+  @UseGuards(RolesGuard)
+  @Roles(UserRole.CREATOR, UserRole.ADMIN)
+  updateInternalNote(
+    @Param('id') id: string,
+    @Body() dto: UpdateOrderInternalNoteDto,
+    @CurrentUser() user: RequestUser,
+    @ReqMeta() meta: RequestMeta,
+  ) {
+    return this.ordersService.updateInternalNote(
+      id,
+      dto.internal_note,
+      dto.expected_updated_at,
+      user,
+      meta,
+    );
   }
 
   // Provider/Creator/Admin — تحديث حالة الطلب

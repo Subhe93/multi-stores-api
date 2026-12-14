@@ -39,6 +39,9 @@ export const SECURITY_ACTIONS = [
   'order.deleted',
   'order.restored',
   'order.test_flag',
+  // M187: the staff-only internal note of an order was set / changed /
+  // cleared (the field says which; never the note text).
+  'order.internal_note',
   // Headless booking P3: the store owner set/changed/removed the external
   // site or return URL of the checkout (an open-redirect target).
   'checkout.external_return.updated',

@@ -98,7 +98,12 @@ describe('global Prisma omit', () => {
   it('keeps the token (and the order tracking context) out of every default read', () => {
     expect(PRISMA_GLOBAL_OMIT).toEqual({
       store: { meta_capi_token: true },
-      order: { tracking_context: true },
+      order: {
+        tracking_context: true,
+        internal_note: true,
+        internal_note_updated_at: true,
+        internal_note_updated_by: true,
+      },
       productTranslation: { email_note: true },
       productImage: { alt_translations: true },
       supplierConnection: { credentials_enc: true },

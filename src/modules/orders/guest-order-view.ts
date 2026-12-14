@@ -1,3 +1,5 @@
+import { withoutInternalNote } from './order-internal-note';
+
 /**
  * The order as the holder of a GUEST ORDER TOKEN may read it (POST
  * /orders/guest result, GET /orders/guest/:id).
@@ -17,5 +19,7 @@ export function forGuest<T>(order: T): Omit<T, 'customer'> {
   }
   const { customer: _customer, ...rest } = order as T & { customer?: unknown };
   void _customer;
-  return rest as Omit<T, 'customer'>;
+  // M187: the staff-only internal note never reaches a guest (forBuyer
+  // already drops it; kept here as a second guard).
+  return withoutInternalNote(rest) as Omit<T, 'customer'>;
 }

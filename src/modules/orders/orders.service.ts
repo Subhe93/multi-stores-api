@@ -118,6 +118,19 @@ import {
 } from '../custom-products/price-floor';
 import { computeMarketplaceCommission } from './marketplace-commission';
 import { forBuyer } from './buyer-order-view';
+import {
+  INTERNAL_NOTE_CLEARED,
+  INTERNAL_NOTE_MAX,
+  INTERNAL_NOTE_TIMELINE_STATUS,
+  INTERNAL_NOTE_UPDATED,
+  ORDER_INTERNAL_NOTE_OPT_IN,
+  internalNoteActorLabel,
+  internalNoteChange,
+  internalNoteStampMatches,
+  normalizeInternalNote,
+  withInternalNoteFlag,
+  type InternalNoteView,
+} from './order-internal-note';
 import { forProvider } from './provider-order-view';
 import {
   CUSTOM_LINE_STOCK_ENV,
@@ -4128,13 +4141,17 @@ export class OrdersService implements OnModuleInit {
           commission: true,
           market: this.marketRef,
         },
+        // M187: the store owner's list carries the internal note (list icon).
+        omit: ORDER_INTERNAL_NOTE_OPT_IN,
         orderBy: { created_at: 'desc' },
       }),
       this.prisma.order.count({ where }),
     ]);
 
     return {
-      data: data.map((o) => withoutDeletedBy(this.withItemImages(o))),
+      data: data.map((o) =>
+        withInternalNoteFlag(withoutDeletedBy(this.withItemImages(o))),
+      ),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -4219,6 +4236,9 @@ export class OrdersService implements OnModuleInit {
         _count: { select: { invoices: true, payouts: true } },
         market: this.marketRef,
       },
+      // M187: the staff-only internal note is read here for the store owner
+      // and admins; every other reader loses it below.
+      omit: ORDER_INTERNAL_NOTE_OPT_IN,
     });
 
     if (!order)
@@ -4261,9 +4281,31 @@ export class OrdersService implements OnModuleInit {
       card_last4: _l,
       receipt_url: _r,
       deleted_by: _db,
+      internal_note: _in,
+      internal_note_updated_at: _ina,
+      internal_note_updated_by: _inb,
       payouts,
       ...safe
     } = order;
+    void _in;
+    void _ina;
+    void _inb;
+    // M187: the internal note goes back only to the owner of the order's
+    // store (customers, providers and fulfilling creators of a foreign
+    // store never get it).
+    const noteView: Partial<InternalNoteView> = {};
+    if (
+      role === UserRole.CREATOR &&
+      !!userId &&
+      !!order.store_id &&
+      (await this.ownStoreId(userId)) === order.store_id
+    ) {
+      noteView.internal_note = order.internal_note ?? null;
+      noteView.internal_note_updated_at =
+        order.internal_note_updated_at ?? null;
+      noteView.internal_note_updated_by =
+        order.internal_note_updated_by ?? null;
+    }
     void _c;
     void _p;
     void _a;
@@ -4346,7 +4388,11 @@ export class OrdersService implements OnModuleInit {
         });
       }
     }
-    return this.withItemImages({ ...safe, payouts: scopedPayouts });
+    return this.withItemImages({
+      ...safe,
+      ...noteView,
+      payouts: scopedPayouts,
+    });
   }
 
   async findAll(
@@ -4376,13 +4422,15 @@ export class OrdersService implements OnModuleInit {
           customer: true,
           market: this.marketRef,
         },
+        // M187: admins see the internal note (list icon).
+        omit: ORDER_INTERNAL_NOTE_OPT_IN,
         orderBy: { created_at: 'desc' },
       }),
       this.prisma.order.count({ where }),
     ]);
 
     return {
-      data: data.map((o) => this.withItemImages(o)),
+      data: data.map((o) => withInternalNoteFlag(this.withItemImages(o))),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
   }
@@ -6453,6 +6501,115 @@ export class OrdersService implements OnModuleInit {
       });
     }
     return this.findById(id, actor.id, actor.role);
+  }
+
+  /**
+   * PUT /orders/:id/internal-note (M187): set, change or clear the order's
+   * staff-only internal note. CREATOR: only orders of their own store, like
+   * the trash actions (a foreign / unknown id is a 404 ORDER_NOT_FOUND);
+   * ADMIN: any order. 409 ORDER_DELETED on a trashed order, 400
+   * ORDER_NOTE_TOO_LONG past INTERNAL_NOTE_MAX, 409 ORDER_NOTE_CHANGED when
+   * `expectedUpdatedAt` (when given) is no longer the stored stamp. A save
+   * that changes nothing writes nothing. The timeline row and the audit
+   * record never carry the note text.
+   */
+  async updateInternalNote(
+    id: string,
+    rawNote: string | null | undefined,
+    expectedUpdatedAt: string | null | undefined,
+    actor: TrashActor,
+    meta?: RequestMeta,
+  ): Promise<InternalNoteView> {
+    const notFound = () =>
+      new NotFoundException({
+        code: 'ORDER_NOT_FOUND',
+        message: 'Order not found',
+      });
+    if (actor.role !== UserRole.ADMIN && actor.role !== UserRole.CREATOR) {
+      throw notFound();
+    }
+    const order = await this.prisma.order.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        order_number: true,
+        store_id: true,
+        deleted_at: true,
+        internal_note: true,
+        internal_note_updated_at: true,
+        internal_note_updated_by: true,
+      },
+    });
+    if (!order) throw notFound();
+    if (actor.role === UserRole.CREATOR) {
+      const storeId = await this.ownStoreId(actor.id);
+      if (!storeId || order.store_id !== storeId) throw notFound();
+    }
+    if (order.deleted_at) throw orderDeleted();
+
+    const next = normalizeInternalNote(rawNote);
+    if (next !== null && next.length > INTERNAL_NOTE_MAX) {
+      throw new BadRequestException({
+        code: 'ORDER_NOTE_TOO_LONG',
+        message: `The internal note can be at most ${INTERNAL_NOTE_MAX} characters.`,
+        params: { max: INTERNAL_NOTE_MAX },
+      });
+    }
+    const stored = order.internal_note_updated_at ?? null;
+    const changedMeanwhile = () =>
+      new ConflictException({
+        code: 'ORDER_NOTE_CHANGED',
+        message:
+          'Someone else changed the internal note. Reload the order and try again.',
+      });
+    if (!internalNoteStampMatches(expectedUpdatedAt, stored)) {
+      throw changedMeanwhile();
+    }
+
+    const current: InternalNoteView = {
+      internal_note: order.internal_note ?? null,
+      internal_note_updated_at: stored,
+      internal_note_updated_by: order.internal_note_updated_by ?? null,
+    };
+    const change = internalNoteChange(current.internal_note, next);
+    if (!change) return current;
+
+    const label = internalNoteActorLabel(actor);
+    const updated: InternalNoteView = {
+      internal_note: next,
+      internal_note_updated_at: new Date(),
+      internal_note_updated_by: label,
+    };
+    await this.prisma.$transaction(async (tx) => {
+      // Compare-and-set on the stamp: a concurrent save between the read
+      // above and this write loses with 409 instead of being overwritten.
+      const res = await tx.order.updateMany({
+        where: { id, internal_note_updated_at: stored },
+        data: updated,
+      });
+      if (res.count !== 1) throw changedMeanwhile();
+      await tx.orderTimeline.create({
+        data: {
+          order_id: id,
+          status: INTERNAL_NOTE_TIMELINE_STATUS,
+          note:
+            change === 'cleared'
+              ? INTERNAL_NOTE_CLEARED
+              : INTERNAL_NOTE_UPDATED,
+          actor: trashActorLabel(actor),
+        },
+      });
+    });
+    await this.audit?.record({
+      actor: { id: actor.id, email: actor.email, role: actor.role },
+      action: 'order.internal_note',
+      targetType: 'order',
+      targetId: order.id,
+      targetLabel: order.order_number,
+      fields: [`internal_note: ${change}`],
+      meta,
+    });
+    return updated;
   }
 }
 

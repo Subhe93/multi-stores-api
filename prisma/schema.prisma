@@ -975,6 +975,14 @@ model Order {
   // deleted_at IS NOT NULL).
   deleted_at              DateTime?
   deleted_by              String?
+  // M187: internal staff note shown big at the top of the dashboard order
+  // page (e.g. the parcel weight). Staff only: never sent to the customer,
+  // the storefront, emails, invoices or payment providers. PrismaService
+  // omits all three columns from every read by default; the staff order
+  // reads opt in. internal_note_updated_by is the editor's display label.
+  internal_note            String?   @db.VarChar(2000)
+  internal_note_updated_at DateTime?
+  internal_note_updated_by String?
   // M183: when the reviews app's review-request email for this order was
   // claimed (set once, before sending; never cleared). Null = not asked yet.
   review_request_sent_at  DateTime?

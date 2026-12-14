@@ -8,6 +8,7 @@
  * - the nested product / variant / custom product keep only what a receipt
  *   shows (titles, images, the chosen options), never base_price,
  *   cost_price, stock, SKUs, price adjustments or owner ids.
+ * - the order loses the staff-only internal note (M187);
  * - the timeline loses the internal bookkeeping rows (stock handed back or
  *   re-taken by an admin move, transfer reversals of a refund): they are for
  *   the store owner and the platform, not for the buyer;
@@ -15,6 +16,11 @@
  * line prices the buyer paid, quantities, image_url, custom field values,
  * bundle, design / proof, shipping and tax snapshots, ids). Pure.
  */
+
+import {
+  INTERNAL_NOTE_TIMELINE_STATUS,
+  withoutInternalNote,
+} from './order-internal-note';
 
 type Row = Record<string, unknown>;
 
@@ -79,6 +85,8 @@ export const INTERNAL_TIMELINE_STATUSES: ReadonlySet<string> = new Set([
   'TRANSFER_REVERSAL_DUE',
   'TRANSFER_REVERSED',
   'TRANSFER_REVERSAL_FAILED',
+  // M187: a change of the staff-only internal note.
+  INTERNAL_NOTE_TIMELINE_STATUS,
 ]);
 
 /** The timeline without its internal rows (other values pass through). */
@@ -97,7 +105,7 @@ export function forBuyer<T>(order: T): T {
   const { commission: _c, payouts: _p, ...rest } = order;
   void _c;
   void _p;
-  const out: Row = { ...rest };
+  const out: Row = withoutInternalNote({ ...rest });
   if (Array.isArray(order.items)) out.items = order.items.map(buyerOrderItem);
   if ('timeline' in order) out.timeline = publicTimeline(order.timeline);
   return out as T;
