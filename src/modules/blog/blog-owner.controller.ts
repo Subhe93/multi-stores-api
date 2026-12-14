@@ -18,7 +18,9 @@ import { RequireAppGuard } from '../../common/guards/require-app.guard';
 import { BlogService } from './blog.service';
 import { BlogCategoriesService } from './blog-categories.service';
 import { BlogTagsService } from './blog-tags.service';
+import { BlogAuthorsService } from './blog-authors.service';
 import {
+  BlogAuthorWriteDto,
   BlogCategoryOrderDto,
   BlogCategoryWriteDto,
   BlogDeleteQueryDto,
@@ -26,10 +28,12 @@ import {
   BlogPublishDto,
   BlogTagWriteDto,
   BlogUnpublishDto,
+  OwnerAuthorsQueryDto,
   OwnerPostsQueryDto,
   OwnerTagsQueryDto,
 } from './dto/blog.dto';
 import type {
+  BlogAuthorWriteInput,
   BlogCategoryWriteInput,
   BlogPostWriteInput,
   BlogTagWriteInput,
@@ -51,6 +55,7 @@ export class BlogOwnerController {
     private readonly posts: BlogService,
     private readonly categories: BlogCategoriesService,
     private readonly tags: BlogTagsService,
+    private readonly authors: BlogAuthorsService,
   ) {}
 
   // ── Posts ────────────────────────────────────────────────────────────────
@@ -207,5 +212,50 @@ export class BlogOwnerController {
   @Delete('tags/:id')
   removeTag(@CurrentUser('id') userId: string, @Param('id') id: string) {
     return this.tags.remove(userId, id);
+  }
+
+  // ── Authors (M186) ───────────────────────────────────────────────────────
+
+  @Get('authors')
+  listAuthors(
+    @CurrentUser('id') userId: string,
+    @Query() query: OwnerAuthorsQueryDto,
+  ) {
+    return this.authors.list(userId, query);
+  }
+
+  @Get('authors/:id')
+  getAuthor(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.authors.get(userId, id);
+  }
+
+  @Post('authors')
+  @UseGuards(RequireAppGuard)
+  @RequireApp('blog')
+  createAuthor(
+    @CurrentUser('id') userId: string,
+    @Body() dto: BlogAuthorWriteDto,
+  ) {
+    return this.authors.create(userId, dto as unknown as BlogAuthorWriteInput);
+  }
+
+  @Put('authors/:id')
+  @UseGuards(RequireAppGuard)
+  @RequireApp('blog')
+  updateAuthor(
+    @CurrentUser('id') userId: string,
+    @Param('id') id: string,
+    @Body() dto: BlogAuthorWriteDto,
+  ) {
+    return this.authors.update(
+      userId,
+      id,
+      dto as unknown as BlogAuthorWriteInput,
+    );
+  }
+
+  @Delete('authors/:id')
+  removeAuthor(@CurrentUser('id') userId: string, @Param('id') id: string) {
+    return this.authors.remove(userId, id);
   }
 }

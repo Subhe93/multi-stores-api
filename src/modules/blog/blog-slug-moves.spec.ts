@@ -1,4 +1,5 @@
 import {
+  blogAuthorPath,
   blogCategoryPath,
   blogIndexPath,
   blogPostPath,
@@ -19,6 +20,27 @@ describe('blog paths and blogSlugMoves (M184 §3.3, §9.4)', () => {
     );
     expect(blogCategoryPath('stil', 'en')).toBe('/en/blog/category/stil');
     expect(blogTagPath('kaffe')).toBe('/blog/tag/kaffe');
+    expect(blogAuthorPath('anna')).toBe('/blog/author/anna');
+    expect(blogAuthorPath('åsa', 'en')).toBe('/en/blog/author/%c3%a5sa');
+  });
+
+  it('author slug change (M186): one slug moves in every public locale', () => {
+    const moves = blogSlugMoves({
+      primaryLocale: 'sv',
+      kind: 'author',
+      before: [
+        { locale: 'sv', slug: 'anna' },
+        { locale: 'en', slug: 'anna' },
+      ],
+      after: [
+        { locale: 'sv', slug: 'anna-berg' },
+        { locale: 'en', slug: 'anna-berg' },
+      ],
+    });
+    expect(strip(moves)).toEqual([
+      '/blog/author/anna -> /blog/author/anna-berg',
+      '/en/blog/author/anna -> /en/blog/author/anna-berg',
+    ]);
   });
 
   it('slug change in the primary and a secondary locale', () => {

@@ -135,10 +135,15 @@ describe('blog authorization wiring (M184 §4.2)', () => {
       'updateCategory',
       'createTag',
       'updateTag',
+      'createAuthor',
+      'updateAuthor',
     ];
     const gated = methods.filter(requiresApp).sort();
     expect(gated).toEqual(writes.filter((m) => methods.includes(m)).sort());
-    expect(gated.length).toBeGreaterThanOrEqual(9);
+    expect(gated.length).toBeGreaterThanOrEqual(11);
+    // M186 author routes are wired (reads / delete without the app guard).
+    for (const m of ['listAuthors', 'getAuthor', 'removeAuthor'])
+      expect(methods).toContain(m);
     for (const m of methods.filter((x) => /^(list|get|remove)/.test(x)))
       expect(requiresApp(m)).toBe(false);
   });
@@ -243,6 +248,17 @@ describe('redirects: blog paths are live content (M184 §6.4)', () => {
       target: 'category',
       slug: 'mode',
     });
+    expect(livePathCandidate('/blog/author/anna')).toEqual({
+      kind: 'blog',
+      target: 'author',
+      slug: 'anna',
+    });
+    expect(livePathCandidate('/sv/blog/author/anna')).toEqual({
+      kind: 'blog',
+      target: 'author',
+      slug: 'anna',
+    });
+    expect(livePathCandidate('/blog/author')).toBeNull();
     expect(livePathCandidate('/blog/category')).toBeNull();
     expect(livePathCandidate('/blog/a/b/c')).toBeNull();
   });
@@ -263,6 +279,7 @@ describe('redirects: blog paths are live content (M184 §6.4)', () => {
       blogPostTranslation: { findMany: jest.fn(slugsIn(['hej', 'tva'])) },
       blogCategoryTranslation: { findMany: jest.fn(slugsIn(['mode'])) },
       blogTagTranslation: { findMany: jest.fn(slugsIn([])) },
+      blogAuthor: { findMany: jest.fn(slugsIn(['anna'])) },
     };
     return {
       prisma,
@@ -277,6 +294,8 @@ describe('redirects: blog paths are live content (M184 §6.4)', () => {
       '/blog/gone',
       '/blog/category/mode',
       '/blog/tag/x',
+      '/sv/blog/author/anna',
+      '/blog/author/nobody',
     ];
     const { svc, prisma } = build({ available: true, enabled: true });
     const live = await svc.liveContentAt(IDS.storeA, paths);
@@ -284,7 +303,9 @@ describe('redirects: blog paths are live content (M184 §6.4)', () => {
       '/blog',
       '/blog/category/mode',
       '/en/blog/hej',
+      '/sv/blog/author/anna',
     ]);
+    expect(prisma.blogAuthor.findMany).toHaveBeenCalledTimes(1);
     expect(live.get('/blog')).toBe('blog');
     const postWhere = (
       prisma.blogPostTranslation.findMany.mock.calls[0] as unknown[]
@@ -307,6 +328,7 @@ describe('redirects: blog paths are live content (M184 §6.4)', () => {
     expect(many.prisma.blogPostTranslation.findMany).toHaveBeenCalledTimes(1);
     expect(many.prisma.blogTagTranslation.findMany).toHaveBeenCalledTimes(1);
     expect(many.prisma.blogCategoryTranslation.findMany).not.toHaveBeenCalled();
+    expect(many.prisma.blogAuthor.findMany).not.toHaveBeenCalled();
     for (const off of [
       null,
       { available: true, enabled: false },

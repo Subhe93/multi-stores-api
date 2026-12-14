@@ -133,7 +133,8 @@ export function collectionPathMoves(
 // `/blog/tag/<slug>`. Slugs are per locale; the primary locale is served
 // unprefixed and every other locale under `/<locale>/…`.
 
-export type BlogPathKind = 'post' | 'category' | 'tag';
+// M186: `/blog/author/<slug>` (one slug per author, every locale prefix).
+export type BlogPathKind = 'post' | 'category' | 'tag' | 'author';
 
 export function blogIndexPath(locale?: string | null): string {
   return locale ? `/${locale.toLowerCase()}/blog` : '/blog';
@@ -151,6 +152,10 @@ export function blogTagPath(slug: string, locale?: string | null): string {
   return `${blogIndexPath(locale)}/tag/${encodeSlugForUrl(slug)}`;
 }
 
+export function blogAuthorPath(slug: string, locale?: string | null): string {
+  return `${blogIndexPath(locale)}/author/${encodeSlugForUrl(slug)}`;
+}
+
 /** Path builder of a blog resource kind. */
 export function blogPath(
   kind: BlogPathKind,
@@ -159,6 +164,7 @@ export function blogPath(
 ): string {
   if (kind === 'category') return blogCategoryPath(slug, locale);
   if (kind === 'tag') return blogTagPath(slug, locale);
+  if (kind === 'author') return blogAuthorPath(slug, locale);
   return blogPostPath(slug, locale);
 }
 

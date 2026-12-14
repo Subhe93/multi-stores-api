@@ -1455,6 +1455,8 @@ model Store {
   blog_posts                BlogPost[]
   blog_categories           BlogCategory[]
   blog_tags                 BlogTag[]
+  // M186 blog authors.
+  blog_authors              BlogAuthor[]
 
   @@index([slug])
   @@index([status])
@@ -2083,6 +2085,8 @@ enum PageType {
   BLOG_POST_TEMPLATE
   BLOG_CATEGORY_TEMPLATE
   BLOG_TAG_TEMPLATE
+  // M186: author archive template (/blog/author/<slug>).
+  BLOG_AUTHOR_TEMPLATE
 }
 
 // ── Navigation menus (WordPress-style) ─────────────────────────
@@ -4576,7 +4580,13 @@ model BlogPost {
   category_id  String?
   // `/uploads/...` path (own upload), never an external URL.
   cover_url    String?        @db.VarChar(1024)
-  // Display name only; not a relation.
+  // M186: author of the post (null = the store is the author). Plain FK with
+  // SET NULL like category_id; the service checks the store.
+  author_id    String?
+  // M184 typed author name. Superseded by author_id since M186: read ONLY as
+  // a fallback while author_id is null; the editor no longer writes it except
+  // to clear it. Drop in a later release (M187+), after every store's posts
+  // were converted (BlogAuthorsService.convertTypedNames).
   author_name  String?        @db.VarChar(80)
   // Pinned on /blog page 1 and the "featured" section source; max 3 per store (service).
   is_featured  Boolean        @default(false)
@@ -4589,6 +4599,7 @@ model BlogPost {
 
   store        Store                 @relation(fields: [store_id], references: [id], onDelete: Cascade)
   category     BlogCategory?         @relation(fields: [category_id], references: [id], onDelete: SetNull)
+  author       BlogAuthor?           @relation(fields: [author_id], references: [id], onDelete: SetNull)
   translations BlogPostTranslation[]
   tags         BlogPostTag[]
   products     BlogPostProduct[]
@@ -4600,6 +4611,7 @@ model BlogPost {
   @@index([store_id, category_id, published_at(sort: Desc)])
   @@index([store_id, updated_at(sort: Desc)])
   @@index([store_id, is_featured])
+  @@index([store_id, author_id, published_at(sort: Desc)])
 }
 
 model BlogPostTranslation {
@@ -4679,6 +4691,56 @@ model BlogCategoryTranslation {
 }
 
 // Translated per locale like categories (D2, D18).
+// M186: a blog author of one store (WordPress-like user profile). ONE slug per
+// author (URL /blog/author/<slug> in every locale); per-locale texts in
+// BlogAuthorTranslation. `links` = { website?, instagram?, linkedin?, x?,
+// facebook?, tiktok?, youtube? } absolute http(s) URLs, validated by the
+// service (keys in that order, empty keys left out).
+model BlogAuthor {
+  id           String   @id @default(uuid())
+  store_id     String
+  // Base display name (primary locale); a translation may override it.
+  name         String   @db.VarChar(80)
+  // Stored decoded (WP form), unique per store.
+  slug         String   @db.VarChar(200)
+  // `/uploads/...` path (own upload), never an external URL.
+  avatar_url   String?  @db.VarChar(1024)
+  links        Json     @default("{}")
+  // Order in the dashboard list and the editor picker (ascending, then name).
+  sort_order   Int      @default(0)
+  // Import identity: "m186:author_name:<md5>" for authors converted from the
+  // M184 typed names, "wp:<host>:user:<id>" for a future import.
+  external_ref String?  @db.VarChar(191)
+  created_at   DateTime @default(now())
+  updated_at   DateTime @updatedAt
+
+  store        Store                   @relation(fields: [store_id], references: [id], onDelete: Cascade)
+  translations BlogAuthorTranslation[]
+  posts        BlogPost[]
+
+  @@unique([id, store_id])
+  @@unique([store_id, slug])
+  @@unique([store_id, external_ref])
+  @@index([store_id, sort_order])
+}
+
+model BlogAuthorTranslation {
+  id        String  @id @default(uuid())
+  author_id String
+  // Copy of BlogAuthor.store_id, enforced by the composite FK below.
+  store_id  String
+  locale    String  @db.VarChar(5)
+  // Optional display name in this locale (e.g. Arabic script); null = base name.
+  name      String? @db.VarChar(80)
+  job_title String? @db.VarChar(100)
+  // Plain text, single \n kept.
+  bio       String? @db.VarChar(1000)
+
+  author BlogAuthor @relation(fields: [author_id, store_id], references: [id, store_id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([author_id, locale])
+}
+
 model BlogTag {
   id           String   @id @default(uuid())
   store_id     String

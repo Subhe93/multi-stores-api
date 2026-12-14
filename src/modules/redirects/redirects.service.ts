@@ -784,7 +784,8 @@ export class RedirectsService {
    * M184: blog paths are live while the `blog` app is in effect: the index
    * and the feed always, a post when a public translation has that slug, a
    * category / tag when one of its translations has it (any locale; a
-   * redirect is refused rather than hiding a live archive).
+   * redirect is refused rather than hiding a live archive), an author
+   * (M186) when an author of the store has that slug.
    */
   private async markLiveBlogPaths(
     storeId: string,
@@ -815,9 +816,10 @@ export class RedirectsService {
     const postForms = formsOf('post');
     const categoryForms = formsOf('category');
     const tagForms = formsOf('tag');
+    const authorForms = formsOf('author');
     const now = new Date();
     const none: Promise<{ slug: string }[]> = Promise.resolve([]);
-    const [posts, categories, tags] = await Promise.all([
+    const [posts, categories, tags, authors] = await Promise.all([
       postForms.length
         ? db.blogPostTranslation.findMany({
             where: {
@@ -846,11 +848,18 @@ export class RedirectsService {
             select: { slug: true },
           })
         : none,
+      authorForms.length
+        ? db.blogAuthor.findMany({
+            where: { store_id: storeId, slug: { in: authorForms } },
+            select: { slug: true },
+          })
+        : none,
     ]);
     const used: Record<Exclude<BlogLiveTarget, 'index'>, Set<string>> = {
       post: new Set(posts.map((r) => r.slug)),
       category: new Set(categories.map((r) => r.slug)),
       tag: new Set(tags.map((r) => r.slug)),
+      author: new Set(authors.map((r) => r.slug)),
     };
     for (const p of paths) {
       if (p.target === 'index') {

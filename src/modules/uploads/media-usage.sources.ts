@@ -315,6 +315,15 @@ export const MEDIA_USAGE_SOURCES: readonly MediaUsageSource[] = [
       SELECT bp."cover_url" AS t FROM "BlogPost" bp
       WHERE bp."store_id" = ${storeId}`,
   ),
+  // M186: author photo.
+  src(
+    'BlogAuthor.avatar_url',
+    'BlogAuthor',
+    'store',
+    (storeId) => Prisma.sql`
+      SELECT ba."avatar_url" AS t FROM "BlogAuthor" ba
+      WHERE ba."store_id" = ${storeId}`,
+  ),
   src(
     'BlogPostTranslation.body',
     'BlogPostTranslation',

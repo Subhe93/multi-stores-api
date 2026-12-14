@@ -15,6 +15,7 @@ import { SUPPORTED_LOCALES } from '../../markets/market.types';
  * - `/blog/<slug>`          → blog post (BLOG_POST_TEMPLATE)
  * - `/blog/category/<slug>` → blog category archive (BLOG_CATEGORY_TEMPLATE)
  * - `/blog/tag/<slug>`      → blog tag archive (BLOG_TAG_TEMPLATE)
+ * - `/blog/author/<slug>`   → blog author archive (BLOG_AUTHOR_TEMPLATE, M186)
  *                             (`/blog/feed` and deeper paths are unknown;
  *                             the blog folder always wins over a root page
  *                             named `blog`)
@@ -33,6 +34,7 @@ export type StorefrontRoute =
   | { kind: 'blogPost'; slug: string }
   | { kind: 'blogCategory'; slug: string }
   | { kind: 'blogTag'; slug: string }
+  | { kind: 'blogAuthor'; slug: string }
   | { kind: 'page'; slug: string }
   | { kind: 'private' }
   | { kind: 'unknown' };
@@ -129,6 +131,8 @@ function parseBlogPath(rest: string[]): StorefrontRoute {
   if (rest.length === 1) {
     // `/blog/feed` is the RSS route handler, not a post.
     if (rest[0] === 'feed') return { kind: 'unknown' };
+    // M186: `author` is a reserved post slug (the author archive folder).
+    if (rest[0] === 'author') return { kind: 'unknown' };
     return { kind: 'blogPost', slug: rest[0] };
   }
   if (rest.length === 2 && rest[0] === 'category') {
@@ -136,6 +140,9 @@ function parseBlogPath(rest: string[]): StorefrontRoute {
   }
   if (rest.length === 2 && rest[0] === 'tag') {
     return { kind: 'blogTag', slug: rest[1] };
+  }
+  if (rest.length === 2 && rest[0] === 'author') {
+    return { kind: 'blogAuthor', slug: rest[1] };
   }
   return { kind: 'unknown' };
 }

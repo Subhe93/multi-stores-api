@@ -23,6 +23,7 @@ import {
 } from './blog-store.service';
 import { BlogTagsService, assertFresh } from './blog-tags.service';
 import { BlogCategoriesService } from './blog-categories.service';
+import { BlogAuthorsService } from './blog-authors.service';
 import { resolveBlogSlug } from './blog-slugs';
 import {
   autoExcerpt,
@@ -68,6 +69,8 @@ const POST_SELECT = {
   category_id: true,
   cover_url: true,
   author_name: true,
+  author_id: true,
+  author: { select: { id: true, name: true, slug: true, avatar_url: true } },
   created_at: true,
   updated_at: true,
   translations: {
@@ -151,6 +154,8 @@ interface CleanPost {
   category_id: string | null;
   cover_url: string | null;
   author_name: string | null;
+  /** M186: undefined = keep the stored link (PUT of an older client). */
+  author_id: string | null | undefined;
   is_featured: boolean;
   products: { kind: 'product' | 'custom_product'; id: string }[];
   translations: CleanTranslation[];
@@ -171,6 +176,7 @@ export class BlogService {
     private readonly store: BlogStoreService,
     private readonly tags: BlogTagsService,
     private readonly categories: BlogCategoriesService,
+    private readonly authors: BlogAuthorsService,
   ) {}
 
   // ── Reads ────────────────────────────────────────────────────────────────
@@ -181,6 +187,7 @@ export class BlogService {
       status?: string;
       category_id?: string;
       tag_id?: string;
+      author_id?: string;
       locale?: string;
       missing_locale?: string;
       q?: string;
@@ -197,6 +204,11 @@ export class BlogService {
       filters.push({ category_id: query.category_id });
     if (isUuid(query.tag_id))
       filters.push({ tags: { some: { tag_id: query.tag_id } } });
+    if (query.author_id === 'none') filters.push({ author_id: null });
+    else if (query.author_id !== undefined && query.author_id !== '') {
+      await this.authors.assertOwn(this.prisma, scope.id, query.author_id);
+      filters.push({ author_id: query.author_id });
+    }
     if (query.locale && scope.locales.includes(query.locale))
       filters.push({ translations: { some: { locale: query.locale } } });
     if (query.missing_locale && scope.locales.includes(query.missing_locale))
@@ -237,6 +249,7 @@ export class BlogService {
           updated_at: true,
           cover_url: true,
           author_name: true,
+          author: { select: { id: true, name: true } },
           translations: {
             select: { locale: true, title: true, is_published: true },
           },
@@ -276,6 +289,7 @@ export class BlogService {
         : null,
       cover_url: r.cover_url,
       author_name: r.author_name,
+      author: r.author ? { id: r.author.id, name: r.author.name } : null,
     }));
     return {
       items,
@@ -315,14 +329,16 @@ export class BlogService {
             category_id: clean.category_id,
             cover_url: clean.cover_url,
             author_name: clean.author_name,
+            author_id: clean.author_id ?? null,
             is_featured: clean.is_featured,
             created_by: userId,
           },
           select: { id: true },
         });
         await this.writeChildren(tx, scope, id, clean, tagIds.ids, []);
+        await this.linkTypedName(tx, scope, id, clean.author_id ?? null, clean);
       }),
-    );
+    ).catch(rethrowAuthorFk);
     await this.tags.releaseCreated(scope, createdTags);
     return this.toOwner(scope, await this.load(this.prisma, scope.id, id));
   }
@@ -365,11 +381,21 @@ export class BlogService {
             category_id: clean.category_id,
             cover_url: clean.cover_url,
             author_name: clean.author_name,
+            ...(clean.author_id !== undefined
+              ? { author_id: clean.author_id }
+              : {}),
             is_featured: clean.is_featured,
             updated_at: new Date(),
           },
         });
         if (!updated.count) throw blogErrors.changed('POST');
+        await this.linkTypedName(
+          tx,
+          scope,
+          postId,
+          clean.author_id !== undefined ? clean.author_id : existing.author_id,
+          clean,
+        );
         const after = await this.writeChildren(
           tx,
           scope,
@@ -399,7 +425,7 @@ export class BlogService {
           );
         }
       }),
-    );
+    ).catch(rethrowAuthorFk);
     await this.tags.releaseCreated(scope, createdTags);
     if (wasPublic) {
       // New public slugs may have been old-URL redirect sources.
@@ -568,6 +594,16 @@ export class BlogService {
     });
     const author_name = blogOptional(dto.author_name);
     assertMax(author_name, BLOG_LIMITS.author_max, 'author_name');
+    // M186: undefined keeps the stored author (an older dashboard never
+    // sends it); null / '' = the store is the author; else a uuid of the store.
+    const author_id =
+      dto.author_id === undefined
+        ? undefined
+        : dto.author_id === null || dto.author_id === ''
+          ? null
+          : dto.author_id;
+    if (typeof author_id === 'string' && !isUuid(author_id))
+      throw blogErrors.authorNotFound();
     let cover_url: string | null = null;
     if (typeof dto.cover_url === 'string' && dto.cover_url.trim()) {
       cover_url = normalizeUploadUrl(dto.cover_url.trim(), apiUploadHosts());
@@ -599,6 +635,7 @@ export class BlogService {
       category_id,
       cover_url,
       author_name,
+      author_id,
       is_featured: dto.is_featured === true,
       products: distinct,
       translations,
@@ -613,6 +650,8 @@ export class BlogService {
   ): Promise<void> {
     if (clean.category_id)
       await this.categories.assertOwn(this.prisma, scope.id, clean.category_id);
+    if (clean.author_id)
+      await this.authors.assertOwn(this.prisma, scope.id, clean.author_id);
     for (const p of clean.products) {
       if (!isUuid(p.id)) throw blogErrors.productNotFound();
       const found =
@@ -643,6 +682,22 @@ export class BlogService {
   }
 
   // ── Persistence ──────────────────────────────────────────────────────────
+
+  /**
+   * M186 (§2.4 b): a saved post without an author entity but with a typed
+   * name (an older dashboard, an import) is linked to the author of that
+   * name inside the write transaction, so no typed name survives a deploy.
+   */
+  private async linkTypedName(
+    tx: Prisma.TransactionClient,
+    scope: BlogStoreScope,
+    postId: string,
+    authorId: string | null,
+    clean: CleanPost,
+  ): Promise<void> {
+    if (authorId || !clean.author_name) return;
+    await this.authors.convertTypedNames(scope.id, tx, { postId });
+  }
 
   /**
    * Replaces translations, tags and related products of a post inside `tx`.
@@ -923,6 +978,15 @@ export class BlogService {
       category_id: row.category_id,
       cover_url: row.cover_url,
       author_name: row.author_name,
+      author_id: row.author_id,
+      author: row.author
+        ? {
+            id: row.author.id,
+            name: row.author.name,
+            slug: row.author.slug,
+            avatar_url: row.author.avatar_url ?? null,
+          }
+        : null,
       tags: row.tags.map((t) => ({
         id: t.tag.id,
         translations: t.tag.translations.map((x) => ({
@@ -975,6 +1039,22 @@ function publicSlugs(
 /** Every storefront path of the given translations (prefixed + unprefixed). */
 function postPaths(primary: string, list: readonly LocaleSlug[]): string[] {
   return blogResourcePaths('post', primary, list);
+}
+
+/**
+ * M186: the author was deleted between the check and the post write; the
+ * FK `BlogPost_author_id_fkey` refuses it (P2003): 404, never a 500.
+ */
+export function rethrowAuthorFk(err: unknown): never {
+  if (
+    err instanceof Prisma.PrismaClientKnownRequestError &&
+    err.code === 'P2003'
+  ) {
+    const meta = JSON.stringify(err.meta ?? {});
+    if (/author_id/.test(meta) || /author_id/.test(err.message))
+      throw blogErrors.authorNotFound();
+  }
+  throw err;
 }
 
 /** `blog|none|category:<id>|product:<id>`; default `blog` (D17). */

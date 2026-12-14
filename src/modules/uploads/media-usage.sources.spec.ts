@@ -79,6 +79,8 @@ describe('MEDIA_USAGE_SOURCES', () => {
     // M184 blog app.
     ['BlogPost', ['"cover_url"']],
     ['BlogPostTranslation', ['"body"']],
+    // M186 blog authors.
+    ['BlogAuthor', ['"avatar_url"']],
   ];
 
   const statementOf = (table: string) => {

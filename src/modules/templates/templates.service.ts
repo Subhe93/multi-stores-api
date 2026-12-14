@@ -23,6 +23,7 @@ const SINGLETON_TYPES: PageType[] = [
   PageType.BLOG_POST_TEMPLATE,
   PageType.BLOG_CATEGORY_TEMPLATE,
   PageType.BLOG_TAG_TEMPLATE,
+  PageType.BLOG_AUTHOR_TEMPLATE,
 ];
 
 export interface ImportKitResult {

@@ -21,6 +21,7 @@ import { BlogStoreService } from '../blog-store.service';
 import { BlogService } from '../blog.service';
 import { BlogTagsService } from '../blog-tags.service';
 import { BlogCategoriesService } from '../blog-categories.service';
+import { BlogAuthorsService } from '../blog-authors.service';
 import { BlogPublicService } from '../blog-public.service';
 import { BlogScheduleService } from '../blog-schedule.service';
 import type { BlogPostWriteInput } from '../blog.types';
@@ -245,7 +246,8 @@ export function buildBlog(
   );
   const tags = new BlogTagsService(p, store);
   const categories = new BlogCategoriesService(p, store);
-  const posts = new BlogService(p, store, tags, categories);
+  const authors = new BlogAuthorsService(p, store);
+  const posts = new BlogService(p, store, tags, categories, authors);
   const pub = new BlogPublicService(
     p,
     apps as unknown as StoreAppsService,
@@ -274,6 +276,7 @@ export function buildBlog(
     store,
     tags,
     categories,
+    authors,
     posts,
     pub,
     schedule,

@@ -3,9 +3,12 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsOptional,
   IsString,
+  Max,
   MaxLength,
+  Min,
   ValidateNested,
 } from 'class-validator';
 
@@ -112,6 +115,12 @@ export class BlogPostWriteDto {
   @MaxLength(SHORT)
   author_name: string | null;
 
+  // M186: author entity id; omitted on PUT = keep, null / '' = none.
+  @IsOptional()
+  @IsString()
+  @MaxLength(ID)
+  author_id?: string | null;
+
   @IsBoolean()
   is_featured: boolean;
 
@@ -168,6 +177,8 @@ export class OwnerPostsQueryDto {
   @IsOptional() @IsString() @MaxLength(20) status?: string;
   @IsOptional() @IsString() @MaxLength(ID) category_id?: string;
   @IsOptional() @IsString() @MaxLength(ID) tag_id?: string;
+  // M186: author id, or `none` = posts without an author entity.
+  @IsOptional() @IsString() @MaxLength(ID) author_id?: string;
   @IsOptional() @IsString() @MaxLength(10) locale?: string;
   @IsOptional() @IsString() @MaxLength(10) missing_locale?: string;
   @IsOptional() @IsString() @MaxLength(SHORT) q?: string;
@@ -277,6 +288,82 @@ export class OwnerTagsQueryDto {
   @IsOptional() @IsString() @MaxLength(10) limit?: string;
 }
 
+// ── Authors (M186) ──────────────────────────────────────────────────────────
+
+export class BlogAuthorLinksDto {
+  @IsOptional() @IsString() @MaxLength(SHORT) website?: string | null;
+  @IsOptional() @IsString() @MaxLength(SHORT) instagram?: string | null;
+  @IsOptional() @IsString() @MaxLength(SHORT) linkedin?: string | null;
+  @IsOptional() @IsString() @MaxLength(SHORT) x?: string | null;
+  @IsOptional() @IsString() @MaxLength(SHORT) facebook?: string | null;
+  @IsOptional() @IsString() @MaxLength(SHORT) tiktok?: string | null;
+  @IsOptional() @IsString() @MaxLength(SHORT) youtube?: string | null;
+}
+
+export class BlogAuthorTranslationDto {
+  @IsString()
+  @MaxLength(10)
+  locale: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(SHORT)
+  name?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(SHORT)
+  job_title?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(5000)
+  bio?: string | null;
+}
+
+export class BlogAuthorWriteDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(40)
+  expected_updated_at?: string;
+
+  @IsString()
+  @MaxLength(SHORT)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(SHORT)
+  slug?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(SHORT)
+  avatar_url?: string | null;
+
+  @IsOptional()
+  @IsInt()
+  @Min(-1_000_000)
+  @Max(1_000_000)
+  sort_order?: number;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BlogAuthorLinksDto)
+  links?: BlogAuthorLinksDto;
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => BlogAuthorTranslationDto)
+  translations: BlogAuthorTranslationDto[];
+}
+
+export class OwnerAuthorsQueryDto {
+  @IsOptional() @IsString() @MaxLength(SHORT) q?: string;
+  @IsOptional() @IsString() @MaxLength(10) page?: string;
+  @IsOptional() @IsString() @MaxLength(10) limit?: string;
+}
+
 // ── Public ──────────────────────────────────────────────────────────────────
 
 /** Common public query (read leniently; bad search input -> BLOG_QUERY_INVALID). */
@@ -291,6 +378,8 @@ export class PublicPostsQueryDto extends PublicBlogQueryDto {
   @IsOptional() @IsString() @MaxLength(10) limit?: string;
   @IsOptional() @IsString() @MaxLength(SHORT) category?: string;
   @IsOptional() @IsString() @MaxLength(SHORT) tag?: string;
+  // M186: author archive (slug).
+  @IsOptional() @IsString() @MaxLength(SHORT) author?: string;
   // Long enough for a too-long search to reach the coded 400.
   @IsOptional() @IsString() @MaxLength(SHORT) s?: string;
   @IsOptional() @IsString() @MaxLength(10) featured?: string;

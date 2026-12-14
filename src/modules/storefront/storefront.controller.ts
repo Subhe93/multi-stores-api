@@ -350,6 +350,19 @@ export class StorefrontController {
     );
   }
 
+  // M186: author archive template.
+  @Get(':slug/v2/blog-author-template')
+  getBlogAuthorTemplate(
+    @Viewer() viewer: StorefrontViewer | null,
+    @Param('slug') slug: string,
+  ) {
+    return this.storefrontService.getPublishedPage(
+      slug,
+      { type: 'BLOG_AUTHOR_TEMPLATE' },
+      viewer,
+    );
+  }
+
   // Store-wide chrome — published snapshots of the HEADER and FOOTER pages.
   // Returns null when the creator hasn't published the chrome yet; the
   // storefront falls back to its built-in header/footer in that case.

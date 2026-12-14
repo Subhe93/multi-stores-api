@@ -537,7 +537,7 @@ export class BlogTagsService {
 export function assertFresh(
   actual: Date,
   expected: string | undefined,
-  what: 'POST' | 'CATEGORY' | 'TAG',
+  what: 'POST' | 'CATEGORY' | 'TAG' | 'AUTHOR',
 ): void {
   if (expected === undefined || expected === null || expected === '') return;
   const t = Date.parse(expected);

@@ -7,6 +7,7 @@ import { BlogStorefrontController } from './blog-storefront.controller';
 import { BlogService } from './blog.service';
 import { BlogCategoriesService } from './blog-categories.service';
 import { BlogTagsService } from './blog-tags.service';
+import { BlogAuthorsService } from './blog-authors.service';
 import { BlogStoreService } from './blog-store.service';
 import { BlogPublicService } from './blog-public.service';
 import { BlogScheduleService } from './blog-schedule.service';
@@ -23,6 +24,7 @@ import { BlogScheduleService } from './blog-schedule.service';
     BlogService,
     BlogCategoriesService,
     BlogTagsService,
+    BlogAuthorsService,
     BlogPublicService,
     BlogScheduleService,
   ],

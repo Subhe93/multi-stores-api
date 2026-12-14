@@ -189,6 +189,8 @@ export class StorefrontEditTargetService {
         return this.blogTemplateTarget(store.id, 'BLOG_CATEGORY_TEMPLATE');
       case 'blogTag':
         return this.blogTemplateTarget(store.id, 'BLOG_TAG_TEMPLATE');
+      case 'blogAuthor':
+        return this.blogTemplateTarget(store.id, 'BLOG_AUTHOR_TEMPLATE');
       default:
         return null;
     }
@@ -204,7 +206,8 @@ export class StorefrontEditTargetService {
       | 'BLOG_INDEX_TEMPLATE'
       | 'BLOG_POST_TEMPLATE'
       | 'BLOG_CATEGORY_TEMPLATE'
-      | 'BLOG_TAG_TEMPLATE',
+      | 'BLOG_TAG_TEMPLATE'
+      | 'BLOG_AUTHOR_TEMPLATE',
   ): Promise<{ path: string; kind: EditLabelKind }> {
     const row = await this.prisma.page.findFirst({
       where: { store_id: storeId, type },

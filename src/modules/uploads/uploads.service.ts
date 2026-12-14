@@ -356,6 +356,7 @@ export const VIDEO_KEY_MENTIONED_SQL = Prisma.sql`(
   OR EXISTS (SELECT 1 FROM "PageSectionTranslation" pt WHERE strpos(pt."content"::text, uf."key") > 0)
   OR EXISTS (SELECT 1 FROM "PageVersion" pv WHERE strpos(pv."snapshot"::text, uf."key") > 0)
   OR EXISTS (SELECT 1 FROM "BlogPost" bp WHERE strpos(bp."cover_url", uf."key") > 0)
+  OR EXISTS (SELECT 1 FROM "BlogAuthor" ba WHERE strpos(ba."avatar_url", uf."key") > 0)
   OR EXISTS (SELECT 1 FROM "BlogPostTranslation" bpt WHERE strpos(bpt."body", uf."key") > 0)
 )`;
 
@@ -845,6 +846,7 @@ export class UploadsService {
         OR EXISTS (SELECT 1 FROM "PageSectionTranslation" pt WHERE pt."content"::text LIKE ${inside})
         OR EXISTS (SELECT 1 FROM "PageVersion" pv WHERE pv."snapshot"::text LIKE ${inside})
         OR EXISTS (SELECT 1 FROM "BlogPost" bp WHERE bp."cover_url" LIKE ${suffix})
+        OR EXISTS (SELECT 1 FROM "BlogAuthor" ba WHERE ba."avatar_url" LIKE ${suffix})
         OR EXISTS (SELECT 1 FROM "BlogPostTranslation" bpt WHERE bpt."body" LIKE ${inside})
       LIMIT 1`;
     return rows.length > 0;
@@ -1283,6 +1285,8 @@ export class UploadsService {
                                 WHERE ps."page_id" = pg."id" AND pt."content"::text LIKE ${inside})))
         OR EXISTS (SELECT 1 FROM "BlogPost" bp WHERE bp."store_id" IS DISTINCT FROM ${storeId}
                    AND bp."cover_url" LIKE ${suffix})
+        OR EXISTS (SELECT 1 FROM "BlogAuthor" ba WHERE ba."store_id" IS DISTINCT FROM ${storeId}
+                   AND ba."avatar_url" LIKE ${suffix})
         OR EXISTS (SELECT 1 FROM "BlogPostTranslation" bpt WHERE bpt."store_id" IS DISTINCT FROM ${storeId}
                    AND bpt."body" LIKE ${inside})
       LIMIT 1`;
@@ -1291,7 +1295,7 @@ export class UploadsService {
 
   /**
    * M184: a blog post of the store (cover, or the body HTML of any locale)
-   * mentioning `rel`. Raw SQL like the page JSON check.
+   * or (M186) an author photo mentioning `rel`. Raw SQL like the page JSON check.
    */
   private async referencedInBlog(
     rel: string,
@@ -1305,6 +1309,7 @@ export class UploadsService {
     const rows = await prisma.$queryRaw<{ found: number }[]>`
       SELECT 1 AS found WHERE
         EXISTS (SELECT 1 FROM "BlogPost" bp WHERE bp."store_id" = ${storeId} AND bp."cover_url" LIKE ${suffix})
+        OR EXISTS (SELECT 1 FROM "BlogAuthor" ba WHERE ba."store_id" = ${storeId} AND ba."avatar_url" LIKE ${suffix})
         OR EXISTS (SELECT 1 FROM "BlogPostTranslation" bpt WHERE bpt."store_id" = ${storeId} AND bpt."body" LIKE ${inside})`;
     return rows.length > 0;
   }

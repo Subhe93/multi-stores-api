@@ -138,12 +138,13 @@ async function codeOf(p: Promise<unknown>): Promise<{
 }
 
 describe('blog-templates constants', () => {
-  it('lists the four types and recognises them', () => {
+  it('lists the five types and recognises them', () => {
     expect([...BLOG_TEMPLATE_TYPES]).toEqual([
       'BLOG_INDEX_TEMPLATE',
       'BLOG_POST_TEMPLATE',
       'BLOG_CATEGORY_TEMPLATE',
       'BLOG_TAG_TEMPLATE',
+      'BLOG_AUTHOR_TEMPLATE',
     ]);
     for (const t of BLOG_TEMPLATE_TYPES)
       expect(isBlogTemplateType(t)).toBe(true);
@@ -161,6 +162,7 @@ describe('blog-templates constants', () => {
       BLOG_POST_TEMPLATE: 'blog-article',
       BLOG_CATEGORY_TEMPLATE: 'blog-listing',
       BLOG_TAG_TEMPLATE: 'blog-listing',
+      BLOG_AUTHOR_TEMPLATE: 'blog-listing',
     });
   });
 
@@ -203,6 +205,7 @@ describe('blog-templates constants', () => {
       'show_related_products',
       'show_related_posts',
       'sidebar',
+      'show_author_box',
     ]);
   });
 
@@ -245,6 +248,7 @@ describe('PagesV2Service.ensureBlogTemplate', () => {
     BLOG_POST_TEMPLATE: 'Inläggssida',
     BLOG_CATEGORY_TEMPLATE: 'Bloggkategorisida',
     BLOG_TAG_TEMPLATE: 'Bloggetikettsida',
+    BLOG_AUTHOR_TEMPLATE: 'Bloggskribentsida',
   };
 
   it.each(BLOG_TEMPLATE_TYPES.map((t) => [t]))(
@@ -309,6 +313,12 @@ describe('PagesV2Service.ensureBlogTemplate', () => {
       (ar.created[0] as { translations: { create: unknown[] } }).translations
         .create,
     ).toEqual([{ locale: 'ar', title: 'صفحة وسم المدونة' }]);
+    const arAuthor = setup({ primaryLocale: 'ar' });
+    await arAuthor.svc.ensureBlogTemplate('u1', PageType.BLOG_AUTHOR_TEMPLATE);
+    expect(
+      (arAuthor.created[0] as { translations: { create: unknown[] } })
+        .translations.create,
+    ).toEqual([{ locale: 'ar', title: 'صفحة كاتب المدونة' }]);
     const ku = setup({ primaryLocale: 'ku' });
     await ku.svc.ensureBlogTemplate('u1', PageType.BLOG_INDEX_TEMPLATE);
     expect(
@@ -455,6 +465,11 @@ describe('blog template routes', () => {
       'BLOG_CATEGORY_TEMPLATE',
     ],
     ['ensureBlogTagTemplate', 'blog-tag-template', 'BLOG_TAG_TEMPLATE'],
+    [
+      'ensureBlogAuthorTemplate',
+      'blog-author-template',
+      'BLOG_AUTHOR_TEMPLATE',
+    ],
   ])('POST v2/pages/mine/…/ensure: %s', async (name, slug, type) => {
     expect(routeOf(PagesV2Controller.prototype, name)).toEqual({
       path: `mine/${slug}/ensure`,
@@ -490,6 +505,7 @@ describe('blog template routes', () => {
       'ensureBlogPostTemplate',
       'ensureBlogCategoryTemplate',
       'ensureBlogTagTemplate',
+      'ensureBlogAuthorTemplate',
     ]) {
       expect(names.indexOf(n)).toBeGreaterThan(-1);
       expect(names.indexOf(n)).toBeLessThan(firstId);
@@ -505,6 +521,7 @@ describe('blog template routes', () => {
       'BLOG_CATEGORY_TEMPLATE',
     ],
     ['getBlogTagTemplate', 'blog-tag-template', 'BLOG_TAG_TEMPLATE'],
+    ['getBlogAuthorTemplate', 'blog-author-template', 'BLOG_AUTHOR_TEMPLATE'],
   ])('GET storefront/:slug/v2/…: %s', async (name, slug, type) => {
     expect(routeOf(StorefrontController.prototype, name)).toEqual({
       path: `:slug/v2/${slug}`,

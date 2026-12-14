@@ -11,13 +11,14 @@ import { SUPPORTED_LOCALES } from '../markets/market.types';
 // - collection: `/collections/<root>/<child>/<self>`;
 // - root page:  `/<slug>` (legacy static page or builder STATIC/LANDING).
 // - blog (M184, app `blog` on): `/blog`, `/blog/feed`, `/blog/<post>`,
-//               `/blog/category/<slug>`, `/blog/tag/<slug>`.
+//               `/blog/category/<slug>`, `/blog/tag/<slug>`,
+//               `/blog/author/<slug>` (M186).
 // Each may carry a `/<locale>/` prefix.
 
 export type LiveContentKind = 'product' | 'collection' | 'page' | 'blog';
 
 /** What a blog path addresses (the index and the feed have no slug). */
-export type BlogLiveTarget = 'index' | 'post' | 'category' | 'tag';
+export type BlogLiveTarget = 'index' | 'post' | 'category' | 'tag' | 'author';
 
 export type LivePathCandidate =
   | { kind: 'product'; slug: string }
@@ -56,10 +57,14 @@ export function livePathCandidate(
     if (segs.length === 2) {
       if (segs[1] === 'feed')
         return { kind: 'blog', target: 'index', slug: null };
-      if (segs[1] === 'category' || segs[1] === 'tag') return null;
+      if (segs[1] === 'category' || segs[1] === 'tag' || segs[1] === 'author')
+        return null;
       return { kind: 'blog', target: 'post', slug: segs[1] };
     }
-    if (segs.length === 3 && (segs[1] === 'category' || segs[1] === 'tag'))
+    if (
+      segs.length === 3 &&
+      (segs[1] === 'category' || segs[1] === 'tag' || segs[1] === 'author')
+    )
       return { kind: 'blog', target: segs[1], slug: segs[2] };
     return null;
   }

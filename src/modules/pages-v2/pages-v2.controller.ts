@@ -111,6 +111,15 @@ export class PagesV2Controller {
     return this.service.ensureBlogTemplate(userId, PageType.BLOG_TAG_TEMPLATE);
   }
 
+  // M186: author archive template.
+  @Post('mine/blog-author-template/ensure')
+  ensureBlogAuthorTemplate(@CurrentUser('id') userId: string) {
+    return this.service.ensureBlogTemplate(
+      userId,
+      PageType.BLOG_AUTHOR_TEMPLATE,
+    );
+  }
+
   // Product content (M180). Both `mine/...` routes are declared above
   // `:id` so they are never read as a page id.
 

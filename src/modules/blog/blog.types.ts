@@ -42,6 +42,11 @@ export const BLOG_LIMITS = {
   related_posts: 3,
   auto_excerpt_words: 55,
   reading_words_per_minute: 200,
+  // M186 authors (`author_max` above is reused for author names).
+  authors_per_store: 200,
+  author_job_title_max: 100,
+  author_bio_max: 1000,
+  author_link_max: 500,
 } as const;
 
 /** Post slugs that would collide with a `/blog/<segment>` route (D3). */
@@ -51,7 +56,22 @@ export const BLOG_RESERVED_POST_SLUGS: readonly string[] = Object.freeze([
   'feed',
   'page',
   'search',
+  // M186: /blog/author/<slug> is the author archive.
+  'author',
 ]);
+
+/** M186: profile link keys of an author, in display / storage order. */
+export const BLOG_AUTHOR_LINK_KEYS = [
+  'website',
+  'instagram',
+  'linkedin',
+  'x',
+  'facebook',
+  'tiktok',
+  'youtube',
+] as const;
+export type BlogAuthorLinkKey = (typeof BLOG_AUTHOR_LINK_KEYS)[number];
+export type BlogAuthorLinks = Partial<Record<BlogAuthorLinkKey, string>>;
 
 export type BlogPostStatusValue = 'DRAFT' | 'SCHEDULED' | 'PUBLISHED';
 export type BlogWidget = 'search' | 'recent' | 'categories' | 'tags';
@@ -81,7 +101,7 @@ export const blogErrors = {
     ),
   tagNotFound: () =>
     new NotFoundException(body('BLOG_TAG_NOT_FOUND', 'Tag not found')),
-  changed: (what: 'POST' | 'CATEGORY' | 'TAG') =>
+  changed: (what: 'POST' | 'CATEGORY' | 'TAG' | 'AUTHOR') =>
     new ConflictException(
       body(`BLOG_${what}_CHANGED`, 'This item was changed elsewhere. Reload.'),
     ),
@@ -200,8 +220,38 @@ export const blogErrors = {
         locale ? { locale } : undefined,
       ),
     ),
-  limit: (what: 'POST' | 'CATEGORY' | 'TAG' | 'FEATURED') =>
+  limit: (what: 'POST' | 'CATEGORY' | 'TAG' | 'FEATURED' | 'AUTHOR') =>
     new ConflictException(body(`BLOG_${what}_LIMIT`, 'Limit reached.')),
+  // ── M186 authors ──
+  authorNotFound: () =>
+    new NotFoundException(body('BLOG_AUTHOR_NOT_FOUND', 'Author not found')),
+  authorNameRequired: () =>
+    new BadRequestException(
+      body('BLOG_AUTHOR_NAME_REQUIRED', 'An author name is required.'),
+    ),
+  authorSlugTaken: () =>
+    new ConflictException(
+      body(
+        'BLOG_AUTHOR_SLUG_TAKEN',
+        'Another author already uses this URL name.',
+        { field: 'slug' },
+      ),
+    ),
+  authorLinkInvalid: (key: string) =>
+    new BadRequestException(
+      body(
+        'BLOG_AUTHOR_LINK_INVALID',
+        'A profile link must be a full http(s) web address.',
+        { field: `links.${key}` },
+      ),
+    ),
+  authorAvatarInvalid: () =>
+    new BadRequestException(
+      body(
+        'BLOG_AUTHOR_AVATAR_INVALID',
+        'The author photo must be an uploaded image.',
+      ),
+    ),
   redirectTargetInvalid: () =>
     new BadRequestException(
       body(
@@ -256,7 +306,16 @@ export interface OwnerPost {
   is_featured: boolean;
   category_id: string | null;
   cover_url: string | null;
+  /** M184 typed name: legacy fallback while `author_id` is null (display only). */
   author_name: string | null;
+  /** M186 author entity (null = the store is the author). */
+  author_id: string | null;
+  author: {
+    id: string;
+    name: string;
+    slug: string;
+    avatar_url: string | null;
+  } | null;
   tags: OwnerTagRef[];
   products: OwnerPostProduct[];
   translations: OwnerPostTranslation[];
@@ -276,6 +335,8 @@ export interface OwnerPostListItem {
   category: { id: string; name: string } | null;
   cover_url: string | null;
   author_name: string | null;
+  /** M186 author entity. */
+  author: { id: string; name: string } | null;
 }
 
 export interface OwnerPostList {
@@ -295,6 +356,11 @@ export interface BlogPostWriteInput {
   category_id: string | null;
   cover_url: string | null;
   author_name: string | null;
+  /**
+   * M186: author entity. `undefined` on PUT keeps the stored link (an older
+   * dashboard never unlinks); null / '' = no author.
+   */
+  author_id?: string | null;
   is_featured: boolean;
   tags: BlogTagInput[];
   products: { kind: 'product' | 'custom_product'; id: string }[];
@@ -376,6 +442,55 @@ export interface BlogTagWriteInput {
   }[];
 }
 
+// ── M186 owner contract: authors ─────────────────────────────────────────────
+
+export interface OwnerAuthor {
+  id: string;
+  name: string;
+  slug: string;
+  /** `/uploads/...` path. */
+  avatar_url: string | null;
+  /** Only non-empty keys, in BLOG_AUTHOR_LINK_KEYS order. */
+  links: BlogAuthorLinks;
+  sort_order: number;
+  /** Posts of any status with this author. */
+  post_count: number;
+  /** Served locales where the author page exists (>= 1 public post), primary first. */
+  public_locales: string[];
+  updated_at: string;
+  translations: {
+    locale: string;
+    name: string | null;
+    job_title: string | null;
+    bio: string | null;
+  }[];
+}
+
+export interface OwnerAuthorList {
+  items: OwnerAuthor[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface BlogAuthorWriteInput {
+  expected_updated_at?: string;
+  name: string;
+  slug?: string | null;
+  /** PUT full replace: omitted = cleared (null). */
+  avatar_url?: string | null;
+  /** Integer, clamped 0..9999, default 0. */
+  sort_order?: number;
+  /** PUT full replace: omitted object or key = cleared. */
+  links?: Partial<Record<BlogAuthorLinkKey, string | null>>;
+  translations: {
+    locale: string;
+    name?: string | null;
+    job_title?: string | null;
+    bio?: string | null;
+  }[];
+}
+
 // ── Public contract (§9.3) ──────────────────────────────────────────────────
 
 export interface BlogMeta {
@@ -393,6 +508,40 @@ export interface TermRef {
   name: string;
 }
 
+/** M186: author line of a card: entity (slug set) or an M184 typed name (slug null). */
+export interface PublicAuthorRef {
+  slug: string | null;
+  name: string;
+}
+
+/** M186: an own upload with its known dimensions (url = '/uploads/...'). */
+export interface PublicImage {
+  url: string;
+  width: number | null;
+  height: number | null;
+}
+
+/** M186: author entity as the storefront shows it in one locale. */
+export interface PublicAuthor {
+  id: string;
+  slug: string;
+  /** Translation name of the served locale, else the base name. */
+  name: string;
+  avatar: PublicImage | null;
+  /** Served locale only (no cross-locale fallback). */
+  job_title: string | null;
+  /** Served locale only. */
+  bio: string | null;
+  /** BLOG_AUTHOR_LINK_KEYS order. */
+  links: { kind: BlogAuthorLinkKey; url: string }[];
+  /** Public posts in the served locale. */
+  post_count: number;
+  /** Served locales with >= 1 public post (hreflang); the slug is identical in all. */
+  translations: { locale: string; slug: string }[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PublicPostCard {
   id: string;
   locale: string;
@@ -405,6 +554,8 @@ export interface PublicPostCard {
   reading_minutes: number;
   is_featured: boolean;
   category: TermRef | null;
+  /** M186: entity name in the card locale, else the typed name; null = the store. */
+  author: PublicAuthorRef | null;
 }
 
 export interface PublicTerm {
@@ -431,6 +582,8 @@ export interface PublicPostList {
   total_pages: number;
   category: PublicTerm | null;
   tag: PublicTerm | null;
+  /** M186: set only with the `author` filter. */
+  author: PublicAuthor | null;
   search: { q: string } | null;
 }
 
@@ -443,7 +596,16 @@ export interface PostNavLink {
   published_at: string;
 }
 
-export interface PublicPost extends PublicPostCard {
+export interface PublicPost extends Omit<PublicPostCard, 'author' | 'cover'> {
+  /** M186: dimensions from UploadedFile by key (null when unknown). */
+  cover: {
+    url: string;
+    alt: string | null;
+    width: number | null;
+    height: number | null;
+  } | null;
+  /** M186: author entity in the served translation's locale (null = none). */
+  author: PublicAuthor | null;
   blog: BlogMeta;
   preview: boolean;
   requested_locale: string;
@@ -492,4 +654,10 @@ export interface BlogSitemap {
     slugs: Record<string, string>;
   }[];
   tags: { id: string; lastmod: string | null; slugs: Record<string, string> }[];
+  /** M186: authors with >= 1 public post; the same slug for each of their locales. */
+  authors: {
+    id: string;
+    lastmod: string | null;
+    slugs: Record<string, string>;
+  }[];
 }

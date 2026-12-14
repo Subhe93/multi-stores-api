@@ -4293,7 +4293,8 @@ export class StorefrontService {
             | 'BLOG_INDEX_TEMPLATE'
             | 'BLOG_POST_TEMPLATE'
             | 'BLOG_CATEGORY_TEMPLATE'
-            | 'BLOG_TAG_TEMPLATE';
+            | 'BLOG_TAG_TEMPLATE'
+            | 'BLOG_AUTHOR_TEMPLATE';
         }
       | { type: 'STATIC' | 'LANDING'; slug: string }
       // Either slugged type (M6.6: landing pages are served at the root too).

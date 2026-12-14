@@ -190,6 +190,11 @@ describe('parseStorefrontPath', () => {
     ['/de/blog/category/news', { kind: 'blogCategory', slug: 'news' }],
     ['/blog/tag/summer', { kind: 'blogTag', slug: 'summer' }],
     ['/fr/blog/tag/summer', { kind: 'blogTag', slug: 'summer' }],
+    // M186: author archive.
+    ['/blog/author/anna', { kind: 'blogAuthor', slug: 'anna' }],
+    ['/sv/blog/author/anna', { kind: 'blogAuthor', slug: 'anna' }],
+    ['/blog/author', { kind: 'unknown' }],
+    ['/blog/author/a/b', { kind: 'unknown' }],
     ['/blog/feed', { kind: 'unknown' }],
     ['/sv/blog/feed', { kind: 'unknown' }],
     ['/blog/category', { kind: 'blogPost', slug: 'category' }],
@@ -481,6 +486,8 @@ describe('StorefrontEditTargetService.resolve', () => {
     ['/de/blog/category/news', 'BLOG_CATEGORY_TEMPLATE'],
     ['/blog/tag/summer', 'BLOG_TAG_TEMPLATE'],
     ['/fr/blog/tag/summer', 'BLOG_TAG_TEMPLATE'],
+    ['/blog/author/anna', 'BLOG_AUTHOR_TEMPLATE'],
+    ['/en/blog/author/anna', 'BLOG_AUTHOR_TEMPLATE'],
   ])(
     'blog %s → its template in the builder, else the blog design screen',
     async (path, type) => {

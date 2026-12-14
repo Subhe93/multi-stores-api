@@ -9,12 +9,15 @@ import { BLOG_RESERVED_POST_SLUGS } from './blog.types';
 // uniqueness domain. Only posts have reserved words (`/blog/category`,
 // `/blog/tag`, `/blog/feed`, ... are routes).
 
-export type BlogSlugKind = 'post' | 'category' | 'tag';
+// M186: authors have ONE slug per store (not per locale); the locale only
+// picks the transliteration of the name (the store's primary locale).
+export type BlogSlugKind = 'post' | 'category' | 'tag' | 'author';
 
 const PREFIX: Record<BlogSlugKind, string> = {
   post: 'post',
   category: 'category',
   tag: 'tag',
+  author: 'author',
 };
 
 /** Slug base of a translation write (sent slug, then the title / name). */
@@ -63,6 +66,17 @@ async function isTaken(
         locale,
         slug,
         ...(excludeId ? { category_id: { not: excludeId } } : {}),
+      },
+      select: { id: true },
+    }));
+  }
+  if (kind === 'author') {
+    // One slug per author and store: the locale is ignored.
+    return !!(await db.blogAuthor.findFirst({
+      where: {
+        store_id: storeId,
+        slug,
+        ...(excludeId ? { id: { not: excludeId } } : {}),
       },
       select: { id: true },
     }));

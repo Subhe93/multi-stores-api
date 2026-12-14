@@ -53,7 +53,7 @@ describe('blog slugs (M184 §3.3)', () => {
 
   it('reserved post slugs get -2; terms have no reserved list', async () => {
     const db = world();
-    for (const w of ['category', 'tag', 'feed', 'page', 'search'])
+    for (const w of ['category', 'tag', 'feed', 'page', 'search', 'author'])
       expect(await uniqueBlogSlug(db, 'post', 's1', 'sv', w, null)).toBe(
         `${w}-2`,
       );

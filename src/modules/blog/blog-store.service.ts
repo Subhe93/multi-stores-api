@@ -62,6 +62,11 @@ export class BlogStoreService {
     };
   }
 
+  /** Primary content locale of a store (M186: typed-name conversion). */
+  async primaryLocale(storeId: string): Promise<string> {
+    return (await this.redirects.storeLocales(storeId)).primary_locale;
+  }
+
   /** Purges the store's storefront cache tag (never throws). */
   async revalidate(storeId: string): Promise<void> {
     try {

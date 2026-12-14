@@ -58,6 +58,15 @@ const RELATIONS: Record<string, Record<string, Relation>> = {
     tags: { model: 'blogPostTag', kind: 'many', foreign: 'post_id' },
     products: { model: 'blogPostProduct', kind: 'many', foreign: 'post_id' },
     category: { model: 'blogCategory', kind: 'one', local: 'category_id' },
+    author: { model: 'blogAuthor', kind: 'one', local: 'author_id' },
+  },
+  blogAuthor: {
+    translations: {
+      model: 'blogAuthorTranslation',
+      kind: 'many',
+      foreign: 'author_id',
+    },
+    posts: { model: 'blogPost', kind: 'many', foreign: 'author_id' },
   },
   blogPostTranslation: {
     post: { model: 'blogPost', kind: 'one', local: 'post_id' },
@@ -111,6 +120,9 @@ const MODELS = [
   'blogTagTranslation',
   'blogPostTag',
   'blogPostProduct',
+  'blogAuthor',
+  'blogAuthorTranslation',
+  'uploadedFile',
 ] as const;
 
 export type FakeModel = (typeof MODELS)[number];
@@ -131,6 +143,11 @@ const UNIQUE: Partial<Record<FakeModel, string[][]>> = {
     ['store_id', 'locale', 'slug'],
   ],
   blogPostTag: [['post_id', 'tag_id']],
+  blogAuthor: [
+    ['store_id', 'slug'],
+    ['store_id', 'external_ref'],
+  ],
+  blogAuthorTranslation: [['author_id', 'locale']],
 };
 
 /** Composite (child -> parent) same-store FKs of the blog tables. */
@@ -145,6 +162,20 @@ const STORE_FKS: Partial<
     { col: 'tag_id', model: 'blogTag' },
   ],
   blogCategory: [{ col: 'parent_id', model: 'blogCategory' }],
+  blogAuthorTranslation: [{ col: 'author_id', model: 'blogAuthor' }],
+};
+
+/** Plain FKs (any store), checked on write: P2003 with the constraint name. */
+const PLAIN_FKS: Partial<
+  Record<FakeModel, { col: string; model: FakeModel; constraint: string }[]>
+> = {
+  blogPost: [
+    {
+      col: 'author_id',
+      model: 'blogAuthor',
+      constraint: 'BlogPost_author_id_fkey (index)',
+    },
+  ],
 };
 
 /** ON DELETE CASCADE children per parent model. */
@@ -160,6 +191,7 @@ const CASCADE: Partial<Record<FakeModel, { model: FakeModel; col: string }[]>> =
       { model: 'blogPostTag', col: 'tag_id' },
     ],
     blogCategory: [{ model: 'blogCategoryTranslation', col: 'category_id' }],
+    blogAuthor: [{ model: 'blogAuthorTranslation', col: 'author_id' }],
   };
 
 export function emptyDb(): FakeDb {
@@ -243,12 +275,13 @@ function p2002(): Prisma.PrismaClientKnownRequestError {
   });
 }
 
-function fkError(what: string): Error {
+function fkError(what: string, fieldName?: string): Error {
   return new Prisma.PrismaClientKnownRequestError(
     `Foreign key violated: ${what}`,
     {
       code: 'P2003',
       clientVersion: 'test',
+      ...(fieldName ? { meta: { field_name: fieldName } } : {}),
     },
   );
 }
@@ -432,6 +465,12 @@ export class FakePrisma {
       if (!parent || parent.store_id !== row.store_id)
         throw fkError(`${model}.${fk.col} (same store)`);
     }
+    for (const fk of PLAIN_FKS[model] ?? []) {
+      const ref = row[fk.col];
+      if (ref == null) continue;
+      if (!this.db[fk.model].some((r) => r.id === ref))
+        throw fkError(`${model}.${fk.col}`, fk.constraint);
+    }
   }
 
   private cascadeDelete(model: FakeModel, rows: Row[]): void {
@@ -447,6 +486,10 @@ export class FakePrisma {
       for (const p of this.db.blogPost)
         if (ids.has(p.category_id)) p.category_id = null;
     }
+    // M186: BlogPost.author_id ON DELETE SET NULL (no updated_at bump).
+    if (model === 'blogAuthor')
+      for (const p of this.db.blogPost)
+        if (ids.has(p.author_id)) p.author_id = null;
     for (const child of CASCADE[model] ?? []) {
       const gone = this.db[child.model].filter((r) => ids.has(r[child.col]));
       this.db[child.model] = this.db[child.model].filter(
@@ -476,6 +519,7 @@ export class FakePrisma {
           'blogCategory',
           'blogTag',
           'blogPostTranslation',
+          'blogAuthor',
         ].includes(model)
           ? { created_at: now, updated_at: now }
           : {}),
@@ -581,6 +625,7 @@ function defaultsOf(model: FakeModel): Row {
         category_id: null,
         cover_url: null,
         author_name: null,
+        author_id: null,
         is_featured: false,
         external_ref: null,
         created_by: null,
@@ -602,6 +647,17 @@ function defaultsOf(model: FakeModel): Row {
       return { description: null, meta_title: null, meta_desc: null };
     case 'blogTagTranslation':
       return { description: null };
+    case 'blogAuthor':
+      return {
+        avatar_url: null,
+        links: {},
+        sort_order: 0,
+        external_ref: null,
+      };
+    case 'blogAuthorTranslation':
+      return { name: null, job_title: null, bio: null };
+    case 'uploadedFile':
+      return { width: null, height: null };
     case 'blogPostTag':
     case 'blogPostProduct':
       return { sort_order: 0 };

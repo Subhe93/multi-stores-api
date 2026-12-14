@@ -10,6 +10,8 @@ import {
 } from '../storefront/storefront-gate.service';
 import { StoreAppsService } from '../store-apps/store-apps.service';
 import { firstImageUrl } from './blog-html';
+import { authorLinksOf } from './blog-authors.service';
+import { uploadDims, withDims, type ImageDims } from './blog-images';
 import { normalizeBlogSettings, type BlogSettings } from './blog-settings';
 import { escapeLike, flagParam, intParam, isUuid } from './blog-text';
 import { ancestorsOf, subtreeIds, treeOrder } from './blog-tree';
@@ -25,6 +27,8 @@ import {
   BLOG_LIMITS,
   blogErrors,
   type BlogMeta,
+  type PublicAuthor,
+  type PublicAuthorRef,
   type BlogSidebar,
   type BlogSitemap,
   type PostNavLink,
@@ -47,6 +51,7 @@ export interface PublicPostsQuery extends PublicBlogQuery {
   limit?: string;
   category?: string;
   tag?: string;
+  author?: string;
   s?: string;
   featured?: string;
   sticky?: string;
@@ -112,7 +117,65 @@ function cardSelect(locale: string) {
         },
       },
     },
+    // M186: author line of the card.
+    author_name: true,
+    author: {
+      select: {
+        slug: true,
+        name: true,
+        translations: { where: { locale }, select: { name: true } },
+      },
+    },
   } satisfies Prisma.BlogPostSelect;
+}
+
+/** Author select of the public reads (texts of the served locales). */
+function authorSelect(served: readonly string[]) {
+  return {
+    id: true,
+    slug: true,
+    name: true,
+    avatar_url: true,
+    links: true,
+    created_at: true,
+    updated_at: true,
+    translations: {
+      where: { locale: { in: [...served] } },
+      select: { locale: true, name: true, job_title: true, bio: true },
+    },
+  } satisfies Prisma.BlogAuthorSelect;
+}
+
+type AuthorRow = Prisma.BlogAuthorGetPayload<{
+  select: ReturnType<typeof authorSelect>;
+}>;
+
+/** M186: PublicAuthor of one locale (no cross-locale fallback of texts). */
+function toPublicAuthor(
+  row: AuthorRow,
+  locale: string,
+  postCount: number,
+  translations: { locale: string; slug: string }[],
+  dims: ReadonlyMap<string, ImageDims>,
+): PublicAuthor {
+  const t = row.translations.find((x) => x.locale === locale);
+  const links = authorLinksOf(row.links);
+  return {
+    id: row.id,
+    slug: row.slug,
+    name: t?.name || row.name,
+    avatar: row.avatar_url ? withDims(row.avatar_url, dims) : null,
+    job_title: t?.job_title ?? null,
+    bio: t?.bio ?? null,
+    links: (Object.keys(links) as (keyof typeof links)[]).map((kind) => ({
+      kind,
+      url: links[kind] as string,
+    })),
+    post_count: postCount,
+    translations,
+    created_at: iso(row.created_at),
+    updated_at: iso(row.updated_at),
+  };
 }
 
 type CardRow = Prisma.BlogPostGetPayload<{
@@ -151,7 +214,19 @@ function toCard(row: CardRow): PublicPostCard | null {
     reading_minutes: t.reading_minutes,
     is_featured: row.is_featured,
     category: cat ? { slug: cat.slug, name: cat.name } : null,
+    author: cardAuthor(row),
   };
+}
+
+/** Entity name in the card locale, else the trimmed typed name, else null. */
+function cardAuthor(row: CardRow): PublicAuthorRef | null {
+  if (row.author)
+    return {
+      slug: row.author.slug,
+      name: row.author.translations[0]?.name || row.author.name,
+    };
+  const typed = row.author_name?.trim();
+  return typed ? { slug: null, name: typed } : null;
 }
 
 const cards = (rows: CardRow[]) =>
@@ -296,8 +371,9 @@ export class BlogPublicService {
     const ctx = await this.open(slug, q, viewer);
     const hasCategory = typeof q.category === 'string' && q.category !== '';
     const hasTag = typeof q.tag === 'string' && q.tag !== '';
+    const hasAuthor = typeof q.author === 'string' && q.author !== '';
     const hasSearch = typeof q.s === 'string';
-    if ([hasCategory, hasTag, hasSearch].filter(Boolean).length > 1)
+    if ([hasCategory, hasTag, hasAuthor, hasSearch].filter(Boolean).length > 1)
       throw blogErrors.queryInvalid('filters');
     let search: string | null = null;
     if (hasSearch) {
@@ -322,6 +398,7 @@ export class BlogPublicService {
     ];
     let category: PublicTerm | null = null;
     let tag: PublicTerm | null = null;
+    let author: PublicAuthor | null = null;
     if (hasCategory) {
       const r = await this.categoryTerm(ctx, q.category as string);
       category = r.term;
@@ -330,6 +407,10 @@ export class BlogPublicService {
     if (hasTag) {
       tag = await this.tagTerm(ctx, q.tag as string);
       and.push({ tags: { some: { tag_id: tag.id } } });
+    }
+    if (hasAuthor) {
+      author = await this.authorTerm(ctx, q.author as string);
+      and.push({ author_id: author.id });
     }
     if (search !== null) {
       const contains = {
@@ -354,7 +435,11 @@ export class BlogPublicService {
     // Sticky posts (D15) only on the plain index: excluded from `items` on
     // every page, listed on page 1.
     const stickyOn =
-      flagParam(q.sticky) && !hasCategory && !hasTag && search === null;
+      flagParam(q.sticky) &&
+      !hasCategory &&
+      !hasTag &&
+      !hasAuthor &&
+      search === null;
     const itemsWhere: Prisma.BlogPostWhereInput = {
       AND: stickyOn ? [...and, { is_featured: false }] : and,
     };
@@ -391,6 +476,7 @@ export class BlogPublicService {
       total_pages: Math.max(1, Math.ceil(total / limit)),
       category,
       tag,
+      author,
       search: search !== null ? { q: search } : null,
     };
   }
@@ -571,6 +657,45 @@ export class BlogPublicService {
   }
 
   /**
+   * M186: author archive head. One slug per author (exact, then
+   * case-insensitive lookup); 404 when unknown or without a public post in
+   * the served locale. `translations` = served locales with public posts.
+   */
+  private async authorTerm(ctx: Ctx, raw: string): Promise<PublicAuthor> {
+    const select = authorSelect(ctx.served);
+    const find = (where: Prisma.StringFilter) =>
+      this.prisma.blogAuthor.findFirst({
+        where: { store_id: ctx.storeId, slug: where },
+        select,
+      });
+    const [exact, insensitive] = slugLookupFilters(raw);
+    const row = (await find(exact)) ?? (await find(insensitive));
+    if (!row) throw blogErrors.notFound();
+    const groups = await this.prisma.blogPostTranslation.groupBy({
+      by: ['locale'],
+      where: {
+        store_id: ctx.storeId,
+        ...publicTranslationWhere(ctx.served),
+        post: { ...publicPostWhere(ctx.now), author_id: row.id },
+      },
+      _count: { _all: true },
+    });
+    const counts = new Map(groups.map((g) => [g.locale, g._count._all]));
+    const count = counts.get(ctx.locale) ?? 0;
+    if (!count) throw blogErrors.notFound();
+    const dims = await uploadDims(this.prisma, [row.avatar_url]);
+    return toPublicAuthor(
+      row,
+      ctx.locale,
+      count,
+      ctx.served
+        .filter((l) => counts.has(l))
+        .map((locale) => ({ locale, slug: row.slug })),
+      dims,
+    );
+  }
+
+  /**
    * Categories of the locale in tree order: only those with a translation
    * in the locale and at least one public post in their subtree; an
    * untranslated ancestor is skipped (parent = nearest translated one).
@@ -661,6 +786,8 @@ export class BlogPublicService {
           cover_url: true,
           author_name: true,
           category_id: true,
+          author_id: true,
+          author: { select: authorSelect(ctx.served) },
           translations: {
             where: { locale: { in: ctx.served } },
             select: {
@@ -732,6 +859,8 @@ export class BlogPublicService {
       cover_url: string | null;
       author_name: string | null;
       category_id: string | null;
+      author_id: string | null;
+      author: AuthorRow | null;
       translations: {
         locale: string;
         slug: string;
@@ -770,11 +899,15 @@ export class BlogPublicService {
       }
     }
     const published = post.published_at ?? post.updated_at;
-    const [related, nav] = await Promise.all([
+    const [related, nav, author, dims] = await Promise.all([
       this.relatedPosts(ctx, post.id, post.category_id, locale),
       preview
         ? Promise.resolve({ previous: null, next: null })
         : this.navigation(ctx, post.id, published, locale),
+      post.author
+        ? this.postAuthorStats(ctx, post.author.id, locale)
+        : Promise.resolve(null),
+      uploadDims(this.prisma, [post.cover_url, post.author?.avatar_url]),
     ]);
     const localeCtx = { ...ctx, locale };
     return {
@@ -784,7 +917,7 @@ export class BlogPublicService {
       title: t.title,
       excerpt: t.excerpt || t.auto_excerpt || '',
       cover: post.cover_url
-        ? { url: post.cover_url, alt: t.cover_alt ?? null }
+        ? { ...withDims(post.cover_url, dims), alt: t.cover_alt ?? null }
         : null,
       published_at: iso(published),
       modified_at: iso(modifiedAt(post.updated_at, post.published_at)),
@@ -795,6 +928,19 @@ export class BlogPublicService {
       preview,
       requested_locale: ctx.locale,
       author_name: post.author_name,
+      author:
+        post.author && author
+          ? toPublicAuthor(
+              post.author,
+              locale,
+              author.count,
+              author.translations.map((l) => ({
+                locale: l,
+                slug: post.author!.slug,
+              })),
+              dims,
+            )
+          : null,
       first_image_url: firstImageUrl(t.body),
       body_html: t.body,
       meta_title: t.meta_title ?? null,
@@ -826,6 +972,31 @@ export class BlogPublicService {
       related_posts: related,
       previous: nav.previous,
       next: nav.next,
+    };
+  }
+
+  /**
+   * Public post count of an author in `locale` and the served locales where
+   * the author page exists (>= 1 public post). One grouped query.
+   */
+  private async postAuthorStats(
+    ctx: Ctx,
+    authorId: string,
+    locale: string,
+  ): Promise<{ count: number; translations: string[] }> {
+    const groups = await this.prisma.blogPostTranslation.groupBy({
+      by: ['locale'],
+      where: {
+        store_id: ctx.storeId,
+        ...publicTranslationWhere(ctx.served),
+        post: { ...publicPostWhere(ctx.now), author_id: authorId },
+      },
+      _count: { _all: true },
+    });
+    const counts = new Map(groups.map((g) => [g.locale, g._count._all]));
+    return {
+      count: counts.get(locale) ?? 0,
+      translations: ctx.served.filter((l) => counts.has(l)),
     };
   }
 
@@ -1041,6 +1212,7 @@ export class BlogPublicService {
       posts: [],
       categories: [],
       tags: [],
+      authors: [],
     };
     if (ctx === 'closed') return empty;
     const rows = await this.prisma.blogPost.findMany({
@@ -1056,6 +1228,7 @@ export class BlogPublicService {
         published_at: true,
         updated_at: true,
         category_id: true,
+        author_id: true,
         translations: {
           where: publicTranslationWhere(ctx.served),
           select: { locale: true, slug: true },
@@ -1145,12 +1318,48 @@ export class BlogPublicService {
       return [{ id, lastmod: last ? iso(last) : null, slugs }];
     });
 
+    // M186 authors: the same slug in every locale of their public posts;
+    // lastmod = newest of the posts and the author row (capped at the store
+    // limit of 200).
+    const authorPosts = new Map<string, (typeof rows)[number][]>();
+    for (const r of rows) {
+      if (!r.author_id) continue;
+      const list = authorPosts.get(r.author_id);
+      if (list) list.push(r);
+      else authorPosts.set(r.author_id, [r]);
+    }
+    const authorIds = [...authorPosts.keys()].slice(
+      0,
+      BLOG_LIMITS.authors_per_store,
+    );
+    const authorRows = authorIds.length
+      ? await this.prisma.blogAuthor.findMany({
+          where: { store_id: ctx.storeId, id: { in: authorIds } },
+          select: { id: true, slug: true, updated_at: true },
+        })
+      : [];
+    const authors = authorRows
+      .map((a) => {
+        const list = authorPosts.get(a.id)!;
+        const slugs: Record<string, string> = {};
+        for (const l of ctx.served)
+          if (list.some((r) => localesOf(r).includes(l))) slugs[l] = a.slug;
+        const last = list.reduce<Date>(
+          (m, r) => (lastmodOf(r) > m ? lastmodOf(r) : m),
+          a.updated_at,
+        );
+        return { id: a.id, lastmod: iso(last), slugs };
+      })
+      .filter((a) => Object.keys(a.slugs).length > 0)
+      .sort((a, b) => a.id.localeCompare(b.id));
+
     return {
       index_locales: indexLocales,
       index_lastmod: newest ? iso(newest) : null,
       posts,
       categories,
       tags,
+      authors,
     };
   }
 }

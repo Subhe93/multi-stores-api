@@ -363,6 +363,14 @@ export class PagesV2Service {
         sv: 'Bloggetikettsida',
         tr: 'Blog etiket sayfası',
       },
+      [PageType.BLOG_AUTHOR_TEMPLATE]: {
+        en: 'Blog author page',
+        ar: 'صفحة كاتب المدونة',
+        de: 'Blog-Autorenseite',
+        fr: 'Page d’auteur du blog',
+        sv: 'Bloggskribentsida',
+        tr: 'Blog yazar sayfası',
+      },
     };
     const byLocale = titles[type];
     return byLocale?.[locale] || byLocale?.en || 'Untitled';
