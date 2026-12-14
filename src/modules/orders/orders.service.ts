@@ -129,6 +129,8 @@ import {
   internalNoteStampMatches,
   normalizeInternalNote,
   withInternalNoteFlag,
+  withoutInternalNote,
+  withoutInternalNoteRows,
   type InternalNoteView,
 } from './order-internal-note';
 import { forProvider } from './provider-order-view';
@@ -4150,7 +4152,10 @@ export class OrdersService implements OnModuleInit {
 
     return {
       data: data.map((o) =>
-        withInternalNoteFlag(withoutDeletedBy(this.withItemImages(o))),
+        // Lists carry only the flag; the note text stays on the detail.
+        withoutInternalNote(
+          withInternalNoteFlag(withoutDeletedBy(this.withItemImages(o))),
+        ),
       ),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
@@ -4306,6 +4311,11 @@ export class OrdersService implements OnModuleInit {
       noteView.internal_note_updated_by =
         order.internal_note_updated_by ?? null;
     }
+    // A creator without the note (fulfilling a line of a foreign store's
+    // order) does not learn that one exists either: drop its timeline rows.
+    if (role === UserRole.CREATOR && !('internal_note' in noteView)) {
+      safe.timeline = withoutInternalNoteRows(safe.timeline) ?? [];
+    }
     void _c;
     void _p;
     void _a;
@@ -4430,7 +4440,10 @@ export class OrdersService implements OnModuleInit {
     ]);
 
     return {
-      data: data.map((o) => withInternalNoteFlag(this.withItemImages(o))),
+      // Lists carry only the flag; the note text stays on the detail.
+      data: data.map((o) =>
+        withoutInternalNote(withInternalNoteFlag(this.withItemImages(o))),
+      ),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
   }

@@ -97,12 +97,28 @@ export function withInternalNoteFlag<T extends object>(
   };
 }
 
-/** Display label of who edited the note (shown as "Updated by ..."). */
+/** Neutral "Updated by" label for a platform admin's edit. */
+export const INTERNAL_NOTE_ADMIN_LABEL = 'Platform admin';
+
+/**
+ * Display label of who edited the note (shown as "Updated by ..."). A
+ * platform admin is shown with a neutral label so the store owner never
+ * sees the admin's personal email; store staff are shown by email.
+ */
 export function internalNoteActorLabel(actor: {
   email?: string | null;
   role: string;
   id: string;
 }): string {
+  if (actor.role === 'ADMIN') return INTERNAL_NOTE_ADMIN_LABEL;
   const email = actor.email?.trim();
   return email || `${actor.role.toLowerCase()}:${actor.id}`;
+}
+
+/** Timeline without the internal-note rows (for readers without the note). */
+export function withoutInternalNoteRows<T extends { status?: unknown }>(
+  timeline: T[] | null | undefined,
+): T[] | null | undefined {
+  if (!Array.isArray(timeline)) return timeline;
+  return timeline.filter((row) => row?.status !== INTERNAL_NOTE_TIMELINE_STATUS);
 }

@@ -226,6 +226,8 @@ describe('internal note helpers', () => {
     expect(internalNoteActorLabel({ ...CREATOR, email: '' })).toBe(
       'creator:user-c1',
     );
+    // A platform admin is never shown by personal email to the store owner.
+    expect(internalNoteActorLabel(ADMIN)).toBe('Platform admin');
   });
 
   it('the three columns are globally omitted; the opt-in brings them back', () => {
@@ -305,7 +307,7 @@ describe('OrdersService.updateInternalNote', () => {
       ADMIN,
     );
     expect(res.internal_note).toBe(NOTE);
-    expect(res.internal_note_updated_by).toBe('admin@test');
+    expect(res.internal_note_updated_by).toBe('Platform admin');
     expect((b.prisma.order.updateMany as Fn).mock.calls[0][0].where).toEqual({
       id: 'o1',
       internal_note_updated_at: STAMP,
@@ -488,6 +490,12 @@ describe('OrdersService.updateInternalNote', () => {
 });
 
 describe('who reads the internal note', () => {
+  const noNoteFields = (row: Record<string, unknown>) => {
+    expect(row).not.toHaveProperty('internal_note');
+    expect(row).not.toHaveProperty('internal_note_updated_at');
+    expect(row).not.toHaveProperty('internal_note_updated_by');
+    expect(JSON.stringify(row)).not.toContain(NOTE);
+  };
   const hasNoNote = (payload: unknown) => {
     const json = JSON.stringify(payload);
     expect(json).not.toContain('internal_note');
@@ -542,6 +550,9 @@ describe('who reads the internal note', () => {
     expect(res).not.toHaveProperty('internal_note');
     expect(res).not.toHaveProperty('internal_note_updated_at');
     expect(res).not.toHaveProperty('internal_note_updated_by');
+    // Not even the fact that a note exists: its timeline rows are dropped.
+    const timeline = (res as { timeline: { status: string }[] }).timeline;
+    expect(timeline.map((r) => r.status)).toEqual(['PENDING']);
   });
 
   it('GET /orders/:id as the buying CUSTOMER (and the guest view on top): no note, no note timeline row', async () => {
@@ -594,7 +605,8 @@ describe('who reads the internal note', () => {
       true,
       false,
     ]);
-    expect(creatorList.data[0].internal_note).toBe(NOTE);
+    // Lists carry only the flag, never the note text or its stamps.
+    for (const row of creatorList.data) noNoteFields(row);
 
     const adminList = (await b.service.findAll()) as {
       data: Record<string, unknown>[];
@@ -603,6 +615,7 @@ describe('who reads the internal note', () => {
       ORDER_INTERNAL_NOTE_OPT_IN,
     );
     expect(adminList.data[0].has_internal_note).toBe(true);
+    for (const row of adminList.data) noNoteFields(row);
   });
 
   it('pure views: forBuyer, forGuest and forProvider drop the note', () => {
