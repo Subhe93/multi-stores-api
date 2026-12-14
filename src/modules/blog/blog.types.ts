@@ -437,6 +437,10 @@ export interface PublicPostList {
 export interface PostNavLink {
   slug: string;
   title: string;
+  /** M185: cover of the post (own upload path) for thumbnails; null without one. */
+  cover: { url: string; alt: string | null } | null;
+  /** M185: ISO date (datePublished). */
+  published_at: string;
 }
 
 export interface PublicPost extends PublicPostCard {

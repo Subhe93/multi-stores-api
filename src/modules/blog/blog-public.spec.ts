@@ -157,7 +157,15 @@ describe('BlogPublicService (M184 §4.3)', () => {
 
   describe('single post', () => {
     it('falls back to the primary locale, lists only public translations, prev/next', async () => {
-      await publishedPost(w, { translations: [tr('sv', 'Äldst')] }, ago(3));
+      const oldest = ago(3);
+      await publishedPost(
+        w,
+        {
+          cover_url: '/uploads/content/aldst.webp',
+          translations: [tr('sv', 'Äldst', { cover_alt: 'Gammal bild' })],
+        },
+        oldest,
+      );
       const mid = await publishedPost(
         w,
         {
@@ -169,8 +177,22 @@ describe('BlogPublicService (M184 §4.3)', () => {
         },
         ago(2),
       );
-      await publishedPost(w, { translations: [tr('sv', 'Nyast')] }, ago(1));
+      const newest = ago(1);
+      await publishedPost(w, { translations: [tr('sv', 'Nyast')] }, newest);
       const sv = await w.pub.post('alpha', 'mitten', {}, null);
+      // M185: prev / next carry the cover and the publish date (thumbnails).
+      expect(sv.previous).toEqual({
+        slug: 'aldst',
+        title: 'Äldst',
+        cover: { url: '/uploads/content/aldst.webp', alt: 'Gammal bild' },
+        published_at: new Date(oldest).toISOString(),
+      });
+      expect(sv.next).toEqual({
+        slug: 'nyast',
+        title: 'Nyast',
+        cover: null,
+        published_at: new Date(newest).toISOString(),
+      });
       expect(sv).toMatchObject({
         id: mid,
         locale: 'sv',
@@ -442,12 +464,18 @@ describe('BlogPublicService (M184 §4.3)', () => {
         { tags: [{ id: t1.id }, { id: t2.id }], translations: [tr('sv', 'A')] },
         ago(3),
       );
+      const bAt = ago(2);
+      const cAt = ago(1);
       await publishedPost(
         w,
-        { tags: [{ id: t2.id }], translations: [tr('sv', 'B')] },
-        ago(2),
+        {
+          cover_url: '/uploads/content/b.webp',
+          tags: [{ id: t2.id }],
+          translations: [tr('sv', 'B')],
+        },
+        bAt,
       );
-      await publishedPost(w, { translations: [tr('sv', 'C')] }, ago(1));
+      await publishedPost(w, { translations: [tr('sv', 'C')] }, cAt);
       await w.posts.create(
         IDS.ownerA,
         postDto({ tags: [{ id: t1.id }], translations: [tr('sv', 'Utkast')] }),
@@ -455,6 +483,21 @@ describe('BlogPublicService (M184 §4.3)', () => {
       const s = await w.pub.sidebar('alpha', {}, null);
       expect(s.widgets).toEqual(['recent', 'tags']);
       expect(s.recent?.map((r) => r.slug)).toEqual(['c', 'b']);
+      // M185: recent items carry cover (null without one) and date.
+      expect(s.recent).toEqual([
+        {
+          slug: 'c',
+          title: 'C',
+          cover: null,
+          published_at: new Date(cAt).toISOString(),
+        },
+        {
+          slug: 'b',
+          title: 'B',
+          cover: { url: '/uploads/content/b.webp', alt: null },
+          published_at: new Date(bAt).toISOString(),
+        },
+      ]);
       expect(s.categories).toBeNull();
       expect(s.tags).toEqual([
         { slug: 'tva', name: 'Två', post_count: 2 },

@@ -157,6 +157,30 @@ function toCard(row: CardRow): PublicPostCard | null {
 const cards = (rows: CardRow[]) =>
   rows.map(toCard).filter((c): c is PublicPostCard => c !== null);
 
+/** Columns a PostNavLink is built from (M185: cover + date for thumbnails). */
+type NavRow = {
+  cover_url: string | null;
+  published_at: Date | null;
+  translations: { slug: string; title: string; cover_alt: string | null }[];
+};
+
+/**
+ * Previous / next / recent link of a public post. Null without a public
+ * translation; `published_at` is set on every public post (D4 of M184).
+ */
+function toNavLink(row: NavRow | null | undefined): PostNavLink | null {
+  const t = row?.translations[0];
+  if (!row || !t || !row.published_at) return null;
+  return {
+    slug: t.slug,
+    title: t.title,
+    cover: row.cover_url
+      ? { url: row.cover_url, alt: t.cover_alt ?? null }
+      : null,
+    published_at: iso(row.published_at),
+  };
+}
+
 /** NFC lower-case comparison form of a slug (storefront lookup rule). */
 const slugKey = (s: string) => s.normalize('NFC').toLowerCase();
 
@@ -872,9 +896,11 @@ export class BlogPublicService {
       ...publicInLocaleWhere(ctx.now, locale),
     };
     const select = {
+      cover_url: true,
+      published_at: true,
       translations: {
         where: publicTranslationWhere(locale),
-        select: { slug: true, title: true },
+        select: { slug: true, title: true, cover_alt: true },
       },
     } satisfies Prisma.BlogPostSelect;
     const [older, newer] = await Promise.all([
@@ -901,11 +927,7 @@ export class BlogPublicService {
         select,
       }),
     ]);
-    const link = (r: typeof older): PostNavLink | null =>
-      r?.translations[0]
-        ? { slug: r.translations[0].slug, title: r.translations[0].title }
-        : null;
-    return { previous: link(older), next: link(newer) };
+    return { previous: toNavLink(older), next: toNavLink(newer) };
   }
 
   // ── Sidebar ──────────────────────────────────────────────────────────────
@@ -949,13 +971,15 @@ export class BlogPublicService {
       orderBy: ORDER_NEWEST,
       take,
       select: {
+        cover_url: true,
+        published_at: true,
         translations: {
           where: publicTranslationWhere(ctx.locale),
-          select: { slug: true, title: true },
+          select: { slug: true, title: true, cover_alt: true },
         },
       },
     });
-    return rows.flatMap((r) => r.translations.slice(0, 1));
+    return rows.map(toNavLink).filter((l): l is PostNavLink => l !== null);
   }
 
   /** Tags of the locale with the most public posts (ties by name). */
