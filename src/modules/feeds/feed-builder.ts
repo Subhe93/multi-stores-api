@@ -175,3 +175,16 @@ export function facebookRow(item: FeedItem): string {
 export function buildFacebookCsv(items: FeedItem[]): string {
   return FACEBOOK_HEADER + items.map(facebookRow).join('');
 }
+
+/**
+ * Merchant Center rejects relative image URLs (Invalid URL [image_link]).
+ * Stored media URLs are often site-relative (`/uploads/...`), served by the
+ * API origin; prefix that origin. Protocol-relative URLs get https.
+ */
+export function absoluteFeedUrl(url: string, origin: string): string {
+  const u = url.trim();
+  if (/^https?:\/\//i.test(u)) return u;
+  if (u.startsWith('//')) return `https:${u}`;
+  const base = origin.replace(/\/+$/, '');
+  return `${base}${u.startsWith('/') ? u : `/${u}`}`;
+}

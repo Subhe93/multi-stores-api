@@ -35,6 +35,7 @@ import {
   googleItem,
   type FeedCondition,
   type FeedItem,
+  absoluteFeedUrl,
 } from './feed-builder';
 import {
   FeedsSettings,
@@ -556,6 +557,9 @@ export class FeedsService {
     const tax = await this.taxSetup(store, market);
     const locale = this.localeOf(store, market);
     const baseUrl = await this.storeLink(store, market);
+    // Origin that serves relative media URLs (/uploads/...): the public API.
+    const mediaOrigin =
+      this.config.get<string>('PUBLIC_API_URL') || 'http://localhost:3001';
     const shippingCountries = market?.countries.length
       ? market.countries
       : tax.ctx.taxCountry
@@ -587,9 +591,11 @@ export class FeedsService {
       const gross = (amount: number) => this.grossOf(tax, p, amount, currency);
       const productImages = p.images.filter((i) => !i.variant_id);
       const featured = productImages.find((i) => i.is_featured);
-      const orderedImages = featured
-        ? [featured, ...productImages.filter((i) => i !== featured)]
-        : productImages;
+      const orderedImages = (
+        featured
+          ? [featured, ...productImages.filter((i) => i !== featured)]
+          : productImages
+      ).map((i) => ({ ...i, url: absoluteFeedUrl(i.url, mediaOrigin) }));
       const path = collectionPath(
         p.creator_categories,
         collections,
@@ -625,7 +631,7 @@ export class FeedsService {
           const pv = priced.variants.find((x) => x.id === v.id);
           if (!pv) continue;
           const vImages = [
-            ...v.images.map((i) => i.url),
+            ...v.images.map((i) => absoluteFeedUrl(i.url, mediaOrigin)),
             ...orderedImages.map((i) => i.url),
           ];
           const opts = optionsOf(

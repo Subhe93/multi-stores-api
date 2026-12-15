@@ -211,3 +211,24 @@ describe('Meta catalog CSV', () => {
     expect(row).toContain('"a.jpg,b.jpg"');
   });
 });
+
+describe('absoluteFeedUrl', () => {
+  const { absoluteFeedUrl } = jest.requireActual('./feed-builder');
+  const origin = 'https://api.shopsdoor.com/';
+  it('prefixes site-relative upload paths with the API origin', () => {
+    expect(absoluteFeedUrl('/uploads/imports/image.webp', origin)).toBe(
+      'https://api.shopsdoor.com/uploads/imports/image.webp',
+    );
+    expect(absoluteFeedUrl('uploads/a.jpg', origin)).toBe(
+      'https://api.shopsdoor.com/uploads/a.jpg',
+    );
+  });
+  it('keeps absolute URLs and upgrades protocol-relative ones', () => {
+    expect(absoluteFeedUrl('https://cdn.example.com/a.jpg', origin)).toBe(
+      'https://cdn.example.com/a.jpg',
+    );
+    expect(absoluteFeedUrl('//cdn.example.com/a.jpg', origin)).toBe(
+      'https://cdn.example.com/a.jpg',
+    );
+  });
+});
