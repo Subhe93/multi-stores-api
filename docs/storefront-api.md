@@ -72,7 +72,7 @@ Documented keys (LIVE store):
 | `card_payments_enabled`, `kustom_enabled` | boolean | Payment methods available on the store |
 | `apps` | object | Enabled store apps by key (`{}` when none) |
 | `handling_days` | object, optional | `{ min, max }`: business days the store needs before it hands the parcel to the carrier. Present only when the store owner configured a handling time; a missing key means "not stated", never assume a default. Add it to a shipping method's `estimated_days` to show the customer one total delivery time (see the note below the table) |
-| `tracking` | object | Public analytics ids of the store (`ga4_measurement_id`, `meta_pixel_id`, `tiktok_pixel_id`, `clarity_project_id`, `consent_required`). These belong to the store host; the custom site uses its own |
+| `tracking` | object | Public analytics ids of the store (`ga4_measurement_id`, `meta_pixel_id`, `tiktok_pixel_id`, `clarity_project_id`, `gtm_container_id`, `gtm_mode`, `consent_required`). `gtm_container_id` is null unless `gtm_mode` is `preview` or `live`; GTM is always marketing-gated, and `preview` loads only for browsers that opened the store with `?gtm_preview=1`. These belong to the store host; the custom site uses its own |
 | `pages` | array | Published pages `{ slug, sort_order, translations: [{ locale, title }] }` |
 | `cookie_page_slug` | string or null | Slug of the store's cookie page |
 | `theme_key`, `theme_customizations`, `theme` | various | Store design data; ignore on a custom site |

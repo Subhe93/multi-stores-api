@@ -1503,6 +1503,17 @@ export function normalizeStoreUpdate(
     const raw = (dto.clarity_project_id ?? '').trim().toLowerCase();
     out = { ...out, clarity_project_id: raw || null };
   }
+  // Google Tag Manager (M188): container ids are upper-case (GTM-XXXX). A
+  // mode other than off without an id is allowed; the storefront treats it
+  // as off and the dashboard warns.
+  if (dto.gtm_container_id !== undefined) {
+    const raw = (dto.gtm_container_id ?? '').trim().toUpperCase();
+    out = { ...out, gtm_container_id: raw || null };
+  }
+  // null (allowed by @IsOptional) resets to off; the column is NOT NULL.
+  if (dto.gtm_mode !== undefined) {
+    out = { ...out, gtm_mode: dto.gtm_mode ?? 'off' };
+  }
   // Meta Conversions API token: stored encrypted only. Empty / null clears
   // it; undefined (not sent) keeps the stored one.
   if (dto.meta_capi_token !== undefined) {

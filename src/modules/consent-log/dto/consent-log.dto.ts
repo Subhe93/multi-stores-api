@@ -38,6 +38,7 @@ export const CONSENT_TRACKER_VENDORS = [
   'clarity',
   'meta',
   'tiktok',
+  'gtm',
 ] as const;
 
 /**
@@ -76,7 +77,7 @@ export class LogConsentDto {
   consent_version!: string;
 
   @IsArray()
-  @ArrayMaxSize(4)
+  @ArrayMaxSize(5)
   @ArrayUnique()
   @IsIn(CONSENT_TRACKER_VENDORS, { each: true })
   vendors!: string[];

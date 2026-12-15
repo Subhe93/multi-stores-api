@@ -1416,6 +1416,14 @@ model Store {
   // lower-cased. Always consent-gated on the storefront, even when
   // consent_required is false.
   clarity_project_id      String?        @db.VarChar(32)
+  // Google Tag Manager container (M188). Public id only (GTM-XXXX, stored
+  // upper-cased). Always marketing-gated on the storefront, also with
+  // consent_required=false.
+  gtm_container_id        String?        @db.VarChar(16)
+  // 'off' | 'preview' (only browsers that opened the store with
+  // ?gtm_preview=1) | 'live' (every visitor who granted marketing).
+  // Validated by the DTO and a SQL CHECK constraint.
+  gtm_mode                String         @default("off") @db.VarChar(8)
   // When true (default) the storefront shows the cookie banner and loads the
   // trackers only after the visitor accepts; false loads them immediately.
   consent_required        Boolean        @default(true)

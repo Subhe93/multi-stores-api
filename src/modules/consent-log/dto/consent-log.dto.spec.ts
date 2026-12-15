@@ -45,6 +45,16 @@ describe('LogConsentDto', () => {
     },
   );
 
+  // M188: Google Tag Manager is the fifth tracker vendor.
+  it('accepts all five vendors including gtm', async () => {
+    await expect(
+      body({
+        ...valid(),
+        vendors: ['ga4', 'clarity', 'meta', 'tiktok', 'gtm'],
+      }),
+    ).resolves.toBeDefined();
+  });
+
   it('accepts a region locale and omitted booleans', async () => {
     const v: Record<string, unknown> = { ...valid(), locale: 'sv-SE' };
     delete v.analytics;
@@ -60,7 +70,7 @@ describe('LogConsentDto', () => {
     ['duplicate vendor', { vendors: ['ga4', 'ga4'] }],
     [
       'too many vendors',
-      { vendors: ['ga4', 'clarity', 'meta', 'tiktok', 'ga4'] },
+      { vendors: ['ga4', 'clarity', 'meta', 'tiktok', 'gtm', 'ga4'] },
     ],
     ['non-boolean analytics', { analytics: 'yes' }],
     ['bad version', { consent_version: 'v3' }],

@@ -45,6 +45,16 @@ export const TIKTOK_PIXEL_ID_MESSAGE =
 export const CLARITY_PROJECT_ID_REGEX = /^$|^[a-z0-9]{8,12}$/i;
 export const CLARITY_PROJECT_ID_MESSAGE =
   'clarity_project_id must be 8-12 letters and digits';
+// Google Tag Manager container ids look like "GTM-WH48P24B". Any case is
+// accepted here; the service stores them upper-cased.
+export const GTM_CONTAINER_ID_REGEX = /^$|^GTM-[A-Z0-9]{4,12}$/i;
+export const GTM_CONTAINER_ID_MESSAGE =
+  'gtm_container_id must look like GTM-XXXXXXX';
+// off = never loaded; preview = only browsers that opened the store with
+// ?gtm_preview=1 (Tag Assistant testing); live = every consenting visitor.
+export const GTM_MODES = ['off', 'preview', 'live'] as const;
+export type GtmMode = (typeof GTM_MODES)[number];
+export const GTM_MODE_MESSAGE = 'gtm_mode must be off, preview or live';
 
 // Meta Conversions API (server-side Purchase). The access token is a secret:
 // write-only, stored encrypted, never returned (the owner payload carries
@@ -327,6 +337,18 @@ export class UpdateStoreDto {
   @MaxLength(32)
   @Matches(CLARITY_PROJECT_ID_REGEX, { message: CLARITY_PROJECT_ID_MESSAGE })
   clarity_project_id?: string | null;
+
+  // Google Tag Manager container id (M188). Always marketing-gated on the
+  // storefront (consent_required=false does not apply).
+  @IsOptional()
+  @IsString()
+  @MaxLength(16)
+  @Matches(GTM_CONTAINER_ID_REGEX, { message: GTM_CONTAINER_ID_MESSAGE })
+  gtm_container_id?: string | null;
+
+  @IsOptional()
+  @IsIn(GTM_MODES, { message: GTM_MODE_MESSAGE })
+  gtm_mode?: GtmMode;
 
   // false = load the trackers without asking (the creator takes the legal
   // responsibility); true (default) = cookie banner first.

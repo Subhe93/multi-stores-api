@@ -1393,6 +1393,8 @@ export class StorefrontService {
       meta_pixel_id,
       tiktok_pixel_id,
       clarity_project_id,
+      gtm_container_id,
+      gtm_mode,
       consent_required,
       // Server-side tracking (Meta Conversions API): the encrypted token and
       // the test event code never travel to the storefront.
@@ -1485,6 +1487,15 @@ export class StorefrontService {
         // Microsoft Clarity: the storefront loads it only after an explicit
         // "accept", even when consent_required is false.
         clarity_project_id: clarity_project_id ?? null,
+        // Google Tag Manager (M188): always marketing-gated on the
+        // storefront; preview = only browsers that opened the store with
+        // ?gtm_preview=1. The id is published only while the mode is on.
+        gtm_container_id:
+          gtm_container_id && gtm_mode !== 'off' ? gtm_container_id : null,
+        gtm_mode:
+          gtm_container_id && (gtm_mode === 'preview' || gtm_mode === 'live')
+            ? gtm_mode
+            : 'off',
         consent_required,
       },
       pages: mergedPages,

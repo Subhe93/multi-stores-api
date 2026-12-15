@@ -112,6 +112,8 @@ describe('storefront payload: Meta Conversions API columns never travel', () => 
       meta_pixel_id: '123456789012345',
       tiktok_pixel_id: null,
       clarity_project_id: 'sxtuobatm6',
+      gtm_container_id: null,
+      gtm_mode: 'off',
       consent_required: true,
     });
     expectNoServerTracking(res);

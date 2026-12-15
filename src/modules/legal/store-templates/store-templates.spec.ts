@@ -563,6 +563,7 @@ describe('privacy cookie section: tracking vendors', () => {
       'tracking.meta': '',
       'tracking.tiktok': '',
       'tracking.clarity': '',
+      'tracking.gtm': '',
       'tracking.any': '',
       'tracking.gated': '',
       'tracking.ungated': '',
@@ -590,6 +591,30 @@ describe('privacy cookie section: tracking vendors', () => {
         consent_required: false,
       }),
     ).toMatchObject({ 'tracking.gated': '', 'tracking.ungated': '1' });
+  });
+
+  it('trackingTemplateContext names GTM only when live, always as Marketing', () => {
+    expect(
+      trackingTemplateContext({
+        gtm_container_id: 'GTM-WH48P24B',
+        gtm_mode: 'live',
+        consent_required: false,
+      }),
+    ).toMatchObject({
+      'tracking.gtm': '1',
+      'tracking.any': '1',
+      'tracking.gated': '1',
+      'tracking.ungated': '',
+      'tracking.marketing': '1',
+    });
+    for (const gtm_mode of ['preview', 'off']) {
+      expect(
+        trackingTemplateContext({ gtm_container_id: 'GTM-WH48P24B', gtm_mode }),
+      ).toMatchObject({ 'tracking.gtm': '', 'tracking.marketing': '' });
+    }
+    expect(
+      trackingTemplateContext({ gtm_container_id: null, gtm_mode: 'live' }),
+    ).toMatchObject({ 'tracking.gtm': '' });
   });
 
   it('trackingTemplateContext consent v2 category flags', () => {

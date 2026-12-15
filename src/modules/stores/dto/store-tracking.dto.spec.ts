@@ -70,7 +70,14 @@ describe('UpdateStoreDto tracking ids (3.9)', () => {
   });
 
   it('accepts a Microsoft Clarity project id of 8-12 letters/digits (or empty to clear)', async () => {
-    for (const ok of ['sxtuobatm6', 'SXTUOBATM6', 'abcd1234', 'abcdef123456', '', null]) {
+    for (const ok of [
+      'sxtuobatm6',
+      'SXTUOBATM6',
+      'abcd1234',
+      'abcdef123456',
+      '',
+      null,
+    ]) {
       expect(await errorsFor({ clarity_project_id: ok })).toEqual([]);
     }
     for (const bad of [
@@ -98,9 +105,67 @@ describe('UpdateStoreDto tracking ids (3.9)', () => {
     expect(norm('')).toBeNull();
     expect(norm(null)).toBeNull();
     // Not sent: the column is left untouched.
+    expect(normalizeStoreUpdate({} as UpdateStoreDto, enc)).not.toHaveProperty(
+      'clarity_project_id',
+    );
+  });
+
+  it('accepts a GTM container id of the form GTM-XXXX (or empty to clear)', async () => {
+    for (const ok of [
+      'GTM-WH48P24B',
+      'gtm-abc1',
+      'GTM-ABCDEFGHIJKL',
+      '',
+      null,
+    ]) {
+      expect(await errorsFor({ gtm_container_id: ok })).toEqual([]);
+    }
+    for (const bad of [
+      'GTM-AB',
+      'GTM-ABCDEFGHIJKLM',
+      'G-ABC123',
+      'WH48P24B',
+      'GTM_ABCD',
+      'GTM-AB CD',
+      '<script>',
+      1234,
+      true,
+    ]) {
+      expect(await errorsFor({ gtm_container_id: bad })).toEqual([
+        'gtm_container_id',
+      ]);
+    }
+  });
+
+  it('accepts gtm_mode off / preview / live only', async () => {
+    for (const ok of ['off', 'preview', 'live']) {
+      expect(await errorsFor({ gtm_mode: ok })).toEqual([]);
+    }
+    for (const bad of ['on', '', 'LIVE', 1, true]) {
+      expect(await errorsFor({ gtm_mode: bad })).toEqual(['gtm_mode']);
+    }
+  });
+
+  it('the service trims and upper-cases the GTM id; empty / null clears it; mode passes through', () => {
+    const enc = (s: string) => s;
+    const norm = (v: string | null) =>
+      normalizeStoreUpdate({ gtm_container_id: v } as UpdateStoreDto, enc)
+        .gtm_container_id;
+    expect(norm(' gtm-wh48p24b ')).toBe('GTM-WH48P24B');
+    expect(norm('')).toBeNull();
+    expect(norm(null)).toBeNull();
     expect(
-      normalizeStoreUpdate({} as UpdateStoreDto, enc),
-    ).not.toHaveProperty('clarity_project_id');
+      normalizeStoreUpdate({ gtm_mode: 'preview' } as UpdateStoreDto, enc)
+        .gtm_mode,
+    ).toBe('preview');
+    // null passes @IsOptional; it resets to off (the column is NOT NULL).
+    expect(
+      normalizeStoreUpdate({ gtm_mode: null } as unknown as UpdateStoreDto, enc)
+        .gtm_mode,
+    ).toBe('off');
+    const untouched = normalizeStoreUpdate({} as UpdateStoreDto, enc);
+    expect(untouched).not.toHaveProperty('gtm_container_id');
+    expect(untouched).not.toHaveProperty('gtm_mode');
   });
 
   it('accepts only a boolean for consent_required', async () => {

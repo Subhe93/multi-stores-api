@@ -66,6 +66,8 @@ const STORE_SELECT = {
   meta_pixel_id: true,
   tiktok_pixel_id: true,
   clarity_project_id: true,
+  gtm_container_id: true,
+  gtm_mode: true,
   // Whether GA4 / Meta / TikTok wait for consent (the privacy intro sentence).
   consent_required: true,
   language_config: {
@@ -79,6 +81,9 @@ type LegalTrackingIds = {
   meta_pixel_id?: string | null;
   tiktok_pixel_id?: string | null;
   clarity_project_id?: string | null;
+  /** Google Tag Manager (M188): named only while the mode is 'live'. */
+  gtm_container_id?: string | null;
+  gtm_mode?: string | null;
   /** false = GA4 / Meta / TikTok load without consent (Clarity never does). */
   consent_required?: boolean | null;
 };
@@ -672,6 +677,9 @@ export function trackingTemplateContext(
     'tracking.meta': flag(store.meta_pixel_id),
     'tracking.tiktok': flag(store.tiktok_pixel_id),
     'tracking.clarity': flag(store.clarity_project_id),
+    // GTM preview only reaches testers, so the public text names it when live.
+    'tracking.gtm':
+      store.gtm_mode === 'live' ? flag(store.gtm_container_id) : '',
   };
   const any = Object.values(ctx).some(Boolean);
   // consent_required=false loads GA4 / Meta / TikTok on visit (StoreTracking);
@@ -683,13 +691,16 @@ export function trackingTemplateContext(
     );
   // Consent v2 categories, '1' when offered AND gated: Analytics = GA4 (unless
   // consent_required is off) or Clarity (always gated); Marketing = Meta /
-  // TikTok (unless consent_required is off).
+  // TikTok (unless consent_required is off) or GTM (always gated, it carries
+  // Google Ads conversions).
   const consentRequired = store.consent_required !== false;
   const analytics =
     Boolean(ctx['tracking.clarity']) ||
     (consentRequired && Boolean(ctx['tracking.ga4']));
   const marketing =
-    consentRequired && Boolean(ctx['tracking.meta'] || ctx['tracking.tiktok']);
+    Boolean(ctx['tracking.gtm']) ||
+    (consentRequired &&
+      Boolean(ctx['tracking.meta'] || ctx['tracking.tiktok']));
   return {
     ...ctx,
     'tracking.any': any ? '1' : '',

@@ -57,6 +57,8 @@ const STORE_BLOCKLIST = [
   'meta_pixel_id',
   'tiktok_pixel_id',
   'clarity_project_id',
+  'gtm_container_id',
+  'gtm_mode',
   'consent_required',
 ] as const;
 
@@ -147,6 +149,8 @@ function storeRow(status: StoreStatus) {
     meta_pixel_id: null,
     tiktok_pixel_id: null,
     clarity_project_id: null,
+    gtm_container_id: null,
+    gtm_mode: 'off',
     consent_required: true,
     meta_capi_token: null,
     meta_test_event_code: null,
@@ -258,6 +262,8 @@ describe('public contract: GET /storefront/:slug', () => {
         meta_pixel_id: null,
         tiktok_pixel_id: null,
         clarity_project_id: null,
+        gtm_container_id: null,
+        gtm_mode: 'off',
         consent_required: true,
       },
       pages: [],
@@ -265,6 +271,28 @@ describe('public contract: GET /storefront/:slug', () => {
     });
     expectNoPrivateStoreData(payload);
   });
+
+  // M188: the GTM id is public only while the mode is preview or live; the
+  // raw columns never reach the top level.
+  it.each([
+    ['live', 'GTM-WH48P24B', 'GTM-WH48P24B', 'live'],
+    ['preview', 'GTM-WH48P24B', 'GTM-WH48P24B', 'preview'],
+    ['off', 'GTM-WH48P24B', null, 'off'],
+    ['live', null, null, 'off'],
+  ])(
+    'GTM mode %s with id %s publishes tracking.gtm_container_id=%s, gtm_mode=%s',
+    async (mode, id, publicId, publicMode) => {
+      const { service } = buildStore(StoreStatus.LIVE, {
+        gtm_container_id: id,
+        gtm_mode: mode,
+      });
+      const payload = await service.getStore('prima');
+      expect(payload).toMatchObject({
+        tracking: { gtm_container_id: publicId, gtm_mode: publicMode },
+      });
+      expectNoPrivateStoreData(payload);
+    },
+  );
 
   // M178: only the handling days of the merchant policies are public, so
   // the storefront can show one total delivery time (handling + transit).
