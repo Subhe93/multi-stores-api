@@ -486,6 +486,7 @@ const VENDORS = {
   meta: 'Meta Pixel',
   tiktok: 'TikTok Pixel',
   clarity: 'Microsoft Clarity',
+  gtm: 'Google Tag Manager',
 } as const;
 
 describe('privacy cookie section: tracking vendors', () => {
@@ -555,6 +556,49 @@ describe('privacy cookie section: tracking vendors', () => {
     expect(out).toContain(VENDORS.meta);
     expect(out).not.toContain(VENDORS.clarity);
     expect(out).not.toContain(VENDORS.tiktok);
+  });
+
+  it.each(locales)(
+    '%s: GTM live → GTM / Google Ads named with _gcl cookies and Marketing gating',
+    (locale) => {
+      const html = STORE_LEGAL_TEMPLATES.privacy[locale as 'en']!.html;
+      const out =
+        sanitizeCreatorHtml(
+          fillStoreTemplate(html, {
+            ...base,
+            ...trackingTemplateContext({
+              gtm_container_id: 'GTM-WH48P24B',
+              gtm_mode: 'live',
+            }),
+          }),
+        ) ?? '';
+      expect(out).toContain(VENDORS.gtm);
+      expect(out).toContain('Google Ads');
+      expect(out).toContain('_gcl_au');
+      expect(out).toMatch(/Data Privacy Framework/);
+      for (const name of [
+        VENDORS.ga4,
+        VENDORS.meta,
+        VENDORS.tiktok,
+        VENDORS.clarity,
+      ])
+        expect(out).not.toContain(name);
+      // The container id itself is never printed.
+      expect(out).not.toContain('GTM-WH48P24B');
+    },
+  );
+
+  it.each(locales)('%s: GTM in preview → not named', (locale) => {
+    const html = STORE_LEGAL_TEMPLATES.privacy[locale as 'en']!.html;
+    const out = fillStoreTemplate(html, {
+      ...base,
+      ...trackingTemplateContext({
+        gtm_container_id: 'GTM-WH48P24B',
+        gtm_mode: 'preview',
+      }),
+    });
+    expect(out).not.toContain(VENDORS.gtm);
+    expect(out).not.toContain('_gcl_au');
   });
 
   it('trackingTemplateContext flags', () => {
