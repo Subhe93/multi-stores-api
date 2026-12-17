@@ -331,7 +331,7 @@ const PRIVACY: LocalizedTemplates = {
     html: `
 <p>توضح سياسة الخصوصية هذه كيف يعالج {{trader.legal_name}} البيانات الشخصية عند زيارتك {{store.name}} ‏({{store.url}}) أو الشراء منّا.</p>
 <h2>1. المتحكّم في البيانات</h2>
-<p>{{trader.legal_name}}<span data-if="trader.org_number">، رقم التسجيل {{trader.org_number}}</span><span data-if="trader.address">، {{trader.address}}</span>، هو المتحكّم المسؤول عن معالجة بياناتك الشخصية. للتواصل: <a href="mailto:{{trader.email}}">{{trader.email}}</a><span data-if="trader.phone">، الهاتف {{trader.phone}}</span>.</p>
+<p>{{trader.legal_name}}<span data-if="trader.org_number">، رقم التسجيل \u2066{{trader.org_number}}\u2069</span><span data-if="trader.address">، {{trader.address}}</span>، هو المتحكّم المسؤول عن معالجة بياناتك الشخصية. للتواصل: <a href="mailto:{{trader.email}}">{{trader.email}}</a><span data-if="trader.phone">، الهاتف \u2066{{trader.phone}}\u2069</span>.</p>
 <h2>2. البيانات التي نعالجها</h2>
 <ul>
 <li><strong>بيانات الهوية والاتصال</strong> – الاسم والبريد الإلكتروني ورقم الهاتف وعنوان التوصيل وعنوان الفوترة.</li>
@@ -622,10 +622,10 @@ const TERMS: LocalizedTemplates = {
     html: `
 <p>تسري شروط البيع هذه عندما تشتري، بصفتك مستهلكاً، منتجات من {{store.name}} ‏({{store.url}}). وبتقديمك الطلب فإنك توافق على الشروط السارية وقت الطلب.</p>
 <h2>1. البائع</h2>
-<p>يدير {{store.name}} البائعُ {{trader.legal_name}}<span data-if="trader.org_number">، رقم التسجيل {{trader.org_number}}</span><span data-if="trader.vat_number">، رقم ضريبة القيمة المضافة {{trader.vat_number}}</span>.</p>
+<p>يدير {{store.name}} البائعُ {{trader.legal_name}}<span data-if="trader.org_number">، رقم التسجيل \u2066{{trader.org_number}}\u2069</span><span data-if="trader.vat_number">، رقم ضريبة القيمة المضافة {{trader.vat_number}}</span>.</p>
 <p><span data-if="seller.is_platform">يعمل المتجر على منصة ShopsDoor. وNamez AB هي البائع والطرف المتعاقد معك، ويعرض صانع المتجر المنتجات.</span></p>
 <p><span data-if="trader.address">العنوان: {{trader.address}}</span></p>
-<p>البريد الإلكتروني: <a href="mailto:{{trader.email}}">{{trader.email}}</a><span data-if="trader.phone"> · الهاتف: {{trader.phone}}</span></p>
+<p>البريد الإلكتروني: <a href="mailto:{{trader.email}}">{{trader.email}}</a><span data-if="trader.phone"> · الهاتف: \u2066{{trader.phone}}\u2069</span></p>
 <h2>2. الطلب وإبرام العقد</h2>
 <p>يجب أن يكون عمرك 18 عاماً على الأقل أو أن تحصل على موافقة وليّ أمرك للشراء. بعد تقديم طلبك نرسل إليك تأكيداً للطلب عبر البريد الإلكتروني، ويُبرم العقد عند إرسال هذا التأكيد. يُرجى التحقق من صحة البيانات الواردة في التأكيد والتواصل معنا في أقرب وقت إذا وُجد أي خطأ.</p>
 <p>إذا تعذّر توصيل منتج ما، كأن تنفد كميته مثلاً، فسنبلغك بذلك في أقرب وقت ممكن ونعيد إليك ما دفعته مقابله.</p>
@@ -1113,7 +1113,7 @@ const SHIPPING: LocalizedTemplates = {
 <h2>8. التوصيل خارج الاتحاد الأوروبي</h2>
 <p>عند التوصيل إلى دول خارج الاتحاد الأوروبي، قد تفرض السلطات أو شركة الشحن في بلد الوجهة رسوماً جمركية وضريبة استيراد ورسوماً أخرى. وتتحمّلها أنت، ما لم يُذكر في صفحة الدفع أنها مشمولة في السعر. وإذا لم يُستلم الطرد بسبب رسوم غير مدفوعة، يجوز لنا خصم التكاليف التي تكبّدناها نتيجة ذلك.</p>
 <h2>9. الاستفسارات</h2>
-<p>إذا كانت لديك أسئلة حول التوصيل، يسعدنا تواصلك معنا عبر <a href="mailto:{{trader.email}}">{{trader.email}}</a><span data-if="trader.phone"> أو على الهاتف {{trader.phone}}</span>.</p>
+<p>إذا كانت لديك أسئلة حول التوصيل، يسعدنا تواصلك معنا عبر <a href="mailto:{{trader.email}}">{{trader.email}}</a><span data-if="trader.phone"> أو على الهاتف \u2066{{trader.phone}}\u2069</span>.</p>
 `,
   },
   tr: {

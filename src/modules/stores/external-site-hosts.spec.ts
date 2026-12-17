@@ -61,6 +61,38 @@ describe('parseExternalReturnUrl', () => {
   });
 
   it.each([
+    'https://example.se/tack?lang={locale}',
+    'https://example.se/{locale}/tack',
+    'https://example.se/tack#{locale}',
+    'https://example.se/order/thank-you?order={order_number}&lang={locale}',
+    // Side by side, in both orders, and more than once.
+    'https://example.se/{locale}{order_number}',
+    'https://example.se/{order_number}{locale}?l={locale}',
+  ])('keeps {locale} literally in %s', (url) => {
+    expect(parseExternalReturnUrl(url, 'return_url')).toBe(url);
+    expect(isExternalHostAllowed(url, 'https://www.example.se/')).toBe(true);
+  });
+
+  it('a URL without {locale} is normalized exactly as before', () => {
+    for (const [raw, out] of [
+      ['https://example.se', 'https://example.se/'],
+      [
+        'https://Example.se/Tack?o=1&lang=ar',
+        'https://example.se/Tack?o=1&lang=ar',
+      ],
+      [
+        'https://example.se/ar/بطاقة',
+        'https://example.se/ar/%D8%A8%D8%B7%D8%A7%D9%82%D8%A9',
+      ],
+      [
+        'https://example.se/locale?o={order_number}',
+        'https://example.se/locale?o={order_number}',
+      ],
+    ])
+      expect(parseExternalReturnUrl(raw, 'return_url')).toBe(out);
+  });
+
+  it.each([
     ['http scheme', 'http://example.se/', 'https_required'],
     ['javascript scheme', 'javascript:alert(1)', 'https_required'],
     ['protocol-relative', '//example.se/', 'https_required'],
@@ -73,6 +105,27 @@ describe('parseExternalReturnUrl', () => {
     [
       'placeholder in host',
       'https://{order_number}.example.se/',
+      'placeholder_not_allowed',
+    ],
+    [
+      '{locale} in host',
+      'https://{locale}.example.se/tack',
+      'placeholder_not_allowed',
+    ],
+    ['{locale} as host', 'https://{locale}/tack', 'placeholder_not_allowed'],
+    [
+      '{locale} in other case',
+      'https://example.se/?l={LOCALE}',
+      'placeholder_not_allowed',
+    ],
+    [
+      'unknown placeholder next to {locale}',
+      'https://example.se/?l={locale}&e={email}',
+      'placeholder_not_allowed',
+    ],
+    [
+      'nested braces',
+      'https://example.se/?l={{locale}}',
       'placeholder_not_allowed',
     ],
     [
@@ -92,14 +145,13 @@ describe('parseExternalReturnUrl', () => {
   });
 
   it('the site URL never accepts a placeholder', () => {
-    expect(
-      reasonOf(() =>
-        parseExternalReturnUrl(
-          'https://example.se/{order_number}',
-          'external_site_url',
-        ),
-      ),
-    ).toBe('placeholder_not_allowed');
+    for (const url of [
+      'https://example.se/{order_number}',
+      'https://example.se/{locale}',
+    ])
+      expect(
+        reasonOf(() => parseExternalReturnUrl(url, 'external_site_url')),
+      ).toBe('placeholder_not_allowed');
   });
 
   it('tryParse returns null instead of throwing', () => {
@@ -135,6 +187,7 @@ describe('external site host check (exact host or www twin)', () => {
     ['subdomain of the site', 'https://shop.example.se/'],
     ['suffix trick', 'https://example.se.evil.com/'],
     ['prefix trick', 'https://notexample.se/'],
+    ['look-alike with {locale}', 'https://example.se.evil.com/?l={locale}'],
   ])('rejects %s', (_label, url) => {
     expect(reasonOf(() => assertExternalHostAllowed(url, site))).toBe(
       'host_not_allowed',
@@ -181,6 +234,16 @@ describe('checkout_settings external return keys', () => {
       return_mode: 'auto',
       back_label: { sv: 'Tillbaka till Prima' },
     });
+  });
+
+  it('stores and serves a return_url with both placeholders unchanged', () => {
+    const settings = {
+      external_site_url: 'https://example.se/',
+      return_url: 'https://example.se/tack?order={order_number}&lang={locale}',
+    };
+    const stored = normalizeCheckoutSettingsInput(settings);
+    expect(stored).toStrictEqual({ ...DEFAULT_CHECKOUT_SETTINGS, ...settings });
+    expect(publicCheckoutSettings(stored)).toStrictEqual(stored);
   });
 
   it('a foreign or co.uk-style return host is a 400 CHECKOUT_EXTERNAL_URL_NOT_ALLOWED', () => {

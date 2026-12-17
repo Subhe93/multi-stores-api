@@ -901,6 +901,55 @@ describe('public contract: checkout block additive keys', () => {
     ).not.toHaveProperty('checkout');
   });
 
+  it('focus_product_layout: only goods, only next to a valid external site', async () => {
+    expect(
+      (
+        await checkoutOf({
+          external_site_url: 'https://example.se/',
+          external_focus: true,
+          focus_product_layout: 'goods',
+        })
+      ).checkout,
+    ).toStrictEqual({
+      ...site,
+      external_focus: true,
+      focus_product_layout: 'goods',
+    });
+    for (const layout of [undefined, null, 'booking', 'other'])
+      expect(
+        (
+          await checkoutOf({
+            external_site_url: 'https://example.se/',
+            focus_product_layout: layout,
+          })
+        ).checkout,
+      ).toStrictEqual(site);
+    expect(
+      await checkoutOf({ focus_product_layout: 'goods' }),
+    ).not.toHaveProperty('checkout');
+  });
+
+  it('checkout_legal_links: true only while on, with or without a site', async () => {
+    expect(
+      (await checkoutOf({ checkout_legal_links: true })).checkout,
+    ).toStrictEqual({ ...base, checkout_legal_links: true });
+    expect(
+      (
+        await checkoutOf({
+          external_site_url: 'https://example.se/',
+          checkout_legal_links: true,
+        })
+      ).checkout,
+    ).toStrictEqual({ ...site, checkout_legal_links: true });
+    for (const off of [
+      null,
+      {},
+      { checkout_legal_links: false },
+      { checkout_legal_links: 'true' },
+    ])
+      expect(await checkoutOf(off)).not.toHaveProperty('checkout');
+  });
+
   it('a store with a site but without the new keys keeps its exact block', async () => {
     for (const settings of [
       { external_site_url: 'https://example.se/' },

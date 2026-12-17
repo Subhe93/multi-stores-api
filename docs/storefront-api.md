@@ -4,7 +4,7 @@ Audience: a developer building a custom website (for example `example.se`) that 
 
 This file is the single source for that work. The contract is enforced by `src/modules/storefront/storefront.public-contract.spec.ts`; change both together.
 
-Status markers: **LIVE** = deployed behaviour. **PLANNED (Pn)** = agreed in `plans/headless-booking/PLAN.md`, not built yet; do not depend on it before the phase is deployed.
+Status markers: **LIVE** = deployed behaviour. **PLANNED (Pn)** = agreed in `plans/headless-booking/PLAN.md`, not built yet; do not depend on it before the phase is deployed. **Not deployed yet** = built, waiting for a release; do not set or depend on it before that.
 
 ---
 
@@ -37,7 +37,7 @@ Only a store with `status: "LIVE"` serves its catalogue. While the store is bein
 | Route | Answer |
 |---|---|
 | `GET /storefront/:slug` | 200 with a small "closed shell": `{ slug, name, logo_url, status, coming_soon, paused, is_active: false, indexing: "noindex", language_config, theme... }` and no catalogue keys |
-| `GET /storefront/:slug/products` | 200 `[]`; with `page` (3.2, not deployed yet): `{ "items": [], "total": 0, "page": <page>, "limit": <limit>, "has_more": false }` |
+| `GET /storefront/:slug/products` | 200 `[]`; with `page` (3.2): `{ "items": [], "total": 0, "page": <page>, "limit": <limit>, "has_more": false }` |
 | `GET /storefront/:slug/products/:productSlug` | 404 `STOREFRONT_STORE_NOT_FOUND` |
 | `GET /storefront/:slug/creator-categories` | 200 `[]` |
 | `GET /storefront/:slug/sitemap-data` | 200 with empty lists |
@@ -114,13 +114,13 @@ Query parameters:
 | `limit=<1..100>` | Live since 2026-11-18. Without `page`: at most that many products, still a **plain array**: the first N items of the list you get without `limit`, in the same order. Values above 100 count as 100; `0`, negative, decimal or non-numeric values are ignored (full list) |
 | `page=<1..1000>` | Live since 2026-11-18. Switches to the paged answer below. Page size = `limit` (1 to 100), default 24. A page above 1000 counts as 1000; `0`, negative or non-numeric values count as page 1 |
 | `sort` | Live since 2026-11-18. Only together with `limit` or `page` (ignored otherwise): `newest`, `price_asc`, `price_desc` or `name`. Any other value = the default order. `name` compares the title in the `locale` you pass (else the translation with the smallest locale code), case- and accent-insensitive with numbers in numeric order, empty titles last. `price_asc` / `price_desc` compare the **stored base amount** in the store currency: they ignore market prices, variant price differences ("from" prices), promotions and the tax display, so the order can differ from the prices shown (on a marketplace store, an imported product priced per variant or by margin is sorted by a stored amount that may be 0) |
-| `card=1` | **Not deployed yet.** Opt-in data for a richer product card; works with the full list, `limit` and `page`. Only the exact value `1` counts, any other value is ignored. Each item then carries up to **2** `images` (same order, the first one is the image you get today), and an imported (provider) product also carries `variant_option_config` and `compare_at_price` (number, absent when none) with the values of its product page. Nothing else changes: no field is removed, the order of the items and the paged envelope are the same |
+| `card=1` | Opt-in data for a richer product card; works with the full list, `limit` and `page`. Only the exact value `1` counts, any other value is ignored. Each item then carries up to **2** `images` (same order, the first one is the image you get today), and an imported (provider) product also carries `variant_option_config` and `compare_at_price` (number, absent when none) with the values of its product page. Nothing else changes: no field is removed, the order of the items and the paged envelope are the same |
 
 **Without `page`, `limit` and `card` nothing changes:** you get every PUBLISHED product of the store (or of the collection) in one plain array, as before. No value of `page`, `limit` or `sort` ever causes an error.
 
 Order: newest product first (`created_at desc`). A MANUAL collection filtered with `creator_category` is returned in the owner's drag order. Sort course dates yourself (see section 7). Products created at the same instant: in the full list their relative order is not defined (and can change when one is edited); with `limit` or `page` they are ordered by `id`, so pages never repeat or skip a product while the catalogue does not change. `sort` overrides the drag order of a MANUAL collection.
 
-Payload: a plain JSON array (also with `limit`). With `page` (**not deployed yet**) the payload is an object instead:
+Payload: a plain JSON array (also with `limit`). With `page` the payload is an object instead:
 
 ```json
 { "items": [ ... ], "total": 57, "page": 2, "limit": 24, "has_more": true }
@@ -128,7 +128,7 @@ Payload: a plain JSON array (also with `limit`). With `page` (**not deployed yet
 
 `items` holds list items of the same shape as the array items; `total` is the number of products matching the same filters; `page` and `limit` are the values actually applied; `has_more` = `page * limit < total`. A page past the end returns `"items": []` with the true `total`.
 
-**Shopper filters and facets (not deployed yet, opt-in).** Used by the storefront's filtered listing; any client may send them. Every parameter is optional and never causes an error; with none of them the answer is the one above, byte for byte.
+**Shopper filters and facets (opt-in).** Used by the storefront's filtered listing; any client may send them. Every parameter is optional and never causes an error; with none of them the answer is the one above, byte for byte.
 
 | Param | Meaning |
 |---|---|
@@ -167,7 +167,7 @@ Each own product item:
 | `compare_at_price` | number (optional) | "Before" price; key absent when not set |
 | `sku` | string or null | Owner's SKU |
 | `track_inventory` | boolean | Whether stock is counted (section 4) |
-| `stock_quantity` | number or null | Remaining seats of a product **without variants**. With variants: the sum of the active variants' numbers when every one of them carries a number (**not deployed yet**; before that deploy the raw product number, which does not follow variant sales); the product's own number when any variant is untracked. Per-variant stock stays `variants[].stock` |
+| `stock_quantity` | number or null | Remaining seats of a product **without variants**. With variants: the sum of the active variants' numbers when every one of them carries a number; the product's own number when any variant is untracked. Per-variant stock stays `variants[].stock` |
 | `is_featured` | boolean | Owner's highlight flag |
 | `variant_option_config` | object or null | Option labels/swatches (ignore for courses) |
 | `translations` | array | `{ locale, title, description (HTML), slug, short_description, meta_title, meta_desc }` per locale |
@@ -178,11 +178,11 @@ Each own product item:
 | `brand` | string (optional) | Only when set |
 | `created_at`, `updated_at` | string | ISO dates |
 | `max_per_order` | number or null | **LIVE**: maximum quantity of this product in one order; null = no limit. Additive key |
-| `requires_shipping` | boolean | **Not deployed yet.** `false` = a service or digital product ("Physical product" switched off in the product form): the store's checkout has no shipping step for it and charges no shipping. Additive key; treat a missing key as `true` (section 3.6) |
+| `requires_shipping` | boolean | `false` = a service or digital product ("Physical product" switched off in the product form): the store's checkout has no shipping step for it and charges no shipping. Additive key; treat a missing key as `true` (section 3.6) |
 
 Product-level columns that are never served: `cost_price`, `external_ref`, `gtin`, `mpn`, `google_product_category`, `condition`, `feed_excluded`; variant `external_ref`.
 
-**Imported products** (`_type: "custom_product"`, MARKETPLACE stores only; a creator resells a supplier's product): `base_price` is the creator's selling price, never the supplier's price. **Not deployed yet:** they also carry `track_inventory` and `stock_quantity`, the supplier's stock of the product, shared by every store that resells it; same meaning as on an own product (section 4). Their `variants[].stock` already was the supplier's variant stock.
+**Imported products** (`_type: "custom_product"`, MARKETPLACE stores only; a creator resells a supplier's product): `base_price` is the creator's selling price, never the supplier's price. They also carry `track_inventory` and `stock_quantity`, the supplier's stock of the product, shared by every store that resells it; same meaning as on an own product (section 4). Their `variants[].stock` already was the supplier's variant stock.
 
 Size: the list carries every product with its translations (HTML descriptions included). Fetch it once per build/revalidation, not per page view, and filter by collection when possible. When you need only a few products, send `limit` (live since 2026-11-18).
 
@@ -221,11 +221,11 @@ The store's active PUBLIC collections as a tree: `[{ id, slug, parent_id, thumbn
 | `GET /storefront/:slug/products/:productSlug/shipping-rates?countries=SE,NO` | Cheapest delivery rate per destination country (max 10) for one product, the source of the product page's structured data: `{ requires_shipping, currency, rates: [{ country, cost, min_days, max_days }] }`. Two optional keys (M170), present only when the store owner configured them and only for a product that ships: `handling_days: { min, max }` (business days before hand-over to the carrier) and `return_policies: [{ countries, category: "finite" | "unlimited" | "none", days?, methods?: ("mail" | "store" | "kiosk")[], fees?: "free" | "customer" | "fixed", fee_amount? }]` (`countries` = the policy's countries among the requested ones; `fee_amount` in the response `currency`). A missing key means "not stated": never assume a default |
 | `GET /storefront/:slug/products/:productSlug/page-content?locale=sv` | The product's own page content (M180): sections the store owner built for this one product in the page builder, rendered inside the product template. Answer: `null`, or `{ id, published_at, sections: [{ id, parent_id: null, section_key, settings, sort_order, translations: [{ locale, content }] }] }`. Same shape as the sections of a published page, with three limits: root rows only, a fixed list of section keys (text, image, gallery, video, feature grid, steps, FAQ list, testimonials, trust badges, call to action, comparison table, spacer), and per section only the translations of the requested `locale` and of the primary locale. `null` whenever there is nothing to show: the store's `product_content` app is off, the product does not exist or is not public (same rule as the product read, `market` included), it is a marketplace product, or nothing is published. Optional `market` and `preview`, as on the product read. A custom site that shows the content places the sections below its product area and never renders a heading in them as `<h1>`. Rich-text HTML in the answer (`content.html`) is already sanitized: no `<h1>` (it is an `<h2>`), no script, iframe or inline handler; link references `product:<uuid>` stay in `href` and are resolved by the site |
 
-Everything else under `/storefront/:slug/...` (menus, v2 page snapshots, templates) is internal to the ShopsDoor storefront; do not depend on it. This includes the two routes of the A/B experiments app (M181, **not deployed yet**): `GET /storefront/:slug/products/:productSlug/experiment` (the experiment of a product page, `null` when none runs) and `POST /storefront/:slug/ab/events` (anonymous visit counter, 204, 60 requests per minute per IP). A custom site never calls them, and the checkout bodies (`POST /orders`, `POST /orders/guest`, `POST /payments/kustom/checkout/session`) accept an optional object field `ab` that only the ShopsDoor storefront sends: leave it out. It never changes an order, a total, tax or a payment amount.
+Everything else under `/storefront/:slug/...` (menus, v2 page snapshots, templates) is internal to the ShopsDoor storefront; do not depend on it. This includes the two routes of the A/B experiments app (M181): `GET /storefront/:slug/products/:productSlug/experiment` (the experiment of a product page, `null` when none runs) and `POST /storefront/:slug/ab/events` (anonymous visit counter, 204, 60 requests per minute per IP). A custom site never calls them, and the checkout bodies (`POST /orders`, `POST /orders/guest`, `POST /payments/kustom/checkout/session`) accept an optional object field `ab` that only the ShopsDoor storefront sends: leave it out. It never changes an order, a total, tax or a payment amount.
 
 ### 3.6 Products that need no shipping (services, digital products)
 
-**Not deployed yet.** A product with `requires_shipping: false` is sold without shipping, the way Shopify treats a product whose "Physical product" setting is off. The owner sets it per product; every product has `true` until the owner switches it off, so nothing changes for a store that does not use it.
+**LIVE.** A product with `requires_shipping: false` is sold without shipping, the way Shopify treats a product whose "Physical product" setting is off. The owner sets it per product; every product has `true` until the owner switches it off, so nothing changes for a store that does not use it.
 
 One rule for every key below: **only the literal `false` means "no shipping"**. A missing key, `null` or `true` all mean "requires shipping", so a client written before the feature keeps working.
 
@@ -249,7 +249,7 @@ Behaviour:
 
 ### 3.7 What a buyer's order payload carries
 
-**Not deployed yet.** The order payloads a buyer receives (the `POST /orders` response, `GET /orders/my`, `GET /orders/:id` read as the buying customer) carry what a receipt needs and nothing about the sellers' money or the supplier's catalogue:
+**LIVE.** The order payloads a buyer receives (the `POST /orders` response, `GET /orders/my`, `GET /orders/:id` read as the buying customer) carry what a receipt needs and nothing about the sellers' money or the supplier's catalogue:
 
 - No `commission` and no `payouts` on the order; no `provider_base_amount` on the items.
 - `items[].product`: only `{ id, translations, images }`.
@@ -260,7 +260,7 @@ Behaviour:
 
 ### 3.8 Guest checkout: `POST /orders/guest`
 
-**Not deployed yet.** A shopper without a session places an order in one public call. Nobody is signed in and no account email is sent. Rate limit 10 per minute.
+**LIVE.** A shopper without a session places an order in one public call. Nobody is signed in and no account email is sent. Rate limit 10 per minute.
 
 - Body: `email` (required), `first_name?`, `last_name?`, `phone?`, `store_slug?` or `hostname?` (one is required, 400 `STORE_REQUIRED`), `locale?`, `turnstile_token?`, `address: { full_name, line1, line2?, city, state?, postal_code, country_code, phone?, company_name?, org_number?, buyer_reference? }`, `lines` (1 to 100, the shape `POST /orders/quote` takes), and the order fields `store_id`, `payment_method?`, `coupon_code?`, `notes?`, `shipping_method_id?`, `market_key?`, `buyer_type?`, `company?`, `expect_reverse_charge?`, `tracking?`. Unknown keys are refused (400).
 - 201: `{ order, guest_token, guest_token_expires_at }`. `order` is the buyer payload of section 3.7 without the `customer` object. The answer has the same shape whether the email already had an account or not.
@@ -319,6 +319,8 @@ One product per course date. The Swedish title carries the date in the fixed for
 
 - Product page on the store: `https://<store custom_domain>/products/<slug>` where `<slug>` is the product's primary-locale `translations[].slug`, for example `https://shop.example.se/products/riskettan-2026-12-01`.
 - Without a custom domain the store lives on the platform host under the store slug; use `custom_domain` from 3.1 when it is set.
+- **Secondary language**: put the locale in front of the path: `https://shop.example.se/ar/products/<slug>`. The **primary** language has no prefix. The prefix must be a language the store serves (`language_config` in 3.1; with the `markets` app on, a language of the market of that host), otherwise the answer is 404. Build every link from the one slug of the rule above; the language is in the prefix, not in the slug. The buyer stays in that language in the cart and at checkout. The Kustom checkout returns to the confirmation page without the prefix.
+- A link in a secondary language should carry a `back` path (10.2) of the custom site's page in the same language, for example `?back=%2Far%2F...`: that is how a buyer who leaves without buying returns to his own language. After a purchase the language comes from `{locale}` in `return_url` (11.2).
 - `?qty=N` pre-selects N seats on the product page; see 10.1.
 - `?back=<path>` tells a focused storefront which page of the custom site the buyer came from; see 10.2.
 - Do not put personal data in links (no names, emails, personnummer).
@@ -348,12 +350,12 @@ Rules (applied in the shopper's browser on the product page):
 - The value only pre-fills the quantity selector. It **never adds to the cart** by itself and does not skip the participant fields; the shopper still presses "Boka".
 - The page renders with quantity 1 on the server and applies `qty` right after load, so cached pages are shared between links with different `qty` values.
 - The limits are enforced again by the API at cart add, at checkout and at payment (`CART_MAX_PER_ORDER`, `ORDER_INSUFFICIENT_STOCK`), so a hand-edited link cannot book more seats than allowed.
-- **Not deployed yet:** the server cart also refuses a quantity above the stock. `POST /cart/items` and a quantity increase on `PUT /cart/items/:id` answer 400 `{ code: "CART_INSUFFICIENT_STOCK", message, available, product_id?, variant_id?, custom_product_id? }`; `available` is the largest quantity the line may hold (the stock minus the units of the same stock row on the cart's other lines, never below 0). A decrease is always accepted. `GET /cart` lines carry `stock_available` (same number) when their stock is counted, and no such key otherwise.
+- The server cart also refuses a quantity above the stock. `POST /cart/items` and a quantity increase on `PUT /cart/items/:id` answer 400 `{ code: "CART_INSUFFICIENT_STOCK", message, available, product_id?, variant_id?, custom_product_id? }`; `available` is the largest quantity the line may hold (the stock minus the units of the same stock row on the cart's other lines, never below 0). A decrease is always accepted. `GET /cart` lines carry `stock_available` (same number) when their stock is counted, and no such key otherwise.
 - Compute `qty` from the seats the visitor chose on the custom site; do not pass seats left from a cached build as `qty` (the store clamps anyway).
 
 ### 10.2 Back to the page the buyer came from: `?back=<path>`
 
-**Not deployed yet** (storefront only; no API change). Only a focused storefront (11.5) reads it; every other store ignores the parameter.
+**LIVE** (storefront only, no API route involved). Only a focused storefront (11.5) reads it; every other store ignores the parameter.
 
 A buyer who leaves the store without buying should land on the page of the custom site he came from, not on its home page. The buy link says which page that is:
 
@@ -401,27 +403,33 @@ Stored in `checkout_settings` (owner endpoint `PUT /stores/my/store`):
 | Key | Meaning |
 |---|---|
 | `external_site_url` | The custom site, for example `https://example.se`. Required for everything below. Setting or replacing it asks for the owner's password (plus the 2FA code when 2FA is on). |
-| `return_url` | Optional page after payment on the same site. May contain `{order_number}`, nothing else. Empty = `external_site_url`. |
+| `return_url` | Optional page after payment on the same site. May contain `{order_number}` and `{locale}` (see the URL rules; `{locale}` is **not deployed yet**), nothing else. Empty = `external_site_url`. |
 | `return_mode` | `button` (default) or `auto`. |
 | `back_label` | Optional button text per locale (`{ "sv": "Tillbaka till Example" }`); default "Tillbaka till <host>". |
 | `return_label` | Optional text, per locale (`{ "sv": "Till bokningsbekraftelsen" }`), of the "return to the website" button on the **paid confirmation page only**. Same shape and limits as `back_label` (20 locales, 60 characters). Empty = that button uses `back_label`, else the default. The header back link and "continue shopping" always use `back_label`. Kept only with an `external_site_url`, cleared together with it, no password prompt. |
 | `external_focus` | Optional boolean, default off: the **focused storefront** (11.5). Accepted as `true` only with an `external_site_url` (stored, or sent in the same body); cleared together with the site. No password prompt of its own. |
+| `focus_product_layout` | **Not deployed yet.** Optional look of the product page in the focused storefront (11.5). `"goods"` = the look for shipped products. Absent = the booking look; `"booking"` and `null` are accepted, mean the same and are not stored; any other value is `400 STORE_CHECKOUT_SETTINGS_INVALID`. Kept only with an `external_site_url`, cleared together with it; a body that omits it keeps the stored value. It shows only while `external_focus` is on. No password prompt and no security log row. |
 
 URL rules, checked when saved, again when read, and again in the browser before rendering:
 
 - `https://` only, default port only, no `user:password@`, a real domain name (no IP address, no `localhost`).
 - The `return_url` host must be **exactly** the `external_site_url` host or its `www.` twin (`example.se` <-> `www.example.se`). Subdomains (`shop.example.se`) and look-alikes are refused; there is no "same registrable domain" rule.
-- `{order_number}` may appear in the path, query or fragment, never in the host. It is replaced with the URL-encoded order number. No other value is ever added: no email, name, personnummer, order uuid, session or token, and no totals.
+- `{order_number}` may appear in the path, query or fragment, never in the host. It is replaced with the URL-encoded order number.
+- `{locale}` (**not deployed yet**) may appear in the same places, never in the host. It is replaced with the language of the confirmation page the buyer is on (`en`, `ar`, `pt-BR`), for example `https://example.se/tack?order={order_number}&lang={locale}`. The custom site decides which page that is; it should treat the value as untrusted input and fall back to its default language. A `return_url` without it works exactly as before.
+- When a value is missing or malformed the button leads to `external_site_url` instead. No value other than these two is ever added: no email, name, personnummer, order uuid, session or token, and no totals.
 - The `external_site_url` host must be a site of its own: not the platform, not a store subdomain of the platform, and not one of the hosts that serve the same store (its custom domain or market domains, including the `www.` twin). Refused with reason `store_host_not_allowed`.
 - A refused value returns `400 CHECKOUT_EXTERNAL_URL_NOT_ALLOWED` with `field` (`external_site_url`, `return_url` or `external_focus`) and `reason` (`invalid_url`, `too_long`, `https_required`, `userinfo_not_allowed`, `port_not_allowed`, `host_not_allowed`, `placeholder_not_allowed`, `external_site_url_required`, `store_host_not_allowed`).
 - Every change to either URL (including clearing it) and every switch of `external_focus` writes the security log row `checkout.external_return.updated` and emails the owner. The changed fields are named `external_site_url`, `return_url`, `external_focus`, with ` (cleared)` appended when a URL is emptied or the focused storefront is turned off. A change of `return_label` is logged the same way (`return_label`, or `return_label (cleared)` when emptied) and, like the other keys of this table, can only be made by the owner.
 
 **Store without customer accounts** (`no_customer_accounts`, same settings card, not tied to the external site): an optional boolean, default off, that any store can use. While it is on, the buyer's account is still created at the first order and the order is still linked to it (customer data is stored exactly as before; sign-in and "forgot password" keep working), but the "account created" email with the password is not sent for accounts created by the checkout, the customer order emails (`order_confirmation`, `order_shipped`, `order_delivered`, `order_cancelled`, `order_refunded`) render `{{order_button}}`, `{{order_url_text}}`, `{{order_url}}` and `{{invoice_url}}` as empty strings, and the confirmation pages show no "view your order" link. Credentials an owner or admin sends on purpose ("New customer" with send credentials, "send login link") are not affected. `true` turns it on, `false` or `null` turns it off, any other type is `400 STORE_CHECKOUT_SETTINGS_INVALID`; a body that omits the key keeps the stored value. No password prompt and no security log row. A store email template override that hard-codes `<a href="{{order_url}}">` or `<a href="{{invoice_url}}">` should wrap that link in `{{#if order_url}}` / `{{#if invoice_url}}` before the switch is turned on (blocks cannot be nested, so the link block goes next to the `{{#if invoice_number}}` block, not inside it; templates seeded before this change have the invoice link unguarded and need a re-seed or a manual edit). Repeat purchases on the card / cash-on-delivery checkout form: a returning buyer who is not signed in and uses the same email gets `409 AUTH_EMAIL_EXISTS` from `POST /auth/guest-register` as before; since no password was emailed, the storefront then shows a "choose a password" link to the store's forgot-password page instead of "log in". The Kustom-first checkout reuses the stored customer and is not affected.
 
+**Terms line at checkout** (`checkout_legal_links`, same settings card, not tied to the external site; **not deployed yet**): an optional boolean, default off, that any store can use. While it is on, one line next to the pay button of the card / cash-on-delivery checkout links to the store's `/legal/terms`, `/legal/refund` and `/legal/privacy` in the buyer's language (new tab), and a neutral sentence about made-to-order products is added when a cart line carries field values. There is no checkbox, and the Kustom checkout is not changed. `true` turns it on, `false` or `null` turns it off, any other type is `400 STORE_CHECKOUT_SETTINGS_INVALID`; a body that omits the key keeps the stored value, also when the external site is cleared. No password prompt and no security log row. Publish the three pages first: an unpublished one serves the platform's default text.
+
 With an external site set, the checkout logo, the checkout footer link and the "continue shopping" links (empty cart, cart page, receipt) also lead to `external_site_url` (with `rel="noreferrer"`).
 
 ### 11.3 What the custom site must do on the return page (`/tack`)
 
+- With `{locale}` in the return URL, validate the language against your own list before using it.
 - Read `order` from the query only to **show** it ("Ditt bokningsnummer: ORD-..."). Order numbers are not sequential; treat them as opaque strings.
 - There is **no API to look an order up by number**, and none is planned. Show static text; the order details are in the confirmation email.
 - Remove the number from the address bar and from analytics (see 11.4) before any tag reads `page_location`.
@@ -441,7 +449,7 @@ With an external site set, the checkout logo, the checkout footer link and the "
 
 ### 11.5 Focused storefront (`external_focus`)
 
-**LIVE (M118).** (API, storefront and dashboard change together; see the deploy note of the release). Opt-in, default off; needs an `external_site_url`. Owner dashboard: Settings, Checkout behaviour, External website, "Focused storefront".
+**LIVE (M118).** Opt-in, default off; needs an `external_site_url`. Owner dashboard: Settings, Checkout behaviour, External website, "Focused storefront".
 
 With it on, the store host is a purchase step of the custom site, not a second shop. The buyer arrives on a product page (section 10), fills the fields, adds to the cart, pays, and returns (11.1). On every host of the store:
 
@@ -451,12 +459,13 @@ With it on, the store host is a purchase step of the custom site, not a second s
 - **Redirected to `external_site_url`** (HTTP 307, temporary): the store home page, `/collections` and every collection page, the `/products` listing, and content pages at `/<page-slug>`. A locale prefix (`/en/...`) changes nothing.
 - **Never redirected**: product pages (`/products/<slug>`), `/cart`, the checkout and the order confirmation pages, `/account/*`, `/auth/*`, `/legal/*`, the cookie page and any content page that serves a legal slug (privacy, terms, refund, shipping), `robots.txt`, `sitemap.xml`, API and static routes, the builder preview, the owner's preview, and the "coming soon" / "temporarily closed" page of a store that is not LIVE.
 - **Product page**: presented as step 1 of the purchase: collection name, title and short description, a summary card (main image, price with the tax note, seller phone), one card with the buyer's fields (two columns on desktop), the options, the quantity (only when more than one unit can be bought) and the add-to-cart button, and the long description, specifications and FAQ behind a closed "More information" section. Same data, rules and add-to-cart as the regular product page; no breadcrumb, collection link or product listing sections, so there is no in-page path into a listing. Designer products keep the regular product page.
+- **Product page, goods look** (`focus_product_layout: "goods"`, **not deployed yet**): the same purchase step for shipped products. The full image gallery (thumbnails, zoom, video; it follows the chosen variant) replaces the single image, a delivery block lists the destination countries and costs when the product ships and its profile has zones, and the description starts open. The first step reads "Your card" and the fields heading "Personalise your card" (fixed texts, so the look fits a store that sells cards). Price, stock, pack offers, field checks and add-to-cart are the same as in the booking look.
 - **After "add to cart"** the buyer goes to the cart page (several products can go into one order), unless the store chose `after_add_to_cart: "checkout"`. "Continue shopping" and the empty cart lead to `external_site_url` (as in 11.2).
 - **`sitemap.xml`** lists product pages only. Indexing rules are otherwise unchanged.
 
 What the custom site should do: link to product pages (never to the store home or a collection, they come straight back), add `?back=<path>` to those links (10.2), and expect visitors to arrive on `external_site_url` (or on that page) from the store's logo and back links without a referrer.
 
-The public `checkout` block carries `"external_focus": true` only while it is on; a store with a site but without it serves exactly the block it served before. The same holds for `"return_label": { ... }` (only when set, next to a valid external site) and `"no_customer_accounts": true` (only while on, with or without a site).
+The public `checkout` block carries `"external_focus": true` only while it is on; a store with a site but without it serves exactly the block it served before. The same holds for `"return_label": { ... }` (only when set, next to a valid external site) and `"no_customer_accounts": true` (only while on, with or without a site). **Not deployed yet**, same rule: `"focus_product_layout": "goods"` (only when set, next to a valid external site) and `"checkout_legal_links": true` (only while on, with or without a site).
 
 ## 12. D3 decision record (private store columns)
 
@@ -477,7 +486,7 @@ The only dashboard reader of `GET /storefront/:slug` (`previewSampleProduct.ts` 
 - Keys documented here are not removed or renamed without a new version of this file and notice to the custom-site owner.
 - New keys may be **added** at any time (nullable or optional); clients must ignore unknown keys and treat a missing optional key as "not set".
 - Keys listed as "never in this payload" stay out; `storefront.public-contract.spec.ts` enforces both lists.
-- Additive keys documented so far: `max_per_order` on product list and detail (P1); `requires_shipping` on product list and detail, and the `requires_shipping: false` keys of the cart, quote and shipping answers (3.6: only the literal `false` means "no shipping"); inside the store `checkout` block, `external_site_url`, `return_url`, `return_mode`, `back_label` (P3, present only when the store sets an external site) and `external_focus` (focused storefront, 11.5: present, as `true`, only while it is on); `return_label` (11.2: present only when set, next to an external site) and `no_customer_accounts` (11.2: present, as `true`, only while it is on). `email_note` (P4) is never served by these routes.
+- Additive keys documented so far: `max_per_order` on product list and detail (P1); `requires_shipping` on product list and detail, and the `requires_shipping: false` keys of the cart, quote and shipping answers (3.6: only the literal `false` means "no shipping"); inside the store `checkout` block, `external_site_url`, `return_url`, `return_mode`, `back_label` (P3, present only when the store sets an external site) and `external_focus` (focused storefront, 11.5: present, as `true`, only while it is on); `return_label` (11.2: present only when set, next to an external site) and `no_customer_accounts` (11.2: present, as `true`, only while it is on); `focus_product_layout` (11.2: present, as `"goods"`, only when set next to an external site) and `checkout_legal_links` (11.2: present, as `true`, only while it is on), both **not deployed yet**. `email_note` (P4) is never served by these routes.
 - 2026-11-18, **LIVE (deployed 2026-11-18)**: `GET /storefront/:slug/products` honours `limit` (first N, still a plain array), and `page` switches to the paged object `{ items, total, page, limit, has_more }`; `sort` applies with either (3.2). A request without `page` and `limit` is unchanged (every product, plain array), so existing clients need no change.
-- 2026-11-19, **not deployed yet**: `GET /storefront/:slug/products` accepts the opt-in shopper filters `collection`, `type`, `color`, `size`, `price_min`, `price_max`, `in_stock` and, with `page`, `facets=1` (facet counts), see 3.2. A request without them is unchanged.
-- 2026-11-18, **not deployed yet**: `GET /storefront/:slug/products?card=1` adds product card data to each list item (a second image; `variant_option_config` and `compare_at_price` on imported products), see 3.2. A request without `card=1` is unchanged.
+- 2026-11-19, **LIVE**: `GET /storefront/:slug/products` accepts the opt-in shopper filters `collection`, `type`, `color`, `size`, `price_min`, `price_max`, `in_stock` and, with `page`, `facets=1` (facet counts), see 3.2. A request without them is unchanged.
+- 2026-11-18, **LIVE**: `GET /storefront/:slug/products?card=1` adds product card data to each list item (a second image; `variant_option_config` and `compare_at_price` on imported products), see 3.2. A request without `card=1` is unchanged.

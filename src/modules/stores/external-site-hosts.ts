@@ -7,16 +7,18 @@ import { isReservedDomain } from '../../common/domains/reserved-hosts';
 // Both URLs live in `Store.checkout_settings` and are open-redirect targets,
 // so they are checked on write, on read and (in the web app) on render:
 //   - https only, default port only, no userinfo, a real DNS host name;
-//   - `return_url` may carry `{order_number}` (and nothing else) outside the
-//     host part;
+//   - `return_url` may carry `{order_number}` and `{locale}` (and nothing
+//     else) outside the host part;
 //   - the `return_url` host must equal the `external_site_url` host or its
 //     `www.` twin. No registrable-domain fallback and no Public Suffix List:
 //     `evil.co.uk` never matches `shop.example.co.uk`.
 
 export const EXTERNAL_URL_ERROR_CODE = 'CHECKOUT_EXTERNAL_URL_NOT_ALLOWED';
 
-/** The only placeholder `return_url` may contain. */
+/** The placeholders `return_url` may contain (replaced by the storefront). */
 export const ORDER_NUMBER_PLACEHOLDER = '{order_number}';
+/** The locale of the page the buyer returns from (`ar`, `pt-BR`). */
+export const LOCALE_PLACEHOLDER = '{locale}';
 
 /** The two URL keys the parser validates. */
 export type ExternalUrlKey = 'external_site_url' | 'return_url';
@@ -41,9 +43,12 @@ export type ExternalUrlRejectReason =
 
 export const MAX_EXTERNAL_URL_LENGTH = 500;
 
-// Stand-in for the placeholder while the URL is parsed, so the WHATWG parser
+// Stand-ins for the placeholders while the URL is parsed, so the WHATWG parser
 // does not percent-encode the braces; swapped back after normalization.
-const PLACEHOLDER_SENTINEL = 'zzorderxnumberzz';
+const PLACEHOLDER_SENTINELS: readonly (readonly [string, string])[] = [
+  [ORDER_NUMBER_PLACEHOLDER, 'zzorderxnumberzz'],
+  [LOCALE_PLACEHOLDER, 'zzreturnxlocalezz'],
+];
 const PLACEHOLDER_RE = /\{[^{}]*\}/g;
 const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -63,6 +68,20 @@ export class ExternalUrlRejected extends BadRequestException {
   }
 }
 
+function toSentinels(value: string): string {
+  return PLACEHOLDER_SENTINELS.reduce(
+    (url, [token, sentinel]) => url.split(token).join(sentinel),
+    value,
+  );
+}
+
+function fromSentinels(value: string): string {
+  return PLACEHOLDER_SENTINELS.reduce(
+    (url, [token, sentinel]) => url.split(sentinel).join(token),
+    value,
+  );
+}
+
 /** True for a public DNS host name (not an IP literal, not single-label). */
 function isDnsHostName(hostname: string): boolean {
   if (!hostname || hostname.length > 253) return false;
@@ -76,8 +95,8 @@ function isDnsHostName(hostname: string): boolean {
 
 /**
  * Validates and normalizes an external URL. Throws `ExternalUrlRejected`.
- * With `allowPlaceholder` (return_url) `{order_number}` may appear in the
- * path, query or fragment; any other `{...}` token is refused.
+ * With `allowPlaceholder` (return_url) `{order_number}` and `{locale}` may
+ * appear in the path, query or fragment; any other `{...}` token is refused.
  */
 export function parseExternalReturnUrl(
   raw: unknown,
@@ -96,7 +115,8 @@ export function parseExternalReturnUrl(
     throw new ExternalUrlRejected(field, 'invalid_url');
   if (!/^https:\/\//i.test(value))
     throw new ExternalUrlRejected(field, 'https_required');
-  if (value.toLowerCase().includes(PLACEHOLDER_SENTINEL))
+  const lower = value.toLowerCase();
+  if (PLACEHOLDER_SENTINELS.some(([, sentinel]) => lower.includes(sentinel)))
     throw new ExternalUrlRejected(field, 'invalid_url');
 
   // The authority (userinfo@host:port) must never carry a placeholder.
@@ -106,12 +126,13 @@ export function parseExternalReturnUrl(
 
   const tokens = value.match(PLACEHOLDER_RE) ?? [];
   for (const token of tokens) {
-    if (!allowPlaceholder || token !== ORDER_NUMBER_PLACEHOLDER)
+    if (
+      !allowPlaceholder ||
+      !PLACEHOLDER_SENTINELS.some(([known]) => known === token)
+    )
       throw new ExternalUrlRejected(field, 'placeholder_not_allowed');
   }
-  const swapped = value
-    .split(ORDER_NUMBER_PLACEHOLDER)
-    .join(PLACEHOLDER_SENTINEL);
+  const swapped = toSentinels(value);
   // A stray brace outside a well-formed token.
   if (/[{}]/.test(swapped))
     throw new ExternalUrlRejected(field, 'placeholder_not_allowed');
@@ -131,7 +152,7 @@ export function parseExternalReturnUrl(
   if (!isDnsHostName(url.hostname))
     throw new ExternalUrlRejected(field, 'host_not_allowed');
 
-  return url.href.split(PLACEHOLDER_SENTINEL).join(ORDER_NUMBER_PLACEHOLDER);
+  return fromSentinels(url.href);
 }
 
 /** Non-throwing variant for stored values: null when the URL is not valid. */
@@ -149,9 +170,7 @@ export function tryParseExternalReturnUrl(
 /** Host name of a URL whose placeholder (if any) sits outside the host. */
 function hostOf(url: string): string | null {
   try {
-    return new URL(
-      url.split(ORDER_NUMBER_PLACEHOLDER).join(PLACEHOLDER_SENTINEL),
-    ).hostname;
+    return new URL(toSentinels(url)).hostname;
   } catch {
     return null;
   }

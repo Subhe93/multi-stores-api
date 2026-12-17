@@ -33,6 +33,13 @@ export const CHECKOUT_BADGES = ['klarna', 'swish', 'none'] as const;
 export type CheckoutBadge = (typeof CHECKOUT_BADGES)[number];
 
 /**
+ * Look of the focused product page. `booking` is the default and is never
+ * stored; `goods` is the look for shipped products (gallery, delivery block).
+ */
+export const FOCUS_PRODUCT_LAYOUTS = ['booking', 'goods'] as const;
+export type FocusProductLayout = (typeof FOCUS_PRODUCT_LAYOUTS)[number];
+
+/**
  * The external-site keys (headless booking P3). A body that omits any of them
  * keeps the stored value of each omitted key (see `withStoredExternalReturn`),
  * so a client that does not know them cannot wipe them.
@@ -44,6 +51,7 @@ export const EXTERNAL_RETURN_KEYS = [
   'back_label',
   'external_focus',
   'return_label',
+  'focus_product_layout',
 ] as const;
 
 export interface CheckoutSettings {
@@ -60,7 +68,8 @@ export interface CheckoutSettings {
   coupon_autoapply: boolean;
   /** The store's own website (https, exact host). Null = no external site. */
   external_site_url: string | null;
-  /** Where "back to site" goes after payment; may carry `{order_number}`.
+  /** Where "back to site" goes after payment; may carry `{order_number}`
+   *  and `{locale}`.
    *  Host = the external_site_url host or its www twin. Null = the site URL. */
   return_url: string | null;
   /** `button` (default) or `auto` (countdown redirect after a paid order). */
@@ -76,6 +85,9 @@ export interface CheckoutSettings {
    *  page, per locale. Only ever a non-empty map next to an external site;
    *  absent = the button uses `back_label` / the translated default. */
   return_label?: Record<string, string> | null;
+  /** Look of the focused product page: present only as `goods`, next to an
+   *  external site; absent = the booking look. */
+  focus_product_layout?: Exclude<FocusProductLayout, 'booking'>;
   /** "Store without customer accounts": the automatic account email is not
    *  sent and the customer-facing "view your order" links are hidden. The
    *  customer record itself is still created. Independent of the external
@@ -90,6 +102,9 @@ export interface CheckoutSettings {
   /** One line under that heading per locale ("Betala med kort eller
    *  delbetala med Resurs Bank."); absent = no line. */
   checkout_note?: Record<string, string> | null;
+  /** Terms, returns and privacy links next to the checkout's pay button.
+   *  Independent of the external site; present only as `true`, absent = off. */
+  checkout_legal_links?: boolean;
 }
 
 type ExternalReturnKey = (typeof EXTERNAL_RETURN_KEYS)[number];
@@ -119,7 +134,9 @@ export function compactCheckoutSettings(
   if (!s.show_shipping_early) delete out.show_shipping_early;
   if (!s.checkout_badge) delete out.checkout_badge;
   if (!s.checkout_note) delete out.checkout_note;
+  if (!s.checkout_legal_links) delete out.checkout_legal_links;
   if (!s.return_label) delete out.return_label;
+  if (!s.focus_product_layout) delete out.focus_product_layout;
   if (s.external_site_url) return out;
   for (const k of EXTERNAL_RETURN_KEYS) delete out[k];
   return out;
@@ -213,6 +230,18 @@ export function normalizeCheckoutSettingsInput(
         if (typeof value !== 'boolean')
           invalid('show_shipping_early must be a boolean');
         if (value) out.show_shipping_early = true;
+        break;
+      case 'checkout_legal_links':
+        if (value === undefined || value === null) break;
+        if (typeof value !== 'boolean')
+          invalid('checkout_legal_links must be a boolean');
+        if (value) out.checkout_legal_links = true;
+        break;
+      case 'focus_product_layout':
+        if (value === undefined || value === null || value === 'booking') break;
+        if (value !== 'goods')
+          invalid('focus_product_layout must be booking or goods');
+        out.focus_product_layout = value;
         break;
       case 'checkout_badge':
         if (value === undefined || value === null || value === 'klarna') break;
@@ -317,6 +346,7 @@ export function normalizeCheckoutSettingsInput(
     out.return_mode = DEFAULT_CHECKOUT_SETTINGS.return_mode;
     out.back_label = null;
     delete out.return_label;
+    delete out.focus_product_layout;
   }
   return isDefaultCheckoutSettings(out) ? null : compactCheckoutSettings(out);
 }
@@ -400,7 +430,8 @@ export function withStoredExternalReturn(
  * an object body that omits the key keeps the stored switch (an explicit
  * `false` / `null` turns it off, `null` as the whole body clears everything).
  * The switch is independent of the external site, so clearing the site does
- * not touch it. Returns the same reference when nothing is carried.
+ * not touch it. `checkout_legal_links` follows the same rule. Returns the
+ * same reference when nothing is carried.
  */
 export function withStoredCheckoutSettings(
   raw: unknown,
@@ -414,6 +445,8 @@ export function withStoredCheckoutSettings(
     out = { ...out, no_customer_accounts: true };
   if (!('show_shipping_early' in carried) && prev.show_shipping_early)
     out = { ...out, show_shipping_early: true };
+  if (!('checkout_legal_links' in carried) && prev.checkout_legal_links)
+    out = { ...out, checkout_legal_links: true };
   // Same carry-over for the checkout heading logo and note.
   if (!('checkout_badge' in carried) && prev.checkout_badge)
     out = { ...out, checkout_badge: prev.checkout_badge };
@@ -484,6 +517,8 @@ export function isDefaultCheckoutSettings(s: CheckoutSettings): boolean {
     !s.show_shipping_early &&
     !s.checkout_badge &&
     !s.checkout_note &&
+    !s.checkout_legal_links &&
+    !s.focus_product_layout &&
     s.coupon_param.length === d.coupon_param.length &&
     s.coupon_param.every((k, i) => k === d.coupon_param[i])
   );
@@ -520,9 +555,12 @@ export function readStoredCheckoutSettings(raw: unknown): CheckoutSettings {
     if (raw.external_focus === true) out.external_focus = true;
     const returnLabel = readStoredLabels(raw.return_label);
     if (returnLabel) out.return_label = returnLabel;
+    if (raw.focus_product_layout === 'goods')
+      out.focus_product_layout = 'goods';
   }
   if (raw.no_customer_accounts === true) out.no_customer_accounts = true;
   if (raw.show_shipping_early === true) out.show_shipping_early = true;
+  if (raw.checkout_legal_links === true) out.checkout_legal_links = true;
   if (raw.checkout_badge === 'swish' || raw.checkout_badge === 'none')
     out.checkout_badge = raw.checkout_badge;
   const note = readStoredLabels(raw.checkout_note);
