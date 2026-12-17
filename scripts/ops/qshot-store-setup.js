@@ -694,4 +694,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { main, COLORS, themeNext, returnWanted, settingsDiff, packOffers, policiesWanted, parseCredentials, verify, CHECKOUT };
+module.exports = { main, createClient, COLORS, themeNext, returnWanted, settingsDiff, packOffers, policiesWanted, parseCredentials, verify, CHECKOUT };

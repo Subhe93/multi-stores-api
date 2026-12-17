@@ -13,7 +13,21 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const STORE_SLUG = 'qshot';
+const REAL_STORE_SLUG = 'qshot';
+const TEST_STORE_SLUG = 'qshot-test';
+
+/**
+ * Store the scripts work on: `qshot`, or the separate trial store when the
+ * run sets QSHOT_STORE_SLUG=qshot-test. The catalogue must name the same
+ * slug, so trial values can never reach the real store or the other way.
+ */
+function resolveStoreSlug(env) {
+  const slug = env.QSHOT_STORE_SLUG || REAL_STORE_SLUG;
+  if (slug !== REAL_STORE_SLUG && slug !== TEST_STORE_SLUG) throw new Error(`QSHOT_STORE_SLUG must be ${REAL_STORE_SLUG} or ${TEST_STORE_SLUG}`);
+  return slug;
+}
+
+const STORE_SLUG = resolveStoreSlug(process.env);
 const LOCALES = ['en', 'ar'];
 const PRIMARY_LOCALE = 'en';
 const SKU_PREFIX = 'QSHOT-';
@@ -531,6 +545,8 @@ function composeDescription(catalog, product, locale) {
 
 module.exports = {
   STORE_SLUG,
+  TEST_STORE_SLUG,
+  resolveStoreSlug,
   LOCALES,
   PRIMARY_LOCALE,
   NONE,
