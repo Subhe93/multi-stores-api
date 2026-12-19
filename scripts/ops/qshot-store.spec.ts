@@ -963,6 +963,164 @@ describe('qshot store scripts', () => {
       });
     });
 
+    it('turns a percentage into a percentage offer and checks whole cents', () => {
+      const c = fullCatalog();
+      c.products[0].price = 144;
+      c.products[0].quantity_offers = [
+        { quantity: 10, percent: 15, title: c.products[0].quantity_offers[0].title },
+        { quantity: 5, percent: 10, title: c.products[0].quantity_offers[0].title },
+      ];
+      expect(lib.validateCatalog(c, { phase: 'catalog' }).problems).toEqual([]);
+      expect(
+        (setup.packOffers(c.products[0]) as Any[]).map((o) => [
+          o.quantity,
+          o.discount_type,
+          o.discount_value,
+        ]),
+      ).toEqual([
+        [5, 'PERCENTAGE', 10],
+        [10, 'PERCENTAGE', 15],
+      ]);
+      c.products[0].price = 99.9;
+      expect(
+        lib.validateCatalog(c, { phase: 'catalog' }).problems.join('\n'),
+      ).toContain('not a whole cent per unit');
+      c.products[0].price = 144;
+      c.products[0].quantity_offers[0].pack_price = 1000;
+      expect(
+        lib.validateCatalog(c, { phase: 'catalog' }).problems.join('\n'),
+      ).toContain('percent or pack_price, not both');
+      c.products[0].quantity_offers = [
+        { quantity: 5, percent: 100, title: c.products[0].quantity_offers[1].title },
+      ];
+      expect(
+        lib.validateCatalog(c, { phase: 'catalog' }).problems.join('\n'),
+      ).toContain('percent must be above 0 and below 100');
+    });
+
+    it('prices: changes a simple product once and never a product with variants', async () => {
+      const rows: Any = {
+        p1: { id: 'p1', base_price: '49.90', compare_at_price: '59.90' },
+        p2: { id: 'p2', base_price: '1.00', compare_at_price: null },
+      };
+      const calls: Any[] = [];
+      const answer = (data: Any) =>
+        new Response(JSON.stringify({ success: true, data }), { status: 200 });
+      const api = {
+        fetch: (url: string, init: Any) => {
+          const path = url.replace('http://localhost:3001/api', '');
+          const body = init.body ? JSON.parse(init.body) : undefined;
+          calls.push({ method: init.method, path, body });
+          if (path === '/auth/login')
+            return Promise.resolve(answer({ access_token: 'tok-123' }));
+          if (path === '/stores/my/store')
+            return Promise.resolve(answer({ id: 's1', slug: 'qshot' }));
+          if (path.startsWith('/products/mine'))
+            return Promise.resolve(
+              answer([
+                { id: 'p1', translations: [{ slug: 'metal-card' }] },
+                { id: 'p2', translations: [{ slug: 'plastic-card' }] },
+              ]),
+            );
+          const one = /^\/products\/(p\d)$/.exec(path);
+          if (one && init.method === 'PUT') {
+            Object.assign(rows[one[1]], body);
+            return Promise.resolve(answer(rows[one[1]]));
+          }
+          if (one) return Promise.resolve(answer(rows[one[1]]));
+          return Promise.resolve(new Response('no route', { status: 404 }));
+        },
+      };
+      const writes = () =>
+        calls.filter((c) => c.method !== 'GET' && c.path !== '/auth/login');
+      await run(api, '--only=prices');
+      expect(writes()).toEqual([]);
+      await run(api, '--only=prices', '--apply');
+      expect(writes()).toEqual([
+        {
+          method: 'PUT',
+          path: '/products/p1',
+          body: { base_price: 99.9, compare_at_price: null },
+        },
+      ]);
+      await run(api, '--only=prices', '--apply');
+      expect(writes()).toHaveLength(1);
+      expect(out.join('\n')).toContain('plastic-card: has variants, kept');
+    });
+
+    it('transit and policies: change what differs once, then skip', async () => {
+      const catalog = fullCatalog();
+      const store: Any = {
+        id: 's1',
+        slug: 'qshot',
+        merchant_policies: { handling: { min_days: 9, max_days: 9 } },
+      };
+      const methods: Any = {};
+      const profile = {
+        id: 'sp1',
+        name: catalog.shipping.profile_name,
+        zones: catalog.shipping.zones.map((z: Any, i: number) => ({
+          id: `z${i}`,
+          countries: [...z.countries].reverse(),
+          methods: z.methods.map((m: Any, j: number) => {
+            const row = {
+              id: `m${i}${j}`,
+              base_cost: m.cost.toFixed(2),
+              estimated_days_min: m.transit_days_min,
+              estimated_days_max: m.transit_days_max,
+            };
+            methods[row.id] = row;
+            return row;
+          }),
+        })),
+      };
+      methods.m00.estimated_days_max = 30;
+      const calls: Any[] = [];
+      const answer = (data: Any) =>
+        new Response(JSON.stringify({ success: true, data }), { status: 200 });
+      const api = {
+        fetch: (url: string, init: Any) => {
+          const path = url.replace('http://localhost:3001/api', '');
+          const body = init.body ? JSON.parse(init.body) : undefined;
+          calls.push({ method: init.method, path, body });
+          if (path === '/auth/login')
+            return Promise.resolve(answer({ access_token: 'tok-123' }));
+          if (path === '/stores/my/store') return Promise.resolve(answer(store));
+          if (path === '/shipping/profiles')
+            return Promise.resolve(answer([profile]));
+          const method = /^\/shipping\/methods\/(\w+)$/.exec(path);
+          if (method && init.method === 'PUT') {
+            Object.assign(methods[method[1]], body);
+            return Promise.resolve(answer(methods[method[1]]));
+          }
+          if (path === '/stores/my/merchant-policies') {
+            store.merchant_policies = validateMerchantPolicies(body);
+            return Promise.resolve(answer(store));
+          }
+          return Promise.resolve(new Response('no route', { status: 404 }));
+        },
+      };
+      const writes = () =>
+        calls.filter((c) => c.method !== 'GET' && c.path !== '/auth/login');
+      await runWith(catalog, api, '--only=transit,policies');
+      expect(writes()).toEqual([]);
+      await runWith(catalog, api, '--only=transit,policies', '--apply');
+      expect(writes().map((w) => [w.path, w.body])).toEqual([
+        [
+          '/shipping/methods/m00',
+          {
+            estimated_days_min: catalog.shipping.zones[0].methods[0]
+              .transit_days_min,
+            estimated_days_max: catalog.shipping.zones[0].methods[0]
+              .transit_days_max,
+          },
+        ],
+        ['/stores/my/merchant-policies', setup.policiesWanted(catalog)],
+      ]);
+      await runWith(catalog, api, '--only=transit,policies', '--apply');
+      expect(writes()).toHaveLength(2);
+    });
+
     it('builds policies the API accepts', () => {
       const want = setup.policiesWanted(fullCatalog());
       expect(validateMerchantPolicies(want)).toEqual(want);

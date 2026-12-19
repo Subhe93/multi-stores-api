@@ -442,7 +442,15 @@ function checkProduct(p, c, collections, f) {
         if (!isObj(o) || !isCount(o.quantity, 2, 9999) || seen.has(o.quantity)) f.problem(`${id}: quantity_offers`, 'each pack needs its own quantity of 2 or more');
         else {
           seen.add(o.quantity);
-          if (currencyPrice(p.price) && !(isMoney(o.pack_price) && o.pack_price > 0 && cents(o.pack_price) < cents(p.price) * o.quantity)) {
+          if (o.percent !== undefined) {
+            // A percentage follows a later price change; a pack price does not.
+            if (o.pack_price !== undefined) f.problem(`${id}: pack of ${o.quantity}`, 'give percent or pack_price, not both');
+            else if (!(isMoney(o.percent) && o.percent > 0 && o.percent < 100)) f.problem(`${id}: pack of ${o.quantity}`, 'percent must be above 0 and below 100 with at most two decimals');
+            else if (currencyPrice(p.price) && (cents(p.price) * (10000 - cents(o.percent))) % 10000 !== 0) {
+              // Orders store a unit price with two decimals.
+              f.problem(`${id}: pack of ${o.quantity}`, `${o.percent}% off ${p.price} is not a whole cent per unit, so the order total would differ from the page by some cents`);
+            }
+          } else if (currencyPrice(p.price) && !(isMoney(o.pack_price) && o.pack_price > 0 && cents(o.pack_price) < cents(p.price) * o.quantity)) {
             f.problem(`${id}: pack of ${o.quantity}`, 'pack_price must be above 0 and below the single price times the quantity');
           } else if (currencyPrice(p.price) && cents(o.pack_price) % o.quantity !== 0) {
             // Orders store a unit price with two decimals: a pack of 3 for 50.00

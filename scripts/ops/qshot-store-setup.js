@@ -16,8 +16,13 @@
  *             look. A new or changed site URL needs the owner password again
  *             (and --totp-code with 2FA): sent in that request only.
  *   images    images with alt text (en + ar) for products without an image.
+ *   prices    price and former price of products without variants, when they
+ *             differ from the catalogue. Variant prices are never changed.
  *   packs     quantity offers of the catalogue (one bundle per product).
- *   policies  handling days and return policies, only when the store has none.
+ *   transit   delivery days of the shipping methods (matched by zone
+ *             countries and cost), when they differ from the catalogue.
+ *   policies  handling days and return policies, when they differ from the
+ *             catalogue.
  *   legal     terms, returns, privacy and shipping pages as DRAFTS from the
  *             platform templates. With --publish-legal all four are published
  *             instead: the drafts must exist, approvals.legal_texts must be
@@ -89,7 +94,7 @@ const LEGAL_TEMPLATE_COUNTRY = 'SE';
 const LABEL_MAX = 60;
 const UPLOAD_MAX_BYTES = 50 * 1024 * 1024;
 const MIME = { '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
-const STEP_NAMES = ['trader', 'theme', 'logo', 'settings', 'return', 'images', 'packs', 'policies', 'legal', 'verify'];
+const STEP_NAMES = ['trader', 'theme', 'logo', 'settings', 'return', 'images', 'prices', 'packs', 'transit', 'policies', 'legal', 'verify'];
 
 const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
 const show = (v) => (v === undefined || v === null || v === '' ? '(none)' : typeof v === 'object' ? JSON.stringify(v) : String(v));
@@ -231,8 +236,9 @@ function packOffers(product) {
     .sort((a, b) => a.quantity - b.quantity)
     .map((o, i) => ({
       quantity: o.quantity,
-      discount_type: 'FIXED',
-      discount_value: (cents(product.price) * o.quantity - cents(o.pack_price)) / 100,
+      ...(o.percent !== undefined
+        ? { discount_type: 'PERCENTAGE', discount_value: o.percent }
+        : { discount_type: 'FIXED', discount_value: (cents(product.price) * o.quantity - cents(o.pack_price)) / 100 }),
       sort_order: i,
       translations: LOCALES.map((locale) => ({ locale, title: o.title[locale] })),
     }));
@@ -429,6 +435,42 @@ function createSteps(x) {
       };
     },
 
+    async prices() {
+      const { undecided, rows } = await publishedRows();
+      if (undecided.length) return blocked(...undecided);
+      const invalid = lib.validateCatalog(catalog, { phase: 'catalog' }).problems.filter((m) => /: (price|compare_at_price)/.test(m));
+      if (invalid.length) return blocked(...invalid);
+      const lines = [];
+      const todo = [];
+      for (const { p, row } of rows) {
+        if (Array.isArray(p.variants) && p.variants.length) {
+          lines.push(`${p.slug}: has variants, kept`);
+          continue;
+        }
+        const stored = await client.get(`/products/${row.id}`);
+        const former = stored.compare_at_price === null || stored.compare_at_price === undefined ? null : Number(stored.compare_at_price);
+        const wantFormer = p.compare_at_price === NONE ? null : p.compare_at_price;
+        const priceSame = cents(stored.base_price) === cents(p.price);
+        const formerSame = former === null || wantFormer === null ? former === wantFormer : cents(former) === cents(wantFormer);
+        if (priceSame && formerSame) {
+          lines.push(`${p.slug}: price as wanted`);
+          continue;
+        }
+        if (!priceSame) lines.push(`${p.slug}: CHANGE price ${show(stored.base_price)} -> ${p.price}`);
+        if (!formerSame) lines.push(`${p.slug}: CHANGE former price ${show(former)} -> ${show(wantFormer)}`);
+        todo.push({ id: row.id, slug: p.slug, before: { base_price: stored.base_price, compare_at_price: former }, body: { base_price: p.price, compare_at_price: wantFormer } });
+      }
+      if (!todo.length) return skip(...lines, 'nothing to change');
+      return {
+        change: true,
+        lines,
+        before: { prices: todo.map((t) => ({ id: t.id, slug: t.slug, ...t.before })) },
+        async apply() {
+          for (const t of todo) await client.put(`/products/${t.id}`, t.body);
+        },
+      };
+    },
+
     async packs() {
       const { undecided, rows } = await publishedRows();
       if (undecided.length) return blocked(...undecided);
@@ -446,7 +488,7 @@ function createSteps(x) {
           lines.push(`${p.slug}: has an offer, kept${equal ? '' : ' (DIFFERS from the catalogue)'}`);
         } else if (p.quantity_offers.length) {
           todo.push({ p, row });
-          lines.push(`${p.slug}: CREATE packs ${p.quantity_offers.map((o) => `${o.quantity} for ${o.pack_price}`).join(', ')}`);
+          lines.push(`${p.slug}: CREATE packs ${p.quantity_offers.map((o) => (o.percent !== undefined ? `${o.quantity} at ${o.percent}% off` : `${o.quantity} for ${o.pack_price}`)).join(', ')}`);
         }
       }
       if (!todo.length) return skip(...lines, 'nothing to create');
@@ -467,6 +509,46 @@ function createSteps(x) {
       };
     },
 
+    async transit() {
+      const zones = catalog.shipping?.zones;
+      if (!Array.isArray(zones)) return blocked(open('shipping.zones', 'I5'));
+      const profiles = (await client.get('/shipping/profiles')) || [];
+      const profile = profiles.find((x) => x.name === catalog.shipping.profile_name) || (profiles.length === 1 ? profiles[0] : null);
+      if (!profile) return blocked(`shipping profile "${catalog.shipping.profile_name}" is not in the store: run qshot-store-create.js first`);
+      const countriesKey = (list) => [...(list || [])].sort().join();
+      const lines = [];
+      const todo = [];
+      for (const z of zones) {
+        const zone = (profile.zones || []).find((x) => countriesKey(x.countries) === countriesKey(z.countries));
+        if (!zone) return blocked(`zone ${z.name}: no store zone with the same countries (not changed)`);
+        for (const m of z.methods) {
+          const hits = (zone.methods || []).filter((x) => cents(x.base_cost) === cents(m.cost));
+          if (hits.length !== 1) return blocked(`zone ${z.name}: ${hits.length} store methods cost ${m.cost}, expected one (not changed)`);
+          const [stored] = hits;
+          const label = `${z.name} / ${m.name[PRIMARY_LOCALE]}`;
+          if (stored.estimated_days_min === m.transit_days_min && stored.estimated_days_max === m.transit_days_max) {
+            lines.push(`${label}: transit days as wanted`);
+            continue;
+          }
+          lines.push(`${label}: CHANGE transit days ${show(stored.estimated_days_min)}-${show(stored.estimated_days_max)} -> ${m.transit_days_min}-${m.transit_days_max}`);
+          todo.push({
+            id: stored.id,
+            before: { estimated_days_min: stored.estimated_days_min ?? null, estimated_days_max: stored.estimated_days_max ?? null },
+            body: { estimated_days_min: m.transit_days_min, estimated_days_max: m.transit_days_max },
+          });
+        }
+      }
+      if (!todo.length) return skip(...lines, 'nothing to change');
+      return {
+        change: true,
+        lines,
+        before: { methods: todo.map((t) => ({ id: t.id, ...t.before })) },
+        async apply() {
+          for (const t of todo) await client.put(`/shipping/methods/${t.id}`, t.body);
+        },
+      };
+    },
+
     async policies() {
       const s = catalog.shipping || {};
       const r = catalog.returns || {};
@@ -481,12 +563,12 @@ function createSteps(x) {
       }
       const want = policiesWanted(catalog);
       const store = await client.get(storeUrl);
-      if (store.merchant_policies) return skip(`the store has policies, kept${same(store.merchant_policies, want) ? '' : ' (DIFFER from the catalogue)'}`);
-      if (!Object.keys(want).length) return skip('decided: nothing');
+      if (!Object.keys(want).length) return skip(store.merchant_policies ? 'the store has policies and the catalogue decides none, kept' : 'decided: nothing');
+      if (store.merchant_policies && same(store.merchant_policies, want)) return skip('merchant policies as wanted');
       return {
         change: true,
-        lines: [`merchant policies: (none) -> ${JSON.stringify(want)}`],
-        before: { merchant_policies: null },
+        lines: [`merchant policies: ${show(store.merchant_policies)} -> ${JSON.stringify(want)}`],
+        before: { merchant_policies: store.merchant_policies ?? null },
         apply: () => client.put('/stores/my/merchant-policies', want),
       };
     },
