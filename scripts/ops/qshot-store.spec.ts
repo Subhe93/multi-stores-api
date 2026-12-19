@@ -1121,6 +1121,59 @@ describe('qshot store scripts', () => {
       expect(writes()).toHaveLength(2);
     });
 
+    it('packs: renames the offers of an equal bundle once', async () => {
+      const catalog = fullCatalog();
+      const wanted = setup.packOffers(catalog.products[0]) as Any[];
+      const bundle: Any = {
+        id: 'b1',
+        products: [{ product_id: 'p1' }],
+        offers: wanted.map((o) => ({
+          ...o,
+          discount_value: String(o.discount_value),
+          translations: o.translations.map((t: Any) => ({
+            ...t,
+            title: `${t.title} old`,
+          })),
+        })),
+      };
+      const calls: Any[] = [];
+      const answer = (data: Any) =>
+        new Response(JSON.stringify({ success: true, data }), { status: 200 });
+      const api = {
+        fetch: (url: string, init: Any) => {
+          const path = url.replace('http://localhost:3001/api', '');
+          const body = init.body ? JSON.parse(init.body) : undefined;
+          calls.push({ method: init.method, path, body });
+          if (path === '/auth/login')
+            return Promise.resolve(answer({ access_token: 'tok-123' }));
+          if (path === '/stores/my/store')
+            return Promise.resolve(answer({ id: 's1', slug: 'qshot' }));
+          if (path.startsWith('/products/mine'))
+            return Promise.resolve(
+              answer([{ id: 'p1', translations: [{ slug: 'metal-card' }] }]),
+            );
+          if (path.startsWith('/bundles?'))
+            return Promise.resolve(answer({ data: [bundle] }));
+          if (path === '/bundles/b1' && init.method === 'PUT') {
+            bundle.offers = body.offers;
+            return Promise.resolve(answer(bundle));
+          }
+          return Promise.resolve(new Response('no route', { status: 404 }));
+        },
+      };
+      catalog.products = [catalog.products[0]];
+      const writes = () =>
+        calls.filter((c) => c.method !== 'GET' && c.path !== '/auth/login');
+      await runWith(catalog, api, '--only=packs');
+      expect(writes()).toEqual([]);
+      await runWith(catalog, api, '--only=packs', '--apply');
+      expect(writes()).toEqual([
+        { method: 'PUT', path: '/bundles/b1', body: { offers: wanted } },
+      ]);
+      await runWith(catalog, api, '--only=packs', '--apply');
+      expect(writes()).toHaveLength(1);
+    });
+
     it('builds policies the API accepts', () => {
       const want = setup.policiesWanted(fullCatalog());
       expect(validateMerchantPolicies(want)).toEqual(want);

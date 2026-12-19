@@ -244,6 +244,13 @@ function packOffers(product) {
     }));
 }
 
+const titlesKey = (offers) =>
+  JSON.stringify(
+    [...(offers || [])]
+      .sort((a, b) => a.quantity - b.quantity)
+      .map((o) => LOCALES.map((l) => (o.translations || []).find((t) => t.locale === l)?.title ?? null)),
+  );
+
 const offersKey = (offers) =>
   JSON.stringify((offers || []).map((o) => [o.quantity, o.discount_type, cents(o.discount_value)]).sort((a, b) => a[0] - b[0]));
 
@@ -481,22 +488,33 @@ function createSteps(x) {
       const bundles = (await client.get('/bundles?limit=100'))?.data || [];
       const lines = [];
       const todo = [];
+      const retitle = [];
       for (const { p, row } of rows) {
         const found = bundles.find((b) => (b.products || []).some((bp) => bp.product_id === row.id));
         if (found) {
-          const equal = offersKey(found.offers) === offersKey(packOffers(p));
-          lines.push(`${p.slug}: has an offer, kept${equal ? '' : ' (DIFFERS from the catalogue)'}`);
+          const want = packOffers(p);
+          const equal = offersKey(found.offers) === offersKey(want);
+          if (equal && titlesKey(found.offers) !== titlesKey(want)) {
+            // Same discounts, other titles: the offers are replaced with the
+            // same values (cart and order lines keep their prices; their
+            // offer link is set to null by the schema).
+            retitle.push({ id: found.id, offers: want });
+            lines.push(`${p.slug}: CHANGE offer titles ${titlesKey(found.offers)} -> ${titlesKey(want)}`);
+          } else {
+            lines.push(`${p.slug}: has an offer, kept${equal ? '' : ' (DIFFERS from the catalogue)'}`);
+          }
         } else if (p.quantity_offers.length) {
           todo.push({ p, row });
           lines.push(`${p.slug}: CREATE packs ${p.quantity_offers.map((o) => (o.percent !== undefined ? `${o.quantity} at ${o.percent}% off` : `${o.quantity} for ${o.pack_price}`)).join(', ')}`);
         }
       }
-      if (!todo.length) return skip(...lines, 'nothing to create');
+      if (!todo.length && !retitle.length) return skip(...lines, 'nothing to create');
       return {
         change: true,
         lines,
         before: { bundles: bundles.map((b) => b.id) },
         async apply() {
+          for (const r of retitle) await client.put(`/bundles/${r.id}`, { offers: r.offers });
           for (const { p, row } of todo) {
             await client.post('/bundles', {
               status: 'ACTIVE',
