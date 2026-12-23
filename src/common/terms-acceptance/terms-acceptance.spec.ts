@@ -14,6 +14,7 @@ import {
   termsNotAccepted,
   withPublicTermsAcceptance,
   withoutTermsAcceptance,
+  termsContextMatches,
 } from './terms-acceptance';
 import { forBuyer } from '../../modules/orders/buyer-order-view';
 import { forGuest } from '../../modules/orders/guest-order-view';
@@ -308,5 +309,43 @@ it('termsNotAccepted is a 400 with the contract code', () => {
   expect(err.getResponse()).toEqual({
     code: 'CHECKOUT_TERMS_NOT_ACCEPTED',
     message: 'You must accept the purchase terms to place this order.',
+  });
+});
+
+describe('termsContextMatches', () => {
+  const base = 'https://shop.example.com';
+  const store = {
+    terms_url: '/legal/terms',
+    privacy_url: 'https://example.com/privacy',
+    refund_url: null,
+    terms_version: 'v2',
+  };
+  const snapshot = buildTermsContext({
+    settings: store,
+    storeBase: base,
+    locale: 'sv',
+    meta: { ip: '203.0.113.7', userAgent: 'UA' },
+  });
+
+  it('true for the settings the snapshot was built from, whatever the locale or visitor', () => {
+    expect(termsContextMatches(snapshot, store, base)).toBe(true);
+    expect(termsContextMatches(snapshot, store, `${base}/`)).toBe(true);
+  });
+
+  it.each([
+    ['terms_url', '/legal/terms-2'],
+    ['privacy_url', 'https://example.com/privacy-2'],
+    ['refund_url', '/legal/refund'],
+    ['terms_version', 'v3'],
+  ])('false when %s changed', (key, value) => {
+    expect(
+      termsContextMatches(snapshot, { ...store, [key]: value }, base),
+    ).toBe(false);
+  });
+
+  it('false when a relative link now resolves on another store base', () => {
+    expect(termsContextMatches(snapshot, store, 'https://other.example')).toBe(
+      false,
+    );
   });
 });

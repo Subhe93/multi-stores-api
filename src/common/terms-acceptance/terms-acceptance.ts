@@ -139,6 +139,27 @@ export function buildTermsContext(input: TermsContextInput): TermsContext {
   };
 }
 
+/**
+ * True while a session snapshot still describes what the store asks for
+ * now: the same resolved links and the same version. Locale, text, IP and
+ * user agent are left out on purpose, they belong to the visit.
+ */
+export function termsContextMatches(
+  context: TermsContext,
+  settings: TermsCheckboxSettings,
+  storeBase: string,
+): boolean {
+  return (
+    context.terms_url === resolveTermsLink(settings.terms_url, storeBase) &&
+    context.privacy_url === resolveTermsLink(settings.privacy_url, storeBase) &&
+    context.refund_url ===
+      (settings.refund_url
+        ? resolveTermsLink(settings.refund_url, storeBase)
+        : null) &&
+    context.terms_version === settings.terms_version
+  );
+}
+
 /** The value stored on the order for an acceptance given now. */
 export function buildTermsAcceptance(
   input: TermsContextInput & { source: TermsAcceptanceSource; now?: Date },

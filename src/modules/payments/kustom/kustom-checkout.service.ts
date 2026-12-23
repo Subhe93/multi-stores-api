@@ -101,6 +101,7 @@ import {
   kustomTermsReported,
   readTermsContext,
   termsAcceptanceFromContext,
+  termsContextMatches,
 } from '../../../common/terms-acceptance/terms-acceptance';
 import {
   orderLineRequiresShipping,
@@ -449,6 +450,37 @@ export class KustomCheckoutService {
       code: 'KUSTOM_SESSION_ORDERED',
       message: 'This checkout session has already been completed.',
     });
+  }
+
+  /**
+   * 409 like `orderedConflict`: the storefront treats every 404 / 409 / 410
+   * on a resync as "drop the stored session and create a new one".
+   */
+  private termsChangedConflict(): ConflictException {
+    return new ConflictException({
+      code: 'KUSTOM_SESSION_TERMS_CHANGED',
+      message: 'The purchase terms of this store changed. Please start again.',
+    });
+  }
+
+  /**
+   * Terms checkbox (M190): true when the store requires the checkbox now
+   * and the session has no snapshot, or one with other links / version.
+   * Always false for a store with the setting off.
+   */
+  private termsOutdated(
+    ctx: StoreContext,
+    session: Pick<Session, 'terms_context'>,
+    bases: { storefrontBase: string },
+  ): boolean {
+    if (!ctx.termsCheckbox) return false;
+    const snapshot = readTermsContext(session.terms_context);
+    if (!snapshot) return true;
+    return !termsContextMatches(
+      snapshot,
+      ctx.termsCheckbox,
+      resolveStoreBase(bases.storefrontBase, ctx.slug, ctx.customDomain),
+    );
   }
 
   private async storeForSession(session: Session): Promise<StoreContext> {
@@ -1309,6 +1341,15 @@ export class KustomCheckoutService {
     const ctx = await this.storeForSession(session);
     const client = await this.clientFor(ctx);
     const bases = this.kustom.requirePublicUrls();
+    // Terms checkbox (M190): the iframe is built from the session snapshot,
+    // so an open session from before the store switched the checkbox on (or
+    // changed its links / version) cannot show today's checkbox. It is
+    // answered as a session that can no longer be edited and the storefront
+    // starts a fresh one. A pending order already passed validation with
+    // its own snapshot and is left alone.
+    if (session.status === 'open' && this.termsOutdated(ctx, session, bases)) {
+      throw this.termsChangedConflict();
+    }
 
     const data: Prisma.KustomCheckoutSessionUpdateInput = {};
     if (dto.items !== undefined) {

@@ -1,4 +1,4 @@
-import { BadRequestException, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { Prisma, StoreType } from '@prisma/client';
 import { KustomCheckoutService } from './kustom-checkout.service';
 import { KustomClient } from './kustom.client';
@@ -2068,7 +2068,11 @@ describe('KustomCheckoutService.createSession on a catalog store (gap F3)', () =
     const seen: { at: number; text: string }[] = [];
     const dump = (v: unknown) =>
       JSON.stringify(v, (k, x: unknown) =>
-        k === 'id' || k === 'token' || k === 'callback_token' || k === 'expires_at' || x instanceof Date
+        k === 'id' ||
+        k === 'token' ||
+        k === 'callback_token' ||
+        k === 'expires_at' ||
+        x instanceof Date
           ? 'X'
           : x,
       );
@@ -2111,7 +2115,8 @@ describe('KustomCheckoutService.createSession on a catalog store (gap F3)', () =
       status: 409,
       response: {
         code: 'STORE_CATALOG_MODE',
-        message: 'This store does not take orders. Please send a quote request.',
+        message:
+          'This store does not take orders. Please send a quote request.',
       },
     });
     expect(prisma.kustomCheckoutSession.create).not.toHaveBeenCalled();
@@ -2143,7 +2148,11 @@ describe('KustomCheckoutService.createSession on a catalog store (gap F3)', () =
       const res = await b.service.createSession(null, dto);
       return {
         calls: callsOf(
-          { prisma: b.prisma, orders: b.orders, kustom: b.kustom } as unknown as Record<string, unknown>,
+          {
+            prisma: b.prisma,
+            orders: b.orders,
+            kustom: b.kustom,
+          } as unknown as Record<string, unknown>,
           'x',
         ),
         kustomPayload: callsOf({ createCheckout: b.createCheckout }, 'k'),
@@ -2173,7 +2182,7 @@ describe('KustomCheckoutService terms checkbox (M190)', () => {
   const TERMS = {
     terms_url: 'https://mollstrands.se/kopvillkor',
     privacy_url: '/legal/privacy',
-    refund_url: null,
+    refund_url: null as string | null,
     terms_version: '2026-12',
   };
   const META = { ip: '203.0.113.7', userAgent: 'Mozilla/5.0 (X11)' };
@@ -2292,20 +2301,52 @@ describe('KustomCheckoutService terms checkbox (M190)', () => {
   });
 
   describe('updateSession', () => {
-    it('uses the session snapshot even after the store setting changed', async () => {
-      // The store now points to other links and a newer version.
+    const update = (b: ReturnType<typeof build>) =>
+      b.service.updateSession('sess-1', { token: 'sf-token', notes: 'x' });
+    /** The 409 the storefront answers by creating a fresh session. */
+    const expectStale = async (b: ReturnType<typeof build>) => {
+      const err: unknown = await update(b).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as ConflictException).getStatus()).toBe(409);
+      expect((err as ConflictException).getResponse()).toMatchObject({
+        code: 'KUSTOM_SESSION_TERMS_CHANGED',
+      });
+      expect(b.updateCheckout).not.toHaveBeenCalled();
+      expect(b.prisma.kustomCheckoutSession.update).not.toHaveBeenCalled();
+    };
+
+    it('setting on, session without a snapshot (opened before the switch): stale session, nothing sent to Kustom', async () => {
+      await expectStale(withTerms(build(null, { session: sessionRow() })));
+    });
+
+    it('snapshot with an outdated version: stale session', async () => {
+      await expectStale(
+        withTerms(
+          build(null, { session: sessionRow({ terms_context: SNAPSHOT }) }),
+          { ...TERMS, terms_version: '2027-01' },
+        ),
+      );
+    });
+
+    it.each([
+      ['terms link', { terms_url: 'https://mollstrands.se/nya-villkor' }],
+      ['privacy link', { privacy_url: '/legal/integritet' }],
+      ['refund link', { refund_url: '/legal/refund' }],
+    ])('snapshot with another %s: stale session', async (_name, change) => {
+      await expectStale(
+        withTerms(
+          build(null, { session: sessionRow({ terms_context: SNAPSHOT }) }),
+          { ...TERMS, ...change },
+        ),
+      );
+    });
+
+    it('matching snapshot: updated as before, with the checkbox of the snapshot', async () => {
       const b = withTerms(
         build(null, { session: sessionRow({ terms_context: SNAPSHOT }) }),
-        {
-          ...TERMS,
-          terms_url: 'https://mollstrands.se/nya-villkor',
-          terms_version: '2027-01',
-        },
       );
-      await b.service.updateSession('sess-1', {
-        token: 'sf-token',
-        notes: 'x',
-      });
+      await update(b);
+      expect(b.updateCheckout).toHaveBeenCalledTimes(1);
       const payload = b.updateCheckout.mock.calls[0][1] as {
         merchant_urls: { terms: string };
         options: { additional_checkboxes: { text: string }[] };
@@ -2319,23 +2360,29 @@ describe('KustomCheckoutService terms checkbox (M190)', () => {
       );
     });
 
-    it("a session without a snapshot keeps today's payload, also when the store switched the setting on meanwhile", async () => {
+    it("setting off: a session without a snapshot is updated with today's payload", async () => {
       const plain = build(null, { session: sessionRow() });
-      await plain.service.updateSession('sess-1', {
-        token: 'sf-token',
-        notes: 'x',
-      });
-      const later = withTerms(build(null, { session: sessionRow() }));
-      await later.service.updateSession('sess-1', {
-        token: 'sf-token',
-        notes: 'x',
-      });
-      expect(JSON.stringify(later.updateCheckout.mock.calls[0][1])).toBe(
+      await update(plain);
+      const off = withTerms(build(null, { session: sessionRow() }), null);
+      await update(off);
+      expect(JSON.stringify(off.updateCheckout.mock.calls[0][1])).toBe(
         JSON.stringify(plain.updateCheckout.mock.calls[0][1]),
       );
       expect(
         (plain.updateCheckout.mock.calls[0][1] as { options: object }).options,
       ).not.toHaveProperty('additional_checkboxes');
+    });
+
+    it('setting switched off meanwhile: the session keeps its snapshot checkbox', async () => {
+      const b = withTerms(
+        build(null, { session: sessionRow({ terms_context: SNAPSHOT }) }),
+        null,
+      );
+      await update(b);
+      const payload = b.updateCheckout.mock.calls[0][1] as {
+        options: { additional_checkboxes: unknown[] };
+      };
+      expect(payload.options.additional_checkboxes).toHaveLength(1);
     });
   });
 
