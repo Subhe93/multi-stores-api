@@ -147,6 +147,7 @@ import {
   type CartDisplayLine,
 } from './cart-display';
 import { CART_DISPLAY_MAX_LINES } from './dto/cart-display.dto';
+import { CART_FIELDS_MAX_LINES } from './dto/cart-fields.dto';
 import { sanitizeThemeSeo } from './theme-seo';
 
 /** The legacy freeform Store.theme_config JSON as getStore() reads it. */
@@ -287,6 +288,41 @@ export function withoutFeedFields<
   void _condition;
   void _excluded;
   return typeof brand === 'string' && brand ? { ...rest, brand } : rest;
+}
+
+/** One answer of POST /storefront/:slug/cart-fields (QShot hand-off). */
+export interface CartFieldsEntry {
+  product_id: string | null;
+  custom_product_id: string | null;
+  /** Product page slug in the request locale (fallback link); null if none. */
+  slug: string | null;
+  custom_fields: ReturnType<typeof shapeFieldsForStorefront>;
+  /** Creator-filled values (custom products); empty for own products. */
+  field_values: {
+    custom_field_id: string;
+    value: string | null;
+    file_url: string | null;
+  }[];
+  /** Personalization app on for this product (app form, server-validated). */
+  personalization_enabled: boolean;
+}
+
+/** Slug of a translation: request locale, its base, store primary, en, first. */
+export function pickSlug(
+  rows: readonly { locale: string; slug: string | null }[],
+  locale: string | null,
+  primary: string | null,
+): string | null {
+  const withSlug = rows.filter((r) => !!r.slug);
+  const base = locale ? locale.split(/[-_]/)[0].toLowerCase() : null;
+  const find = (l: string | null) =>
+    l
+      ? withSlug.find((r) => r.locale.toLowerCase() === l.toLowerCase())
+      : undefined;
+  return (
+    (find(locale) ?? find(base) ?? find(primary) ?? find('en') ?? withSlug[0])
+      ?.slug ?? null
+  );
 }
 
 /**
@@ -1190,6 +1226,125 @@ export class StorefrontService {
       store.language_config?.primary_locale ?? null,
     );
     return { items };
+  }
+
+  /**
+   * QShot hand-off: the personalization fields of cart lines (same shape as
+   * the product read: `custom_fields` via shapeFieldsForStorefront), so the
+   * cart can ask for values a line arrived without. Ids in, one entry per
+   * line out (same order); only published products of the store's creator
+   * answer, anything else is null. A custom product answers its base
+   * fields minus the creator-filled ones, plus those values (legacy shape).
+   */
+  async getCartFields(
+    slug: string,
+    dto: {
+      locale?: string;
+      lines: { product_id?: string; custom_product_id?: string }[];
+    },
+    viewer?: StorefrontViewer | null,
+  ): Promise<{ items: (CartFieldsEntry | null)[] }> {
+    const lines = (dto.lines ?? []).slice(0, CART_FIELDS_MAX_LINES);
+    const store = await this.prisma.store.findUnique({
+      where: { slug },
+      include: {
+        creator: true,
+        language_config: { select: { primary_locale: true } },
+      },
+    });
+    if (!store) throw this.storeNotFound();
+    if (!(await this.open(store, viewer)) || !store.creator) {
+      return { items: lines.map(() => null) };
+    }
+    const creatorId = store.creator.id;
+    const uniq = (ids: (string | null | undefined)[]) => [
+      ...new Set(ids.filter((id): id is string => !!id)),
+    ];
+    const productIds = uniq(
+      lines.filter((l) => !l.custom_product_id).map((l) => l.product_id),
+    );
+    const customIds = uniq(lines.map((l) => l.custom_product_id));
+    const fieldsInclude = {
+      include: { translations: true },
+      orderBy: [{ sort_order: 'asc' as const }, { id: 'asc' as const }],
+    };
+    const products = productIds.length
+      ? await this.prisma.product.findMany({
+          where: {
+            id: { in: productIds },
+            creator_id: creatorId,
+            status: 'PUBLISHED',
+          },
+          select: {
+            id: true,
+            variant_option_config: true,
+            translations: { select: { locale: true, slug: true } },
+            custom_fields: fieldsInclude,
+          },
+        })
+      : [];
+    const customProducts = customIds.length
+      ? await this.prisma.customProduct.findMany({
+          where: {
+            id: { in: customIds },
+            creator_id: creatorId,
+            status: 'PUBLISHED',
+          },
+          select: {
+            id: true,
+            translations: { select: { locale: true, slug: true } },
+            field_values: {
+              select: { custom_field_id: true, value: true, file_url: true },
+            },
+            product: { select: { custom_fields: fieldsInclude } },
+          },
+        })
+      : [];
+    const primary = store.language_config?.primary_locale ?? null;
+    const slugOf = (rows: { locale: string; slug: string | null }[]) =>
+      pickSlug(rows, dto.locale ?? null, primary);
+
+    const ownEntries = new Map<string, CartFieldsEntry>();
+    for (const p of products) {
+      const appOn = await this.personalizationOn(
+        store.id,
+        p.custom_fields as unknown as PFieldDef[],
+        p.variant_option_config,
+      );
+      ownEntries.set(p.id, {
+        product_id: p.id,
+        custom_product_id: null,
+        slug: slugOf(p.translations),
+        custom_fields: shapeFieldsForStorefront(p.custom_fields, appOn),
+        field_values: [],
+        personalization_enabled: appOn,
+      });
+    }
+    const customEntries = new Map<string, CartFieldsEntry>();
+    for (const c of customProducts) {
+      const prefilled = new Set(c.field_values.map((fv) => fv.custom_field_id));
+      customEntries.set(c.id, {
+        product_id: null,
+        custom_product_id: c.id,
+        slug: slugOf(c.translations),
+        // Custom products are always legacy (D2), like the product read.
+        custom_fields: shapeFieldsForStorefront(
+          c.product.custom_fields.filter((cf) => !prefilled.has(cf.id)),
+          false,
+        ),
+        field_values: c.field_values,
+        personalization_enabled: false,
+      });
+    }
+    return {
+      items: lines.map((l) =>
+        l.custom_product_id
+          ? (customEntries.get(l.custom_product_id) ?? null)
+          : l.product_id
+            ? (ownEntries.get(l.product_id) ?? null)
+            : null,
+      ),
+    };
   }
 
   // Lightweight read so the storefront can decide caching without pulling the

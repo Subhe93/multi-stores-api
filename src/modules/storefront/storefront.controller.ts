@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { CartDisplayDto } from './dto/cart-display.dto';
+import { CartFieldsDto } from './dto/cart-fields.dto';
 import { StorefrontService } from './storefront.service';
 import { isPreview } from '../markets/preview-query';
 import {
@@ -81,6 +82,21 @@ export class StorefrontController {
     @Body() dto: CartDisplayDto,
   ) {
     return this.storefrontService.getCartDisplay(slug, dto, viewer);
+  }
+
+  // QShot hand-off: field definitions of cart lines that still lack required
+  // personalization values, so the cart can ask for them (same budget as
+  // cart-display; the storefront calls it only for such lines).
+  @Post(':slug/cart-fields')
+  @HttpCode(200)
+  @SkipThrottle({ default: false })
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  getCartFields(
+    @Viewer() viewer: StorefrontViewer | null,
+    @Param('slug') slug: string,
+    @Body() dto: CartFieldsDto,
+  ) {
+    return this.storefrontService.getCartFields(slug, dto, viewer);
   }
 
   // Tiny endpoint the storefront reads to decide whether to cache this store.

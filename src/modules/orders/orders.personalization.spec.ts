@@ -735,3 +735,122 @@ describe('OrdersService booking rules (B1c, B2c)', () => {
     expect(unlimited.prisma.order.create).toHaveBeenCalled();
   });
 });
+
+// QShot hand-off: `allow_incomplete_personalization` lets a quote price a
+// line that only lacks required values (flagged per item); everything else
+// stays strict, and the order itself always rejects such a line.
+describe('OrdersService quote with allowIncomplete (QShot hand-off)', () => {
+  const lenient = (service: OrdersService, custom_fields: unknown) =>
+    service.quoteLines(
+      STORE_ID,
+      [{ product_id: 'p1', quantity: 2, custom_fields }],
+      { countryCode: 'SE', locale: 'sv', allowIncomplete: true },
+    );
+
+  it('prices the incomplete line and names the missing fields', async () => {
+    const { service } = build();
+    const q = await lenient(service, {});
+    expect(q.items).toHaveLength(1);
+    expect(q.items[0]).toMatchObject({
+      unit_price: 299,
+      total_price: 598,
+      personalization_incomplete: true,
+      missing_field_ids: [F_NAME],
+    });
+    expect(q.subtotal).toBe(598);
+  });
+
+  it('a complete line carries no incomplete keys (response shape unchanged)', async () => {
+    const { service } = build();
+    const q = await lenient(service, { [F_NAME]: 'ANNA' });
+    expect(q.items[0]).not.toHaveProperty('personalization_incomplete');
+    expect(q.items[0]).not.toHaveProperty('missing_field_ids');
+  });
+
+  it('other issues still reject the quote (invalid chars, length mismatch)', async () => {
+    const { service } = build();
+    const chars = await caught(lenient(service, { [F_NAME]: 'ANNA!' }));
+    expect(chars.code).toBe('CUSTOM_FIELD_INVALID_CHARS');
+    const mismatch = await caught(
+      lenient(service, { [F_NAME]: 'ANNA', [F_NAME2]: 'KARIN' }),
+    );
+    expect(mismatch.code).toBe('CUSTOM_FIELD_LENGTH_MISMATCH');
+    // A missing required field next to an invalid one: the invalid one wins.
+    const both = await caught(lenient(service, { [F_SIZE]: 'XL' }));
+    expect(both.code).toBe('CUSTOM_FIELD_INVALID_OPTION');
+  });
+
+  it('an invalid file value is still rejected', async () => {
+    const { service } = build({
+      fields: [
+        ...FIELDS,
+        {
+          id: '66666666-6666-4666-8666-666666666666',
+          product_id: 'p1',
+          name: 'logo',
+          type: 'FILE',
+          is_required: true,
+          options: null,
+          validation_rules: null,
+          linked_validation: null,
+          sort_order: 5,
+          translations: [],
+        },
+      ],
+    });
+    const body = await caught(
+      lenient(service, {
+        [F_NAME]: 'ANNA',
+        '66666666-6666-4666-8666-666666666666': 'https://evil.example/x.pdf',
+      }),
+    );
+    expect(body.code).toBe('CUSTOM_FIELD_INVALID_FILE');
+    // Missing (not invalid) file: priced and flagged.
+    const q = await lenient(service, { [F_NAME]: 'ANNA' });
+    expect(q.items[0].missing_field_ids).toEqual([
+      '66666666-6666-4666-8666-666666666666',
+    ]);
+  });
+
+  it('without the flag the quote stays strict (400 CUSTOM_FIELD_REQUIRED)', async () => {
+    const { service } = build();
+    const body = await caught(
+      service.quoteLines(
+        STORE_ID,
+        [{ product_id: 'p1', quantity: 1, custom_fields: {} }],
+        { countryCode: 'SE', locale: 'sv' },
+      ),
+    );
+    expect(body.code).toBe('CUSTOM_FIELD_REQUIRED');
+  });
+
+  it('quote(): the DTO flag reaches quoteLines; omitted it is strict', async () => {
+    const { service } = build();
+    const lines = [{ product_id: 'p1', quantity: 1, custom_fields: {} }];
+    const q = await service.quote(null, {
+      store_id: STORE_ID,
+      lines,
+      country_code: 'SE',
+      allow_incomplete_personalization: true,
+    });
+    expect(q.items[0].personalization_incomplete).toBe(true);
+    const body = await caught(
+      service.quote(null, { store_id: STORE_ID, lines, country_code: 'SE' }),
+    );
+    expect(body.code).toBe('CUSTOM_FIELD_REQUIRED');
+  });
+
+  it('create() rejects the same incomplete line (order stays strict)', async () => {
+    const { service, prisma } = build();
+    const body = await caught(
+      service.create('u1', DTO, {
+        lines: [{ product_id: 'p1', quantity: 1, custom_fields: {} }],
+      }),
+    );
+    expect(body).toMatchObject({
+      code: 'CUSTOM_FIELD_REQUIRED',
+      field_id: F_NAME,
+    });
+    expect(prisma.order.create).not.toHaveBeenCalled();
+  });
+});

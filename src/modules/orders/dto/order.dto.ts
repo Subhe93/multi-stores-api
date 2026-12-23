@@ -141,6 +141,15 @@ export class CreateOrderDto {
   @IsBoolean()
   expect_reverse_charge?: boolean;
 
+  // Terms-acceptance checkbox (M190): true when the shopper ticked the
+  // store's mandatory checkbox. Only the fact is sent; the links, the
+  // version and the text stored on the order come from the store settings.
+  // Ignored by a store without the checkbox; required (400
+  // CHECKOUT_TERMS_NOT_ACCEPTED) by a store with it.
+  @IsOptional()
+  @IsBoolean()
+  terms_accepted?: boolean;
+
   // Browser context for the server-side Meta Purchase event (Conversions
   // API): { fbp?, fbc?, source_url? }. Optional; the storefront sends it only
   // when the visitor allowed marketing tracking. Stored on the order together
@@ -333,6 +342,13 @@ export class QuoteOrderDto {
   @IsString()
   @MaxLength(32)
   vat_number?: string;
+
+  // QShot hand-off (external add-to-cart): price lines that only lack
+  // required personalization values and flag them per item, instead of
+  // rejecting the quote. Order creation stays strict.
+  @IsOptional()
+  @IsBoolean()
+  allow_incomplete_personalization?: boolean;
 }
 
 // ── Order trash (M69) ────────────────────────────────────────────────────────

@@ -28,6 +28,7 @@ import type {
   GuestOrderDto,
 } from './dto/guest-order.dto';
 import { forGuest } from './guest-order-view';
+import type { RequestMeta } from '../security/request-meta';
 
 /**
  * Store ids are lower-case UUIDs (`@default(uuid())`); used for the F2
@@ -83,6 +84,8 @@ export class GuestOrderService {
       ip?: string | null;
       preLiveViewer?: PreLiveViewerCheck;
       trackingContext?: TrackingContext | null;
+      /** IP / user agent of the request (terms acceptance, M190). */
+      requestMeta?: RequestMeta | null;
     } = {},
   ) {
     // Catalog mode, gap F2: a store in catalog mode refuses (409, the
@@ -149,6 +152,8 @@ export class GuestOrderService {
       ...(dto.expect_reverse_charge !== undefined
         ? { expect_reverse_charge: dto.expect_reverse_charge }
         : {}),
+      // Terms checkbox (M190): only the literal true is passed on.
+      ...(dto.terms_accepted === true ? { terms_accepted: true } : {}),
     };
     const order = await this.orders.create(userId, orderDto, {
       lines: dto.lines,
@@ -156,6 +161,7 @@ export class GuestOrderService {
       verifiedDesignIds: [...verified],
       ...(ctx.preLiveViewer ? { preLiveViewer: ctx.preLiveViewer } : {}),
       ...(ctx.trackingContext ? { trackingContext: ctx.trackingContext } : {}),
+      ...(ctx.requestMeta ? { requestMeta: ctx.requestMeta } : {}),
     });
 
     const token = await this.tokens.sign({

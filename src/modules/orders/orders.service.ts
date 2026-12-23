@@ -119,6 +119,17 @@ import {
 import { computeMarketplaceCommission } from './marketplace-commission';
 import { forBuyer } from './buyer-order-view';
 import {
+  ORDER_TERMS_ACCEPTANCE_OPT_IN,
+  buildTermsAcceptance,
+  publicTermsAcceptance,
+  termsNotAccepted,
+  type TermsAcceptance,
+} from '../../common/terms-acceptance/terms-acceptance';
+import {
+  termsCheckboxOf,
+  type TermsCheckboxSettings,
+} from '../stores/checkout-settings';
+import {
   INTERNAL_NOTE_CLEARED,
   INTERNAL_NOTE_MAX,
   INTERNAL_NOTE_TIMELINE_STATUS,
@@ -150,6 +161,7 @@ import {
   kustomCreatorSelect,
   type KustomCreatorFields,
 } from '../payments/kustom/kustom.eligibility';
+import { resolveStoreBase } from '../payments/kustom/kustom.mapper';
 import {
   type CartLineLike,
   type NormalizedCartLine,
@@ -307,6 +319,15 @@ interface OrderStoreContext extends TaxStoreFields {
    * The order is created with `is_test`.
    */
   preLiveTest: boolean;
+  /**
+   * Terms checkbox (M190): the store's enabled checkbox (links + version)
+   * and the store's own domain for relative links; null when the store does
+   * not require acceptance.
+   */
+  termsCheckbox: {
+    settings: TermsCheckboxSettings;
+    customDomain: string | null;
+  } | null;
 }
 
 /**
@@ -372,6 +393,12 @@ interface PricedLine {
    * variant) behind the line.
    */
   requiresShipping: boolean;
+  /**
+   * QShot hand-off: required fields an app line still lacks. Only filled
+   * when the caller allowed incomplete lines (quote with
+   * `allow_incomplete_personalization`); always empty for an order.
+   */
+  missingFieldIds: string[];
 }
 
 /** What priceLine() needs to evaluate a line's personalization (M4.1). */
@@ -385,6 +412,11 @@ interface LinePersonalizationInput {
   activeCache?: ActiveVariantsCache;
   /** M159: option labels per product, shared by every line of the order. */
   labelsCache?: OptionLabelsCache;
+  /**
+   * QShot hand-off (quote only): a line whose only problems are missing
+   * required values is priced instead of rejected. Never set by create().
+   */
+  allowIncomplete?: boolean;
 }
 
 /** M159: option display labels per `productId|locale` (one read each). */
@@ -434,6 +466,13 @@ export interface OrderQuoteItem {
    * (service / digital product). Absent = requires shipping.
    */
   requires_shipping?: false;
+  /**
+   * QShot hand-off: present (always `true`) only on a quote asked with
+   * `allow_incomplete_personalization` for a line that still lacks
+   * required values; `missing_field_ids` names them. The order rejects it.
+   */
+  personalization_incomplete?: true;
+  missing_field_ids?: string[];
 }
 
 /** Everything an order from these lines would carry, without creating it. */
@@ -536,6 +575,17 @@ export interface CreateOrderOptions {
    * server-side Meta Purchase event. Absent = the storefront sent none.
    */
   trackingContext?: TrackingContext | null;
+  /**
+   * Terms checkbox (M190): IP / user agent of the browser request, stored
+   * with the acceptance the request carries (`dto.terms_accepted`).
+   */
+  requestMeta?: RequestMeta | null;
+  /**
+   * Terms checkbox (M190): an acceptance the caller already established on
+   * the server (the Kustom validation callback, from the checkbox inside
+   * the iframe). Replaces `dto.terms_accepted`; stored as given.
+   */
+  termsAcceptance?: TermsAcceptance | null;
 }
 
 function deriveCommissionStatus(orderStatus: OrderStatus): CommissionStatus {
@@ -1372,6 +1422,9 @@ export class OrdersService implements OnModuleInit {
         cod_enabled: true,
         is_active: true,
         status: true,
+        // Terms checkbox (M190): the setting and the domain of its links.
+        checkout_settings: true,
+        custom_domain: true,
         language_config: { select: { primary_locale: true } },
         creator: { select: kustomCreatorSelect },
       },
@@ -1390,8 +1443,15 @@ export class OrdersService implements OnModuleInit {
       preLiveTest = await this.preLiveTestAllowed(orderStore, preLive);
       if (!preLiveTest) throw storeNotLive();
     }
-    const { language_config, status: _status, ...store } = orderStore;
+    const {
+      language_config,
+      status: _status,
+      checkout_settings: checkoutSettings,
+      custom_domain: customDomain,
+      ...store
+    } = orderStore;
     void _status;
+    const termsSettings = termsCheckboxOf(checkoutSettings);
     // Markets app: null when off (every pricing step below then runs the
     // pre-markets code); 404 for an unknown or draft key (draft allowed for
     // a preview quote).
@@ -1423,7 +1483,49 @@ export class OrdersService implements OnModuleInit {
       buyerType: resolvedBuyerType,
       personalizationEnabled,
       preLiveTest,
+      termsCheckbox: termsSettings
+        ? { settings: termsSettings, customDomain: customDomain ?? null }
+        : null,
     };
+  }
+
+  /**
+   * Terms checkbox (M190): what the order stores, or null for a store
+   * without the checkbox (then `dto.terms_accepted` is ignored and nothing
+   * is written). With it, the caller's server-side acceptance wins (Kustom
+   * validation); else the request must carry `terms_accepted: true`, and
+   * the links / version are read from the store settings now. Throws 400
+   * CHECKOUT_TERMS_NOT_ACCEPTED otherwise. Pure apart from the clock.
+   */
+  private resolveTermsAcceptance(
+    orderStore: OrderStoreContext,
+    dto: CreateOrderDto,
+    opts: CreateOrderOptions,
+  ): TermsAcceptance | null {
+    const checkbox = orderStore.termsCheckbox;
+    if (!checkbox) return null;
+    if (opts.termsAcceptance) return opts.termsAcceptance;
+    if (dto.terms_accepted !== true) throw termsNotAccepted();
+    const market = orderStore.market;
+    // The host the shopper ordered on (markets app), else the store's own
+    // domain, else the platform path: where a relative link is served.
+    const host = market
+      ? this.validatedHostname(market, orderStore.slug, dto.hostname)
+      : checkbox.customDomain;
+    return buildTermsAcceptance({
+      settings: checkbox.settings,
+      storeBase: resolveStoreBase(
+        this.config.get<string>('STOREFRONT_URL') || 'http://localhost:3003',
+        orderStore.slug,
+        host,
+      ),
+      locale:
+        (market ? marketOrderLocale(market, dto.locale) : null) ??
+        dto.locale ??
+        orderStore.primary_locale,
+      source: 'checkbox',
+      meta: opts.requestMeta ?? null,
+    });
   }
 
   /**
@@ -1805,6 +1907,7 @@ export class OrdersService implements OnModuleInit {
     // amount and added after the market price, before the bundle discount.
     let personalization: PResult | null = null;
     let personalizationAmount = 0;
+    let missingFieldIds: string[] = [];
     const appDefs = pz
       ? ((pz.ctx.allFields ?? pz.ctx.fields) as unknown as PFieldDef[])
       : [];
@@ -1851,7 +1954,19 @@ export class OrdersService implements OnModuleInit {
         });
         assertPriceEvaluated(personalization);
         if (!personalization.ok) {
-          throw personalizationInvalid(personalization.errors, pz.ref);
+          // Quote-only leniency: missing required values may pass (the
+          // order still rejects them); any other problem throws as before.
+          const onlyMissing =
+            pz.allowIncomplete === true &&
+            personalization.errors.every(
+              (e) => e.code === 'CUSTOM_FIELD_REQUIRED',
+            );
+          if (!onlyMissing) {
+            throw personalizationInvalid(personalization.errors, pz.ref);
+          }
+          missingFieldIds = [
+            ...new Set(personalization.errors.map((e) => e.field_id)),
+          ];
         }
         if (personalization.priceDeltaMinor > 0) {
           const delta = Number(personalization.priceDelta);
@@ -2008,6 +2123,7 @@ export class OrdersService implements OnModuleInit {
       labelsProductId,
       limit,
       requiresShipping,
+      missingFieldIds,
     };
   }
 
@@ -2541,6 +2657,13 @@ export class OrdersService implements OnModuleInit {
        * admin may quote a non-LIVE store that has a TEST own key.
        */
       preLiveViewer?: PreLiveViewerCheck;
+      /**
+       * QShot hand-off: price lines that only lack required personalization
+       * values and report them per item (`personalization_incomplete`,
+       * `missing_field_ids`). Only `POST /orders/quote` sets it; Kustom and
+       * create() stay strict.
+       */
+      allowIncomplete?: boolean;
     },
   ): Promise<OrderQuote> {
     const orderStore = await this.loadOrderStore(
@@ -2640,6 +2763,7 @@ export class OrdersService implements OnModuleInit {
                 locale: opts.locale,
                 ref,
                 activeCache,
+                ...(opts.allowIncomplete ? { allowIncomplete: true } : {}),
               },
           designer,
         );
@@ -2648,21 +2772,31 @@ export class OrdersService implements OnModuleInit {
         unavailable.push(unavailableEntry({ ...item, id: lineId ?? null }));
         continue;
       }
-      quotedValues.push({
-        ctx: fieldContexts[index],
+      // M4.0 lines: field rules here (app lines were checked in priceLine).
+      let missingFieldIds = priced.missingFieldIds;
+      let lineValues: NormalizedValues;
+      if (designer) lineValues = {};
+      else if (priced.personalization) {
         // M4.1: an app line's values come from the evaluator (priceLine).
-        values: designer
-          ? {}
-          : priced.personalization
-            ? (priced.personalization.values as NormalizedValues)
-            : this.core.assertLine(
-                item.custom_fields,
-                fieldContexts[index],
-                opts.locale,
-                ref,
-              ),
-        ref,
-      });
+        lineValues = priced.personalization.values as NormalizedValues;
+      } else if (opts.allowIncomplete) {
+        const checked = this.core.assertLineAllowMissing(
+          item.custom_fields,
+          fieldContexts[index],
+          opts.locale,
+          ref,
+        );
+        lineValues = checked.values;
+        missingFieldIds = checked.missingFieldIds;
+      } else {
+        lineValues = this.core.assertLine(
+          item.custom_fields,
+          fieldContexts[index],
+          opts.locale,
+          ref,
+        );
+      }
+      quotedValues.push({ ctx: fieldContexts[index], values: lineValues, ref });
       limitLines.push({ limit: priced.limit, quantity: item.quantity });
       const totalPrice = this.lineTotal(priced.unitPrice, item.quantity);
       unitLines.push({ unit_price: priced.unitPrice, quantity: item.quantity });
@@ -2689,6 +2823,13 @@ export class OrdersService implements OnModuleInit {
         ...(priced.requiresShipping
           ? {}
           : { requires_shipping: false as const }),
+        // Keys only on a hand-off line that still lacks required values.
+        ...(missingFieldIds.length
+          ? {
+              personalization_incomplete: true as const,
+              missing_field_ids: missingFieldIds,
+            }
+          : {}),
       });
       taxLines.push({
         amount: totalPrice,
@@ -2817,6 +2958,7 @@ export class OrdersService implements OnModuleInit {
       preview?: boolean;
       buyer_type?: string | null;
       vat_number?: string | null;
+      allow_incomplete_personalization?: boolean;
     },
     /** FIXES-1 item 4: X-Storefront-Viewer check (owner pre-live quote). */
     preLiveViewer?: PreLiveViewerCheck,
@@ -2864,6 +3006,9 @@ export class OrdersService implements OnModuleInit {
       vatNumber: dto.vat_number ?? null,
       userId,
       ...(preLiveViewer ? { preLiveViewer } : {}),
+      ...(dto.allow_incomplete_personalization === true
+        ? { allowIncomplete: true }
+        : {}),
     });
   }
 
@@ -3020,6 +3165,11 @@ export class OrdersService implements OnModuleInit {
     if (!marketAllowsMethod(orderStore.market, marketMethod)) {
       throw marketPaymentMethodNotAllowed(marketMethod);
     }
+
+    // Terms checkbox (M190): a store that requires acceptance takes no
+    // order without it, whatever the payment method. Checked on loaded data
+    // before any stock or coupon work; null for every other store.
+    const termsAcceptance = this.resolveTermsAcceptance(orderStore, dto, opts);
 
     const marketRows = orderStore.market
       ? await this.marketPricing.loadPricesForLines(orderStore.market, lines)
@@ -3634,6 +3784,12 @@ export class OrdersService implements OnModuleInit {
                     opts.trackingContext as unknown as Prisma.InputJsonValue,
                 }
               : {}),
+            ...(termsAcceptance
+              ? {
+                  terms_acceptance:
+                    termsAcceptance as unknown as Prisma.InputJsonValue,
+                }
+              : {}),
             ...marketColumns,
             ...b2bColumns,
             ...exemptColumns,
@@ -4242,8 +4398,9 @@ export class OrdersService implements OnModuleInit {
         market: this.marketRef,
       },
       // M187: the staff-only internal note is read here for the store owner
-      // and admins; every other reader loses it below.
-      omit: ORDER_INTERNAL_NOTE_OPT_IN,
+      // and admins; every other reader loses it below. M190: same for the
+      // terms acceptance (the buyer keeps a projection without IP).
+      omit: { ...ORDER_INTERNAL_NOTE_OPT_IN, ...ORDER_TERMS_ACCEPTANCE_OPT_IN },
     });
 
     if (!order)
@@ -4289,9 +4446,20 @@ export class OrdersService implements OnModuleInit {
       internal_note: _in,
       internal_note_updated_at: _ina,
       internal_note_updated_by: _inb,
+      terms_acceptance: termsAcceptanceRaw,
       payouts,
       ...safe
     } = order;
+    // M190: the full terms acceptance (IP, user agent, hash) goes to the
+    // owner of the order's store only (added with the note below). The
+    // buyer and a creator fulfilling a foreign store's order get the
+    // public projection, and only when the order has one, so orders
+    // without it keep their shape. A provider gets nothing.
+    const termsPublic = publicTermsAcceptance(termsAcceptanceRaw);
+    const termsView: { terms_acceptance?: unknown } =
+      termsPublic && role !== UserRole.PROVIDER
+        ? { terms_acceptance: termsPublic }
+        : {};
     void _in;
     void _ina;
     void _inb;
@@ -4310,6 +4478,7 @@ export class OrdersService implements OnModuleInit {
         order.internal_note_updated_at ?? null;
       noteView.internal_note_updated_by =
         order.internal_note_updated_by ?? null;
+      termsView.terms_acceptance = termsAcceptanceRaw ?? null;
     }
     // A creator without the note (fulfilling a line of a foreign store's
     // order) does not learn that one exists either: drop its timeline rows.
@@ -4365,6 +4534,7 @@ export class OrdersService implements OnModuleInit {
       const view = this.forCustomer(
         this.withItemImages({
           ...customerSafe,
+          ...termsView,
           customer,
           payouts: scopedPayouts,
           ...providerShare,
@@ -4393,6 +4563,7 @@ export class OrdersService implements OnModuleInit {
       if (!ownsStore) {
         return this.withItemImages({
           ...safe,
+          ...termsView,
           customer: { ...safe.customer, user: undefined },
           payouts: scopedPayouts,
         });
@@ -4401,6 +4572,7 @@ export class OrdersService implements OnModuleInit {
     return this.withItemImages({
       ...safe,
       ...noteView,
+      ...termsView,
       payouts: scopedPayouts,
     });
   }

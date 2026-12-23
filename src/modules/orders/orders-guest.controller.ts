@@ -57,6 +57,8 @@ export class OrdersGuestController {
     const trackingContext = buildTrackingContext(dto.tracking, meta);
     const placed = this.guestOrders.place(dto, {
       ip: meta.ip,
+      // Terms checkbox (M190): stored with the acceptance, only then.
+      ...(dto.terms_accepted === true ? { requestMeta: meta } : {}),
       ...(preLiveViewer ? { preLiveViewer } : {}),
       ...(trackingContext ? { trackingContext } : {}),
     });

@@ -74,6 +74,7 @@ import {
   expectedKustomAmount,
   kustomBuyerName,
   kustomCareOf,
+  resolveKustomLocale,
   resolveStoreBase,
   type KustomAddressInput,
   type KustomOrderItemInput,
@@ -91,6 +92,16 @@ import {
   CreateKustomCheckoutSessionDto,
   UpdateKustomCheckoutSessionDto,
 } from './dto/kustom-checkout.dto';
+import type { RequestMeta } from '../../security/request-meta';
+import {
+  TERMS_NOT_ACCEPTED_REASON,
+  buildTermsContext,
+  kustomTermsCheckbox,
+  kustomTermsChecked,
+  kustomTermsReported,
+  readTermsContext,
+  termsAcceptanceFromContext,
+} from '../../../common/terms-acceptance/terms-acceptance';
 import {
   orderLineRequiresShipping,
   orderRequiresShipping,
@@ -770,10 +781,14 @@ export class KustomCheckoutService {
 
   private mapperContext(
     ctx: StoreContext,
-    session: Pick<Session, 'id' | 'token' | 'callback_token'>,
+    session: Pick<Session, 'id' | 'token' | 'callback_token' | 'terms_context'>,
     bases: { storefrontBase: string; apiBase: string },
     allowedCustomerTypes?: KustomCustomerType[],
   ): KustomSessionMapperContext {
+    // Terms checkbox (M190): from the session's own snapshot only, never
+    // from the store settings of the moment, so create, every update and
+    // the validation describe the same checkbox. Null = today's payload.
+    const terms = readTermsContext(session.terms_context);
     return {
       storeSlug: ctx.slug,
       customDomain: ctx.customDomain,
@@ -787,6 +802,12 @@ export class KustomCheckoutService {
       // b2b app: present only for stores accepting company purchases, so
       // every other store's payload is byte-identical to today's.
       ...(allowedCustomerTypes ? { allowedCustomerTypes } : {}),
+      ...(terms
+        ? {
+            termsUrl: terms.terms_url,
+            termsCheckbox: kustomTermsCheckbox(terms),
+          }
+        : {}),
     };
   }
 
@@ -1024,6 +1045,8 @@ export class KustomCheckoutService {
     dto: CreateKustomCheckoutSessionDto,
     // Browser context of the request (Meta Conversions API), or null.
     trackingContext: TrackingContext | null = null,
+    // IP / user agent of the request, stored with the terms snapshot (M190).
+    requestMeta: RequestMeta | null = null,
   ) {
     let ctx = await this.kustom.loadStoreContextBySlug(dto.store_slug);
     if (!ctx) {
@@ -1125,6 +1148,23 @@ export class KustomCheckoutService {
       company,
     );
 
+    // Terms checkbox (M190): a store that requires acceptance snapshots its
+    // links, version and checkbox text now (in the language Kustom shows
+    // the iframe in) together with the browser's IP / user agent; Kustom's
+    // callbacks are server to server and carry neither. Null otherwise.
+    const termsContext = ctx.termsCheckbox
+      ? buildTermsContext({
+          settings: ctx.termsCheckbox,
+          storeBase: resolveStoreBase(
+            bases.storefrontBase,
+            ctx.slug,
+            ctx.customDomain,
+          ),
+          locale: resolveKustomLocale(ctx.primaryLocale, country),
+          meta: requestMeta,
+        })
+      : null;
+
     const session = await this.prisma.kustomCheckoutSession.create({
       data: {
         id: randomUUID(),
@@ -1152,6 +1192,11 @@ export class KustomCheckoutService {
         ...(vatValidation
           ? {
               vat_validation: vatValidation as unknown as Prisma.InputJsonValue,
+            }
+          : {}),
+        ...(termsContext
+          ? {
+              terms_context: termsContext as unknown as Prisma.InputJsonValue,
             }
           : {}),
         expires_at: new Date(Date.now() + SESSION_TTL_MS),
@@ -1750,6 +1795,35 @@ export class KustomCheckoutService {
     if (!marketAllowsMethod(ctx.market, 'kustom')) {
       return reject(PAYMENT_METHOD_UNAVAILABLE_REASON);
     }
+    // Terms checkbox (M190): when the store requires acceptance (or this
+    // session was opened with the checkbox), the purchase is approved only
+    // if the session has its snapshot AND Kustom reports our checkbox as
+    // ticked. A session opened before the setting was switched on has no
+    // snapshot: refused, and the storefront starts a fresh one. Checked
+    // before the claim, so no order is created. Nothing runs otherwise.
+    const termsContext = readTermsContext(session.terms_context);
+    if (ctx.termsCheckbox || termsContext) {
+      if (!termsContext) return reject(TERMS_NOT_ACCEPTED_REASON);
+      let ticked = kustomTermsChecked(body);
+      // A callback body that carries no checkbox state at all says nothing
+      // about our box: ask Kustom for the order itself (the documented
+      // place of `merchant_requested`) before refusing. A body that does
+      // report the checkboxes is final, and any read failure refuses.
+      if (!ticked && !kustomTermsReported(body) && session.kustom_order_id) {
+        try {
+          const client = await this.clientFor(ctx);
+          ticked = kustomTermsChecked(
+            await client.getCheckout(session.kustom_order_id),
+          );
+        } catch (err) {
+          this.logger.warn(
+            `Kustom session ${session.id}: terms checkbox state unreadable (${err instanceof Error ? err.message : String(err)})`,
+          );
+          ticked = false;
+        }
+      }
+      if (!ticked) return reject(TERMS_NOT_ACCEPTED_REASON);
+    }
 
     const claim = await this.prisma.kustomCheckoutSession.updateMany({
       where: {
@@ -1878,6 +1952,15 @@ export class KustomCheckoutService {
           // Kustom calls this callback server to server, so the browser
           // context is the one the session stored when it was created.
           trackingContext: readTrackingContext(session.tracking_context),
+          // Terms checkbox (M190): accepted inside the iframe, now.
+          ...(termsContext
+            ? {
+                termsAcceptance: termsAcceptanceFromContext(
+                  termsContext,
+                  'kustom',
+                ),
+              }
+            : {}),
         },
       );
       const order = created as { id: string; total: unknown; currency: string };

@@ -12,6 +12,7 @@ import {
   includedTaxMinor,
 } from '../../../common/money/tax.util';
 import type {
+  KustomAdditionalCheckbox,
   KustomAddress,
   KustomCheckoutPayload,
   KustomCheckoutUpdateResponse,
@@ -151,6 +152,11 @@ export interface KustomMapperContext {
   termsPath?: string | null;
   /** STOREFRONT_URL, no trailing slash needed. */
   storefrontBase: string;
+  /**
+   * Terms checkbox (M190): the absolute terms URL of the store's checkbox
+   * setting. Wins over `termsPath`; null/undefined leaves the URL as it was.
+   */
+  termsUrl?: string | null;
   /** PUBLIC_API_URL, no trailing slash needed. */
   apiBase: string;
   pushToken: string;
@@ -699,7 +705,8 @@ export function buildKustomMerchantUrls(
   return {
     // The store's own published terms page when it has one, else the
     // platform legal page every storefront mirrors under /legal/{slug}.
-    terms: `${base}${ctx.termsPath ?? PLATFORM_TERMS_PATH}`,
+    // M190: the terms URL of the store's checkbox setting wins over both.
+    terms: ctx.termsUrl || `${base}${ctx.termsPath ?? PLATFORM_TERMS_PATH}`,
     checkout: `${base}/checkout/kustom?orderId=${oid}`,
     confirmation: `${base}/checkout/kustom/confirmation?orderId=${oid}&kustom_order_id={checkout.order.id}`,
     push: `${api}/payments/kustom/push?order_id=${oid}&token=${token}&kustom_order_id={checkout.order.id}`,
@@ -774,6 +781,14 @@ export interface KustomSessionMapperContext {
   primaryLocale: string | null | undefined;
   /** Store terms page path (`/<slug>`); null/undefined → the platform page. */
   termsPath?: string | null;
+  /**
+   * Terms checkbox (M190), from the session's own snapshot: the absolute
+   * terms URL (wins over `termsPath`) and the required checkbox shown above
+   * the pay button. Both absent for a session without a snapshot, whose
+   * payload is then exactly what it always was.
+   */
+  termsUrl?: string | null;
+  termsCheckbox?: KustomAdditionalCheckbox | null;
   storefrontBase: string;
   apiBase: string;
   sessionId: string;
@@ -846,7 +861,7 @@ export function buildKustomSessionMerchantUrls(
   const callback = encodeURIComponent(ctx.callbackToken);
   const auth = `session_id=${sid}&token=${callback}`;
   return {
-    terms: `${base}${ctx.termsPath ?? PLATFORM_TERMS_PATH}`,
+    terms: ctx.termsUrl || `${base}${ctx.termsPath ?? PLATFORM_TERMS_PATH}`,
     checkout: `${base}/checkout?kustom_session=${sid}`,
     confirmation: `${base}/checkout/kustom/confirmation?session=${sid}&token=${token}&kustom_order_id={checkout.order.id}`,
     push: `${api}/push?${auth}&kustom_order_id={checkout.order.id}`,
@@ -939,6 +954,10 @@ export function buildKustomSessionPayload(
       // b2b app: absent without the app, so the payload stays identical.
       ...(ctx.allowedCustomerTypes
         ? { allowed_customer_types: ctx.allowedCustomerTypes }
+        : {}),
+      // Terms checkbox (M190): absent without a session snapshot.
+      ...(ctx.termsCheckbox
+        ? { additional_checkboxes: [ctx.termsCheckbox] }
         : {}),
     },
   };

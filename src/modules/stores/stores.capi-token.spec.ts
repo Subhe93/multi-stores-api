@@ -103,6 +103,8 @@ describe('global Prisma omit', () => {
         internal_note: true,
         internal_note_updated_at: true,
         internal_note_updated_by: true,
+        // M190: the terms acceptance holds the buyer's IP / user agent.
+        terms_acceptance: true,
       },
       productTranslation: { email_note: true },
       productImage: { alt_translations: true },

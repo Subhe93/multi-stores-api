@@ -231,6 +231,9 @@ export interface OrderConfirmationData extends EmailBrand {
   orderUrl?: string;
   itemsHtml?: string;
   itemsText?: string;
+  /** M190: pre-rendered, escaped terms-acceptance line; absent when none. */
+  termsHtml?: string;
+  termsText?: string;
 }
 
 export function orderConfirmationEmail(
@@ -255,14 +258,16 @@ export function orderConfirmationEmail(
        ${data.shippingLine ? `<p style="font-size:13px;color:#3f3f46;margin-bottom:4px;">${esc(data.shippingLine)}</p>` : ''}
        <p style="font-size:14px;color:#3f3f46;">Total: <strong>${esc(data.total)}</strong></p>
        ${taxRows(data, 'margin-top:-8px;')}
-       ${cta}`,
+       ${cta}${data.termsHtml ?? ''}`,
       data,
     ),
     text: `Thanks for your order!\n\nOrder ${data.orderNumber} has been placed. ${paymentLine}${itemsText}${
       data.shippingLine ? `\n${data.shippingLine}` : ''
     }\nTotal: ${data.total}${
       data.taxLine ? `\n${data.taxLine}` : ''
-    }${data.orderUrl ? `\n\nView your order: ${data.orderUrl}` : ''}`,
+    }${data.orderUrl ? `\n\nView your order: ${data.orderUrl}` : ''}${
+      data.termsText ?? ''
+    }`,
   };
 }
 

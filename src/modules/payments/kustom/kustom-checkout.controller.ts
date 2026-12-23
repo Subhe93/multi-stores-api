@@ -64,14 +64,14 @@ export class KustomCheckoutController {
   ) {
     // Optional `tracking` body field (Meta Conversions API): kept with the
     // client IP / user agent; null when the storefront sent none.
-    const trackingContext = buildTrackingContext(
-      dto.tracking,
-      requestMetaFrom(req),
-    );
+    const meta = requestMetaFrom(req);
+    const trackingContext = buildTrackingContext(dto.tracking, meta);
     const created = this.checkout.createSession(
       req.user?.id ?? null,
       dto,
       trackingContext,
+      // Stored with the session's terms snapshot (M190), nothing else.
+      meta,
     );
     // A/B experiments (M181): only with an `ab` body field, after the
     // session exists, never awaited. The answer is the untouched promise.

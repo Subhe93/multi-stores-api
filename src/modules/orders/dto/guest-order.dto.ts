@@ -177,6 +177,15 @@ export class GuestOrderDto {
   @IsBoolean()
   expect_reverse_charge?: boolean;
 
+  // Terms-acceptance checkbox (M190): true when the shopper ticked the
+  // store's mandatory checkbox. Only the fact is sent; the links, the
+  // version and the text stored on the order come from the store settings.
+  // Ignored by a store without the checkbox; required (400
+  // CHECKOUT_TERMS_NOT_ACCEPTED) by a store with it.
+  @IsOptional()
+  @IsBoolean()
+  terms_accepted?: boolean;
+
   @IsOptional()
   @ValidateNested()
   @Type(() => TrackingContextDto)

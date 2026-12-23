@@ -14,6 +14,11 @@ import { PrismaClient } from '@prisma/client';
  *     guests, emails, invoices and payment providers, so the columns are kept
  *     out of all of them; only the creator / admin order reads and the note
  *     endpoint opt in (ORDER_INTERNAL_NOTE_OPT_IN, order-internal-note.ts).
+ *   - Order.terms_acceptance (M190): what the shopper accepted at checkout,
+ *     with the IP and user agent of the request. Only the order detail read,
+ *     the Kustom session / confirmation reads and the confirmation email
+ *     opt in (ORDER_TERMS_ACCEPTANCE_OPT_IN, common/terms-acceptance/terms-acceptance.ts);
+ *     everyone but the store owner and admins gets the public projection.
  *   - ProductTranslation.email_note: the per-product order confirmation
  *     note (headless booking E2). Translations are read with
  *     `translations: true` by the storefront, cart, page builder and more,
@@ -44,6 +49,7 @@ export const PRISMA_GLOBAL_OMIT = {
     internal_note: true,
     internal_note_updated_at: true,
     internal_note_updated_by: true,
+    terms_acceptance: true,
   },
   productTranslation: { email_note: true },
   productImage: { alt_translations: true },

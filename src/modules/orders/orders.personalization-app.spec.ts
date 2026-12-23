@@ -694,3 +694,72 @@ describe('OrdersService personalization app (M4.1 fixes)', () => {
     expect(body).toMatchObject({ code: 'PERSONALIZATION_PRICE_TOO_HIGH' });
   });
 });
+
+// QShot hand-off: an app line that only lacks required values is priced
+// (with the delta of the values present) when the quote allows it.
+describe('OrdersService personalization app: allowIncomplete quote', () => {
+  const withoutName = () => {
+    const v = validValues();
+    delete v[F_NAME];
+    return v;
+  };
+
+  it('prices a line that only lacks a required value and flags it', async () => {
+    const { service } = build();
+    const quote = await service.quoteLines(STORE_ID, [line(withoutName(), 2)], {
+      countryCode: 'SE',
+      locale: 'sv',
+      allowIncomplete: true,
+    });
+    // Same price as the complete line: the name field has no price.
+    expect(quote.items[0]).toMatchObject({
+      unit_price: 549,
+      total_price: 1098,
+      personalization_incomplete: true,
+      missing_field_ids: [F_NAME],
+    });
+  });
+
+  it('missing repeater children are named by their repeater', async () => {
+    const { service } = build();
+    const quote = await service.quoteLines(
+      STORE_ID,
+      [line({ [F_NAME]: 'Kristofer' })],
+      { countryCode: 'SE', allowIncomplete: true },
+    );
+    expect(quote.items[0].missing_field_ids).toEqual([F_REP]);
+  });
+
+  it('an invalid value still rejects the quote; without the flag it is strict', async () => {
+    const { service } = build();
+    const tooLong = {
+      ...withoutName(),
+      [F_REP]: [{ [C_NAME]: 'x'.repeat(40) }],
+    };
+    const body = await caught(
+      service.quoteLines(STORE_ID, [line(tooLong)], {
+        countryCode: 'SE',
+        allowIncomplete: true,
+      }),
+    );
+    expect(body.code).toBe('PERSONALIZATION_INVALID');
+    const strict = await caught(
+      service.quoteLines(STORE_ID, [line(withoutName())], {
+        countryCode: 'SE',
+      }),
+    );
+    expect(strict).toMatchObject({
+      code: 'PERSONALIZATION_INVALID',
+      errors: [expect.objectContaining({ code: 'CUSTOM_FIELD_REQUIRED' })],
+    });
+  });
+
+  it('create() rejects the incomplete line', async () => {
+    const { service, prisma } = build();
+    const body = await caught(
+      service.create('u1', DTO, { lines: [line(withoutName())] }),
+    );
+    expect(body.code).toBe('PERSONALIZATION_INVALID');
+    expect(prisma.order.create).not.toHaveBeenCalled();
+  });
+});

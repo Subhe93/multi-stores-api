@@ -2,7 +2,7 @@
  "create STRIPE": {
   "calls": [
    "prisma.customer.findUnique([{\"where\":{\"user_id\":\"u1\"},\"include\":{\"user\":{\"select\":{\"role\":true,\"store_id\":true}}}}])",
-   "prisma.store.findUnique([{\"where\":{\"id\":\"s1\"},\"select\":{\"id\":true,\"store_type\":true,\"tax_pricing_mode\":true,\"tax_basis\":true,\"tax_country\":true,\"oss_registered\":true,\"use_platform_tax_rates\":true,\"shipping_tax_class_id\":true,\"display_prices_incl_tax\":true,\"slug\":true,\"creator_id\":true,\"currency\":true,\"cod_enabled\":true,\"is_active\":true,\"status\":true,\"language_config\":{\"select\":{\"primary_locale\":true}},\"creator\":{\"select\":{\"kustom_enabled\":true,\"kustom_merchant_id\":true,\"kustom_shared_secret\":true}}}}])",
+   "prisma.store.findUnique([{\"where\":{\"id\":\"s1\"},\"select\":{\"id\":true,\"store_type\":true,\"tax_pricing_mode\":true,\"tax_basis\":true,\"tax_country\":true,\"oss_registered\":true,\"use_platform_tax_rates\":true,\"shipping_tax_class_id\":true,\"display_prices_incl_tax\":true,\"slug\":true,\"creator_id\":true,\"currency\":true,\"cod_enabled\":true,\"is_active\":true,\"status\":true,\"checkout_settings\":true,\"custom_domain\":true,\"language_config\":{\"select\":{\"primary_locale\":true}},\"creator\":{\"select\":{\"kustom_enabled\":true,\"kustom_merchant_id\":true,\"kustom_shared_secret\":true}}}}])",
    "prisma.productCustomField.findMany([{\"where\":{\"product_id\":{\"in\":[\"p1\",\"p2\"]}},\"include\":{\"translations\":true},\"orderBy\":[{\"sort_order\":\"asc\"},{\"id\":\"asc\"}]}])",
    "prisma.product.findUnique([{\"where\":{\"id\":\"p1\"}}])",
    "prisma.productVariant.findUnique([{\"where\":{\"id\":\"v1\"},\"include\":{\"product\":true}}])",
@@ -22,7 +22,7 @@
  "create COD": {
   "calls": [
    "prisma.customer.findUnique([{\"where\":{\"user_id\":\"u1\"},\"include\":{\"user\":{\"select\":{\"role\":true,\"store_id\":true}}}}])",
-   "prisma.store.findUnique([{\"where\":{\"id\":\"s1\"},\"select\":{\"id\":true,\"store_type\":true,\"tax_pricing_mode\":true,\"tax_basis\":true,\"tax_country\":true,\"oss_registered\":true,\"use_platform_tax_rates\":true,\"shipping_tax_class_id\":true,\"display_prices_incl_tax\":true,\"slug\":true,\"creator_id\":true,\"currency\":true,\"cod_enabled\":true,\"is_active\":true,\"status\":true,\"language_config\":{\"select\":{\"primary_locale\":true}},\"creator\":{\"select\":{\"kustom_enabled\":true,\"kustom_merchant_id\":true,\"kustom_shared_secret\":true}}}}])",
+   "prisma.store.findUnique([{\"where\":{\"id\":\"s1\"},\"select\":{\"id\":true,\"store_type\":true,\"tax_pricing_mode\":true,\"tax_basis\":true,\"tax_country\":true,\"oss_registered\":true,\"use_platform_tax_rates\":true,\"shipping_tax_class_id\":true,\"display_prices_incl_tax\":true,\"slug\":true,\"creator_id\":true,\"currency\":true,\"cod_enabled\":true,\"is_active\":true,\"status\":true,\"checkout_settings\":true,\"custom_domain\":true,\"language_config\":{\"select\":{\"primary_locale\":true}},\"creator\":{\"select\":{\"kustom_enabled\":true,\"kustom_merchant_id\":true,\"kustom_shared_secret\":true}}}}])",
    "prisma.productCustomField.findMany([{\"where\":{\"product_id\":{\"in\":[\"p1\",\"p2\"]}},\"include\":{\"translations\":true},\"orderBy\":[{\"sort_order\":\"asc\"},{\"id\":\"asc\"}]}])",
    "prisma.product.findUnique([{\"where\":{\"id\":\"p1\"}}])",
    "prisma.productVariant.findUnique([{\"where\":{\"id\":\"v1\"},\"include\":{\"product\":true}}])",
@@ -41,7 +41,7 @@
  },
  "quoteLines": {
   "calls": [
-   "prisma.store.findUnique([{\"where\":{\"id\":\"s1\"},\"select\":{\"id\":true,\"store_type\":true,\"tax_pricing_mode\":true,\"tax_basis\":true,\"tax_country\":true,\"oss_registered\":true,\"use_platform_tax_rates\":true,\"shipping_tax_class_id\":true,\"display_prices_incl_tax\":true,\"slug\":true,\"creator_id\":true,\"currency\":true,\"cod_enabled\":true,\"is_active\":true,\"status\":true,\"language_config\":{\"select\":{\"primary_locale\":true}},\"creator\":{\"select\":{\"kustom_enabled\":true,\"kustom_merchant_id\":true,\"kustom_shared_secret\":true}}}}])",
+   "prisma.store.findUnique([{\"where\":{\"id\":\"s1\"},\"select\":{\"id\":true,\"store_type\":true,\"tax_pricing_mode\":true,\"tax_basis\":true,\"tax_country\":true,\"oss_registered\":true,\"use_platform_tax_rates\":true,\"shipping_tax_class_id\":true,\"display_prices_incl_tax\":true,\"slug\":true,\"creator_id\":true,\"currency\":true,\"cod_enabled\":true,\"is_active\":true,\"status\":true,\"checkout_settings\":true,\"custom_domain\":true,\"language_config\":{\"select\":{\"primary_locale\":true}},\"creator\":{\"select\":{\"kustom_enabled\":true,\"kustom_merchant_id\":true,\"kustom_shared_secret\":true}}}}])",
    "prisma.productCustomField.findMany([{\"where\":{\"product_id\":{\"in\":[\"p1\",\"p2\"]}},\"include\":{\"translations\":true},\"orderBy\":[{\"sort_order\":\"asc\"},{\"id\":\"asc\"}]}])",
    "prisma.product.findUnique([{\"where\":{\"id\":\"p1\"}}])",
    "prisma.productVariant.findUnique([{\"where\":{\"id\":\"v1\"},\"include\":{\"product\":true}}])",

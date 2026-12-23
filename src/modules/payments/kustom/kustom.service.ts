@@ -48,6 +48,16 @@ import {
   kustomCreatorSelect,
 } from './kustom.eligibility';
 import { UpdateKustomSettingsDto } from './dto/kustom.dto';
+import {
+  termsCheckboxOf,
+  type TermsCheckboxSettings,
+} from '../../stores/checkout-settings';
+import {
+  ORDER_TERMS_ACCEPTANCE_OPT_IN,
+  publicTermsAcceptance,
+  readTermsAcceptance,
+  termsNotAccepted,
+} from '../../../common/terms-acceptance/terms-acceptance';
 import { MarketsContextService } from '../../markets/markets-context.service';
 import type { MarketContext } from '../../markets/market-context';
 import {
@@ -165,6 +175,11 @@ export interface StoreContext {
   name: string;
   /** The store's own published terms page (`/<slug>`), else null → platform page. */
   termsPath: string | null;
+  /**
+   * Terms checkbox (M190): the store's enabled checkbox (links + version);
+   * null / absent when the store does not require acceptance.
+   */
+  termsCheckbox?: TermsCheckboxSettings | null;
   /**
    * Resolved presentment currency (store override or platform default; the
    * order's / market's currency once a market overlay applied).
@@ -317,6 +332,8 @@ export class KustomService implements OnModuleInit {
         currency: true,
         language_config: { select: { primary_locale: true } },
         merchant_policies: true,
+        // Terms checkbox (M190).
+        checkout_settings: true,
         creator: {
           select: {
             id: true,
@@ -342,6 +359,7 @@ export class KustomService implements OnModuleInit {
       is_active: store.is_active,
       primaryLocale: store.language_config?.primary_locale ?? null,
       termsPath: await resolveStoreTermsPath(this.prisma, store.id),
+      termsCheckbox: termsCheckboxOf(store.checkout_settings),
       currency: resolveStoreCurrency(store, platformConfig?.default_currency),
       creator: store.creator,
       market: null,
@@ -535,6 +553,8 @@ export class KustomService implements OnModuleInit {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
       include: sessionOrderInclude,
+      // M190: the terms acceptance decides whether the iframe may open.
+      omit: ORDER_TERMS_ACCEPTANCE_OPT_IN,
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.customer.user_id !== userId) {
@@ -578,6 +598,14 @@ export class KustomService implements OnModuleInit {
     if (!marketAllowsMethod(ctx.market, 'kustom')) {
       throw marketPaymentMethodNotAllowed('kustom');
     }
+    // Terms checkbox (M190): the pay button lives inside Kustom's iframe,
+    // so a store that requires acceptance never opens it for an order that
+    // carries none (the order was placed before the setting, or by a client
+    // that skipped the checkbox). Nothing changes for other stores.
+    const accepted = ctx.termsCheckbox
+      ? readTermsAcceptance(order.terms_acceptance)
+      : null;
+    if (ctx.termsCheckbox && !accepted) throw termsNotAccepted();
 
     // Orders created before the token column existed (or by another path)
     // still need the callback secret before any URL is handed to Kustom.
@@ -613,6 +641,9 @@ export class KustomService implements OnModuleInit {
       customDomain: ctx.customDomain,
       primaryLocale: ctx.primaryLocale,
       termsPath: ctx.termsPath,
+      // M190: the terms link inside the iframe is the one the shopper
+      // accepted on our checkout page.
+      ...(accepted ? { termsUrl: accepted.terms_url } : {}),
       pushToken,
       ...this.requirePublicUrls(),
       allowedCustomerTypes: await this.b2b.kustomCustomerTypes(ctx.id),
@@ -884,6 +915,8 @@ export class KustomService implements OnModuleInit {
         payment_method: true,
         kustom_order_id: true,
         store_id: true,
+        // M190: shown on the confirmation page (public projection only).
+        terms_acceptance: true,
       },
     });
     if (!order) throw new NotFoundException('Order not found');
@@ -897,6 +930,7 @@ export class KustomService implements OnModuleInit {
       });
     }
 
+    const termsAcceptance = publicTermsAcceptance(order.terms_acceptance);
     const { client } = await this.clientForStore(order.store_id);
     let checkout: KustomCheckoutOrder;
     try {
@@ -939,6 +973,9 @@ export class KustomService implements OnModuleInit {
         checkoutStatus === CHECKOUT_COMPLETE
           ? (checkout.html_snippet ?? null)
           : null,
+      // M190: key present only for an order with a terms acceptance; never
+      // the IP, the user agent or the hash.
+      ...(termsAcceptance ? { terms_acceptance: termsAcceptance } : {}),
     };
   }
 

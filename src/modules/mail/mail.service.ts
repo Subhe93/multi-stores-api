@@ -53,6 +53,7 @@ import {
   renderOrderTotals,
   renderShippingAddress,
   renderCompanyBlock,
+  renderTermsAcceptance,
   formatOrderDate,
   formatPaymentMethod,
   emailSafeLogoPath,
@@ -812,6 +813,12 @@ export class MailService {
     const phrases = emailPhrases(locale);
     const paymentLine = data.paid ? phrases.paid : phrases.cod;
     const cta = this.orderCta(data.orderUrl, phrases.viewOrder);
+    // M190: the terms-acceptance line travels with the order button, the
+    // one placeholder every confirmation template prints (it is rendered
+    // even without an order link), so templates stored before the line
+    // existed show it too. Empty for an order without an acceptance.
+    const termsHtml = data.extraVars?.terms_acceptance_html ?? '';
+    const termsText = data.extraVars?.terms_acceptance_text ?? '';
 
     const rendered = await this.templates.render(
       'order_confirmation',
@@ -824,8 +831,8 @@ export class MailService {
         shipping_line: data.shippingLine ?? '',
         tax_line: data.taxLine ?? '',
         payment_line: paymentLine,
-        order_button: cta.html,
-        order_url_text: cta.text,
+        order_button: cta.html + termsHtml,
+        order_url_text: cta.text + termsText,
         items_html: data.itemsHtml ?? '',
         items_text: data.itemsText ?? '',
       },
@@ -848,7 +855,10 @@ export class MailService {
       });
     return this.send({
       to,
-      ...orderConfirmationEmail(data),
+      ...orderConfirmationEmail({
+        ...data,
+        ...(termsHtml ? { termsHtml, termsText } : {}),
+      }),
       storeId: data.storeId,
       brandFooter,
       event: 'order_confirmation',
@@ -2017,6 +2027,15 @@ export class MailService {
       buyer_reference: isCompany ? (order.buyer_reference ?? '') : '',
       net_total: isCompany ? formatMoney(derived.net_total, currency) : '',
     };
+    // M190: only the customer's confirmation states the terms acceptance,
+    // and only for an order that has one (keys absent otherwise).
+    if (event === 'order_confirmation') {
+      const terms = renderTermsAcceptance(order, locale);
+      if (terms.html) {
+        extraVars.terms_acceptance_html = terms.html;
+        extraVars.terms_acceptance_text = terms.text;
+      }
+    }
     // The four plain company strings are shopper-typed: the HTML body gets
     // an escaped copy (text and subject keep the raw value).
     for (const key of [

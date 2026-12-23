@@ -76,6 +76,9 @@ export class OrdersController {
     // client IP / user agent; null when the storefront sent none.
     const trackingContext = buildTrackingContext(dto.tracking, meta);
     const created = this.ordersService.create(userId, dto, {
+      // Terms checkbox (M190): the IP / user agent travel only with an
+      // acceptance, to be stored with it; nothing else reads them.
+      ...(dto.terms_accepted === true ? { requestMeta: meta } : {}),
       ...(preLiveViewer ? { preLiveViewer } : {}),
       ...(trackingContext ? { trackingContext } : {}),
     });

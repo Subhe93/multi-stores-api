@@ -526,10 +526,12 @@ describe('who reads the internal note', () => {
       internal_note_updated_at: STAMP,
       internal_note_updated_by: 'c1@test',
     });
-    // The staff read opts the globally omitted columns back in.
-    expect((b.prisma.order.findUnique as Fn).mock.calls[0][0].omit).toEqual(
-      ORDER_INTERNAL_NOTE_OPT_IN,
-    );
+    // The staff read opts the globally omitted columns back in (M190: the
+    // terms acceptance too).
+    expect((b.prisma.order.findUnique as Fn).mock.calls[0][0].omit).toEqual({
+      ...ORDER_INTERNAL_NOTE_OPT_IN,
+      terms_acceptance: false,
+    });
   });
 
   it('GET /orders/:id as a CREATOR fulfilling a line of a foreign store: no note', async () => {

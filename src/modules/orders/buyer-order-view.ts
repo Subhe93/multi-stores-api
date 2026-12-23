@@ -21,6 +21,7 @@ import {
   INTERNAL_NOTE_TIMELINE_STATUS,
   withoutInternalNote,
 } from './order-internal-note';
+import { withPublicTermsAcceptance } from '../../common/terms-acceptance/terms-acceptance';
 
 type Row = Record<string, unknown>;
 
@@ -105,7 +106,8 @@ export function forBuyer<T>(order: T): T {
   const { commission: _c, payouts: _p, ...rest } = order;
   void _c;
   void _p;
-  const out: Row = withoutInternalNote({ ...rest });
+  // M190: never the IP / user agent / hash of a terms acceptance.
+  const out: Row = withPublicTermsAcceptance(withoutInternalNote({ ...rest }));
   if (Array.isArray(order.items)) out.items = order.items.map(buyerOrderItem);
   if ('timeline' in order) out.timeline = publicTimeline(order.timeline);
   return out as T;

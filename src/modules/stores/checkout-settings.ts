@@ -105,6 +105,36 @@ export interface CheckoutSettings {
   /** Terms, returns and privacy links next to the checkout's pay button.
    *  Independent of the external site; present only as `true`, absent = off. */
   checkout_legal_links?: boolean;
+  /** Mandatory terms-acceptance checkbox at checkout (M190). Present only
+   *  as `true`, and only next to `terms_url`, `privacy_url` and
+   *  `terms_version`; absent = off. */
+  terms_checkbox?: true;
+  /** Purchase terms: an absolute https URL or a store-relative path. Kept
+   *  while the checkbox is off, so switching it back on restores it. */
+  terms_url?: string;
+  /** Privacy policy: same rule as `terms_url`. */
+  privacy_url?: string;
+  /** Returns / refund policy (optional third link): same rule. */
+  refund_url?: string;
+  /** Version label of the terms; the store owner bumps it by hand. */
+  terms_version?: string;
+}
+
+/** The terms-acceptance keys (M190), independent of the external site. */
+export const TERMS_CHECKBOX_KEYS = [
+  'terms_checkbox',
+  'terms_url',
+  'privacy_url',
+  'refund_url',
+  'terms_version',
+] as const;
+
+/** What an enabled terms checkbox is made of (`termsCheckboxOf`). */
+export interface TermsCheckboxSettings {
+  terms_url: string;
+  privacy_url: string;
+  refund_url: string | null;
+  terms_version: string;
 }
 
 type ExternalReturnKey = (typeof EXTERNAL_RETURN_KEYS)[number];
@@ -135,6 +165,7 @@ export function compactCheckoutSettings(
   if (!s.checkout_badge) delete out.checkout_badge;
   if (!s.checkout_note) delete out.checkout_note;
   if (!s.checkout_legal_links) delete out.checkout_legal_links;
+  for (const k of TERMS_CHECKBOX_KEYS) if (!s[k]) delete out[k];
   if (!s.return_label) delete out.return_label;
   if (!s.focus_product_layout) delete out.focus_product_layout;
   if (s.external_site_url) return out;
@@ -164,6 +195,46 @@ const MAX_LOCALE_LABELS = 20;
 const MAX_COUPON_PARAMS = 5;
 const MAX_COUPON_PARAM_LENGTH = 32;
 const LOCALE_KEY_RE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+// Terms checkbox (M190): link targets and the version label.
+const MAX_TERMS_URL_LENGTH = 500;
+const MAX_TERMS_VERSION_LENGTH = 40;
+// A store-relative path: one leading slash (never `//host`), URL-safe
+// characters only, so it can be appended to the store base as is.
+const TERMS_RELATIVE_PATH_RE = /^\/(?!\/)[A-Za-z0-9/_.~-]{1,199}$/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * A terms / privacy / returns link as stored: an absolute `https://` URL
+ * without credentials, or a store-relative path. Null = not acceptable.
+ */
+export function parseTermsLink(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_TERMS_URL_LENGTH) return null;
+  if (CONTROL_CHARS_RE.test(trimmed) || /\s/.test(trimmed)) return null;
+  if (trimmed.startsWith('/')) {
+    return TERMS_RELATIVE_PATH_RE.test(trimmed) ? trimmed : null;
+  }
+  if (!/^https:\/\//i.test(trimmed)) return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return null;
+  if (!url.hostname) return null;
+  return trimmed;
+}
+
+/** A terms version label as stored (trimmed, 1-40 characters), else null. */
+export function parseTermsVersion(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_TERMS_VERSION_LENGTH) return null;
+  return CONTROL_CHARS_RE.test(trimmed) ? null : trimmed;
+}
 const COUPON_PARAM_RE = /^[A-Za-z0-9_-]+$/;
 
 function invalid(message: string): never {
@@ -237,6 +308,34 @@ export function normalizeCheckoutSettingsInput(
           invalid('checkout_legal_links must be a boolean');
         if (value) out.checkout_legal_links = true;
         break;
+      case 'terms_checkbox':
+        if (value === undefined || value === null) break;
+        if (typeof value !== 'boolean')
+          invalid('terms_checkbox must be a boolean');
+        if (value) out.terms_checkbox = true;
+        break;
+      case 'terms_url':
+      case 'privacy_url':
+      case 'refund_url': {
+        if (value === undefined || value === null || value === '') break;
+        const link = parseTermsLink(value);
+        if (!link)
+          invalid(
+            `${key} must be an https:// URL or a path starting with "/" (max ${MAX_TERMS_URL_LENGTH} characters)`,
+          );
+        out[key] = link;
+        break;
+      }
+      case 'terms_version': {
+        if (value === undefined || value === null || value === '') break;
+        const version = parseTermsVersion(value);
+        if (!version)
+          invalid(
+            `terms_version must be 1 to ${MAX_TERMS_VERSION_LENGTH} characters`,
+          );
+        out.terms_version = version;
+        break;
+      }
       case 'focus_product_layout':
         if (value === undefined || value === null || value === 'booking') break;
         if (value !== 'goods')
@@ -323,6 +422,12 @@ export function normalizeCheckoutSettingsInput(
       }
       default:
         invalid(`checkout_settings: unknown key "${key}"`);
+    }
+  }
+  // Terms checkbox (M190): the switch needs its two links and a version.
+  if (out.terms_checkbox) {
+    for (const k of ['terms_url', 'privacy_url', 'terms_version'] as const) {
+      if (!out[k]) invalid(`terms_checkbox requires ${k}`);
     }
   }
   if (out.external_site_url) {
@@ -452,6 +557,11 @@ export function withStoredCheckoutSettings(
     out = { ...out, checkout_badge: prev.checkout_badge };
   if (!('checkout_note' in carried) && prev.checkout_note)
     out = { ...out, checkout_note: prev.checkout_note };
+  // Terms checkbox (M190): each of the five keys is carried on its own, so
+  // an older client cannot switch the checkbox off or wipe its links.
+  for (const k of TERMS_CHECKBOX_KEYS) {
+    if (!(k in carried) && prev[k]) out = { ...out, [k]: prev[k] };
+  }
   return out === carried ? carried : out;
 }
 
@@ -518,6 +628,7 @@ export function isDefaultCheckoutSettings(s: CheckoutSettings): boolean {
     !s.checkout_badge &&
     !s.checkout_note &&
     !s.checkout_legal_links &&
+    TERMS_CHECKBOX_KEYS.every((k) => !s[k]) &&
     !s.focus_product_layout &&
     s.coupon_param.length === d.coupon_param.length &&
     s.coupon_param.every((k, i) => k === d.coupon_param[i])
@@ -565,6 +676,19 @@ export function readStoredCheckoutSettings(raw: unknown): CheckoutSettings {
     out.checkout_badge = raw.checkout_badge;
   const note = readStoredLabels(raw.checkout_note);
   if (note) out.checkout_note = note;
+  // Terms checkbox (M190): each value is re-checked; the switch is on only
+  // when both links and the version are usable, so the API and the
+  // storefront always agree on whether acceptance is required.
+  const termsUrl = parseTermsLink(raw.terms_url);
+  if (termsUrl) out.terms_url = termsUrl;
+  const privacyUrl = parseTermsLink(raw.privacy_url);
+  if (privacyUrl) out.privacy_url = privacyUrl;
+  const refundUrl = parseTermsLink(raw.refund_url);
+  if (refundUrl) out.refund_url = refundUrl;
+  const termsVersion = parseTermsVersion(raw.terms_version);
+  if (termsVersion) out.terms_version = termsVersion;
+  if (raw.terms_checkbox === true && termsUrl && privacyUrl && termsVersion)
+    out.terms_checkbox = true;
   if (Array.isArray(raw.coupon_param)) {
     const keys = raw.coupon_param.filter(
       (k): k is string => typeof k === 'string' && COUPON_PARAM_RE.test(k),
@@ -594,7 +718,29 @@ export function publicCheckoutSettings(
 ): CompactCheckoutSettings | undefined {
   if (raw === null || raw === undefined) return undefined;
   const settings = readStoredCheckoutSettings(raw);
+  // Terms checkbox (M190): its links and version are public only while the
+  // checkbox is on; a store that merely keeps them stored shows nothing.
+  if (!settings.terms_checkbox) {
+    for (const k of TERMS_CHECKBOX_KEYS) delete settings[k];
+  }
   return isDefaultCheckoutSettings(settings)
     ? undefined
     : compactCheckoutSettings(settings);
+}
+
+/**
+ * The enabled terms checkbox of a stored `Store.checkout_settings` value
+ * (M190), or null when the store does not require acceptance. Read with the
+ * same defensive rules as the storefront payload.
+ */
+export function termsCheckboxOf(raw: unknown): TermsCheckboxSettings | null {
+  const s = readStoredCheckoutSettings(raw);
+  if (!s.terms_checkbox || !s.terms_url || !s.privacy_url || !s.terms_version)
+    return null;
+  return {
+    terms_url: s.terms_url,
+    privacy_url: s.privacy_url,
+    refund_url: s.refund_url ?? null,
+    terms_version: s.terms_version,
+  };
 }

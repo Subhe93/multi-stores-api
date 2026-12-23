@@ -991,6 +991,13 @@ model Order {
   // when the storefront sent none. PrismaService omits it from every read by
   // default (it holds the buyer's IP); select it explicitly where needed.
   tracking_context        Json?
+  // M190 terms-acceptance checkbox: what the shopper accepted at checkout
+  // ({ accepted_at, terms_url, privacy_url, refund_url, terms_version, text,
+  // locale, source, hash, ip, user_agent }). Null for every order of a store
+  // without the checkbox and for all earlier orders. PrismaService omits it
+  // from every read by default (it holds the buyer's IP); the reads that
+  // show it opt in (common/terms-acceptance/terms-acceptance.ts).
+  terms_acceptance        Json?
   created_at              DateTime            @default(now())
   updated_at              DateTime            @updatedAt
 
@@ -1534,6 +1541,11 @@ model KustomCheckoutSession {
   // Browser context sent when the session was created (same shape as
   // Order.tracking_context); copied onto the order created at validation.
   tracking_context   Json?
+  // M190 terms-acceptance checkbox: the links, version and text snapshotted
+  // when the session was created (plus the browser's IP / user agent). The
+  // only source of the iframe checkbox on later updates and of
+  // Order.terms_acceptance at validation. Null = no checkbox in this session.
+  terms_context      Json?
   created_at         DateTime   @default(now())
   updated_at         DateTime   @updatedAt
   expires_at         DateTime

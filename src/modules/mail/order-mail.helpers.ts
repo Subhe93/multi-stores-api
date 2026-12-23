@@ -25,6 +25,10 @@ import {
 import { SUPPORTED_LOCALES } from '../markets/market.types';
 import { loadPublicHost } from '../stores/storefront-hosts';
 import { readStoredCheckoutSettings } from '../stores/checkout-settings';
+import {
+  ORDER_TERMS_ACCEPTANCE_OPT_IN,
+  publicTermsAcceptance,
+} from '../../common/terms-acceptance/terms-acceptance';
 import type { StoreAppsService } from '../store-apps/store-apps.service';
 
 // Per-locale phrasing used inside order emails. The admin can edit the
@@ -51,6 +55,11 @@ const ITEMS_PHRASES = {
     cod: 'You chose cash on delivery — please pay the courier on arrival.',
     viewOrder: 'View your order',
     fileUploaded: 'File uploaded',
+    // M190: terms-acceptance line of the order confirmation.
+    termsAccepted:
+      'You accepted the purchase terms (version {version}) on {date}.',
+    termsLink: 'Purchase terms',
+    privacyLink: 'Privacy policy',
     // M4.1: label of a personalization item without a stored label.
     itemN: 'Item {i}',
     // Headless booking E2: per-product note in the template preview.
@@ -76,6 +85,9 @@ const ITEMS_PHRASES = {
     cod: 'اخترتَ الدفع عند الاستلام — يُرجى الدفع للمندوب عند الوصول.',
     viewOrder: 'عرض طلبك',
     fileUploaded: 'تم رفع ملف',
+    termsAccepted: 'وافقتَ على شروط الشراء (الإصدار {version}) بتاريخ {date}.',
+    termsLink: 'شروط الشراء',
+    privacyLink: 'سياسة الخصوصية',
     // M4.1: label of a personalization item without a stored label.
     itemN: 'القطعة {i}',
     // Headless booking E2: per-product note in the template preview.
@@ -101,6 +113,10 @@ const ITEMS_PHRASES = {
     cod: 'Kapıda ödemeyi seçtiniz — teslimat sırasında lütfen kuryeye ödeyin.',
     viewOrder: 'Siparişinizi görüntüleyin',
     fileUploaded: 'Dosya yüklendi',
+    termsAccepted:
+      '{date} tarihinde satın alma koşullarını (sürüm {version}) kabul ettiniz.',
+    termsLink: 'Satın alma koşulları',
+    privacyLink: 'Gizlilik politikası',
     // M4.1: label of a personalization item without a stored label.
     itemN: 'Ürün {i}',
     // Headless booking E2: per-product note in the template preview.
@@ -126,6 +142,10 @@ const ITEMS_PHRASES = {
     cod: 'Sie haben Nachnahme gewählt — bitte zahlen Sie bei Zustellung.',
     viewOrder: 'Bestellung ansehen',
     fileUploaded: 'Datei hochgeladen',
+    termsAccepted:
+      'Sie haben die Kaufbedingungen (Version {version}) am {date} akzeptiert.',
+    termsLink: 'Kaufbedingungen',
+    privacyLink: 'Datenschutzerklärung',
     // M4.1: label of a personalization item without a stored label.
     itemN: 'Artikel {i}',
     // Headless booking E2: per-product note in the template preview.
@@ -152,6 +172,10 @@ const ITEMS_PHRASES = {
     cod: 'Paiement à la livraison — réglez le coursier à réception.',
     viewOrder: 'Voir votre commande',
     fileUploaded: 'Fichier téléversé',
+    termsAccepted:
+      'Vous avez accepté les conditions d’achat (version {version}) le {date}.',
+    termsLink: 'Conditions d’achat',
+    privacyLink: 'Politique de confidentialité',
     // M4.1: label of a personalization item without a stored label.
     itemN: 'Article {i}',
     // Headless booking E2: per-product note in the template preview.
@@ -178,6 +202,9 @@ const ITEMS_PHRASES = {
     cod: 'Du valde betalning vid leverans — vänligen betala kuriren vid ankomst.',
     viewOrder: 'Visa din beställning',
     fileUploaded: 'Fil uppladdad',
+    termsAccepted: 'Du godkände köpvillkoren (version {version}) den {date}.',
+    termsLink: 'Köpvillkor',
+    privacyLink: 'Integritetspolicy',
     // M4.1: label of a personalization item without a stored label.
     itemN: 'Artikel {i}',
     // Headless booking E2: per-product note in the template preview.
@@ -205,6 +232,10 @@ const ITEMS_PHRASES = {
     cod: 'We dayîn di dema gihandinê de hilbijart — ji kerema xwe dema ku siparîş digihîje, pereyan bidin kesê ku wê tîne.',
     viewOrder: 'Siparîşa xwe bibîne',
     fileUploaded: 'Pel hat barkirin',
+    termsAccepted:
+      'We mercên kirînê (guhertoya {version}) di {date} de qebûl kirin.',
+    termsLink: 'Mercên kirînê',
+    privacyLink: 'Siyaseta nepenîtiyê',
     // M4.1: label of a personalization item without a stored label.
     itemN: 'Berhem {i}',
     // Headless booking E2: per-product note in the template preview.
@@ -1046,6 +1077,81 @@ export function formatOrderDate(date: Date, locale?: string): string {
   }
 }
 
+/** Time zone order emails state a moment in (no per-store zone exists). */
+const ORDER_EMAIL_TIME_ZONE = 'Europe/Stockholm';
+
+/**
+ * Date and time of a moment, with the zone named ("22 december 2026 11:15
+ * CET"): an email is read anywhere, so a bare time would be ambiguous.
+ */
+export function formatOrderDateTime(
+  date: Date,
+  locale?: string,
+  timeZone: string = ORDER_EMAIL_TIME_ZONE,
+): string {
+  try {
+    return new Intl.DateTimeFormat(pickLocale(locale), {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone,
+      timeZoneName: 'short',
+    }).format(date);
+  } catch {
+    return `${date.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  }
+}
+
+/** Only http(s) links are ever printed as a link target. */
+function safeHref(url: string): string | null {
+  return /^https?:\/\//i.test(url) ? url : null;
+}
+
+/**
+ * M190: the terms-acceptance line of the customer's order confirmation
+ * ("You accepted the purchase terms (version X) on <date time>." plus links
+ * to the terms and the privacy policy), in the email's locale. Empty for an
+ * order without an acceptance, so every other email is unchanged. Never the
+ * IP, the user agent or the hash; every stored value is escaped.
+ */
+export function renderTermsAcceptance(
+  order: { terms_acceptance?: unknown },
+  locale?: string,
+): { html: string; text: string } {
+  const accepted = publicTermsAcceptance(order.terms_acceptance);
+  if (!accepted) return { html: '', text: '' };
+  const phrases = emailPhrases(locale);
+  const line = phrases.termsAccepted
+    // Function replacers: the version is store-typed text, so `$&` and the
+    // like must not be read as replacement patterns.
+    .replace('{date}', () =>
+      formatOrderDateTime(new Date(accepted.accepted_at), locale),
+    )
+    .replace('{version}', () => accepted.terms_version);
+  const links: { label: string; url: string }[] = [];
+  for (const [label, target] of [
+    [phrases.termsLink, accepted.terms_url],
+    [phrases.privacyLink, accepted.privacy_url],
+  ]) {
+    const url = safeHref(target);
+    if (url) links.push({ label, url });
+  }
+  const linksHtml = links
+    .map(
+      (l) =>
+        `<a href="${esc(l.url)}" style="color:#52525b;text-decoration:underline;">${esc(l.label)}</a>`,
+    )
+    .join(' &middot; ');
+  return {
+    html: `<p style="font-size:12px;line-height:1.6;color:#71717a;margin:16px 0 0;">${esc(line)}${
+      linksHtml ? `<br />${linksHtml}` : ''
+    }</p>`,
+    text: `\n\n${line}${links.map((l) => `\n${l.label}: ${l.url}`).join('')}`,
+  };
+}
+
 function countryName(code: string, locale?: string): string {
   try {
     return (
@@ -1260,8 +1366,15 @@ export async function loadOrderForEmail(
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: orderWithItemsInclude,
+    // M190: the confirmation email states the terms acceptance.
+    omit: ORDER_TERMS_ACCEPTANCE_OPT_IN,
   });
   if (!order) return null;
+  // Only the public projection travels with the email order (templates,
+  // extensions, attachments): never the IP, the user agent or the hash.
+  order.terms_acceptance = publicTermsAcceptance(
+    order.terms_acceptance,
+  ) as Prisma.JsonObject | null;
 
   let storeCtx: OrderStoreContext | null = null;
   if (order.store_id) {

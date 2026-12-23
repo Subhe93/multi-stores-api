@@ -137,6 +137,20 @@ export interface KustomCheckoutOptions {
    * (person only); both values show the private / company toggle.
    */
   allowed_customer_types?: KustomCustomerType[];
+  /**
+   * Checkboxes shown above the pay button (terms acceptance, M190).
+   * `required` blocks the purchase until ticked; `text` takes Markdown
+   * links. The answer comes back in `merchant_requested`.
+   */
+  additional_checkboxes?: KustomAdditionalCheckbox[];
+}
+
+/** One merchant checkbox inside the iframe; all four fields are required. */
+export interface KustomAdditionalCheckbox {
+  id: string;
+  text: string;
+  checked: boolean;
+  required: boolean;
 }
 
 /** A shipping option we offer inside the Kustom iframe. Amounts in minor units. */
@@ -199,6 +213,10 @@ export interface KustomCheckoutOrder extends KustomCheckoutPayload {
   last_modified_at?: string;
   /** The option the customer picked from `shipping_options`, once chosen. */
   selected_shipping_option?: KustomShippingOption;
+  /** State of our `options.additional_checkboxes`, by checkbox id. */
+  merchant_requested?: {
+    additional_checkboxes?: { id?: string; checked?: boolean }[];
+  };
 }
 
 /**

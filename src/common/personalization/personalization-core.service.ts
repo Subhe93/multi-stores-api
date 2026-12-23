@@ -291,7 +291,32 @@ export class PersonalizationCoreService {
     locale?: string | null,
     ref: LineErrorRef = {},
   ): NormalizedValues {
-    if (ctx.fields.length === 0) return {};
+    return this.checkLine(values, ctx, locale, ref, false).values;
+  }
+
+  /**
+   * Like assertLine, but a missing required value is not an error: the
+   * line is returned with the ids of the required fields it still lacks
+   * (external add-to-cart hand-off, quote only). Every other issue still
+   * throws the same 400. Order creation never uses this.
+   */
+  assertLineAllowMissing(
+    values: unknown,
+    ctx: LineContext,
+    locale?: string | null,
+    ref: LineErrorRef = {},
+  ): { values: NormalizedValues; missingFieldIds: string[] } {
+    return this.checkLine(values, ctx, locale, ref, true);
+  }
+
+  private checkLine(
+    values: unknown,
+    ctx: LineContext,
+    locale: string | null | undefined,
+    ref: LineErrorRef,
+    ignoreRequired: boolean,
+  ): { values: NormalizedValues; missingFieldIds: string[] } {
+    if (ctx.fields.length === 0) return { values: {}, missingFieldIds: [] };
     const res = validatePersonalization({
       fields: ctx.fields,
       values,
@@ -300,8 +325,17 @@ export class PersonalizationCoreService {
       // ReDoS guard: merchant patterns run under a hard timeout (fail closed).
       patternTester: createServerPatternTester(),
     });
-    if (res.ok) return res.values;
-    const issue = res.issues[0];
+    if (res.ok) return { values: res.values, missingFieldIds: [] };
+    const missingFieldIds = ignoreRequired
+      ? res.issues
+          .filter((i) => i.code === 'CUSTOM_FIELD_REQUIRED')
+          .map((i) => i.field_id)
+      : [];
+    const issues = ignoreRequired
+      ? res.issues.filter((i) => i.code !== 'CUSTOM_FIELD_REQUIRED')
+      : res.issues;
+    if (issues.length === 0) return { values: res.values, missingFieldIds };
+    const issue = issues[0];
     const field = ctx.fields.find((f) => f.id === issue.field_id);
     const label = field ? this.fieldLabel(field, locale) : '';
     throw new BadRequestException({

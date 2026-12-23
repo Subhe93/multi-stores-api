@@ -1,5 +1,6 @@
 import { buyerOrderItem, publicTimeline } from './buyer-order-view';
 import { withoutInternalNote } from './order-internal-note';
+import { withoutTermsAcceptance } from '../../common/terms-acceptance/terms-acceptance';
 
 /**
  * The order as a PROVIDER may read it (GET /orders as PROVIDER,
@@ -58,7 +59,8 @@ export function forProvider<T>(
 ): T {
   if (!isRow(order)) return order;
   const items = Array.isArray(order.items) ? (order.items as unknown[]) : null;
-  const out: Row = withoutInternalNote({ ...order });
+  // M190: a provider fulfils lines; the terms acceptance is not its business.
+  const out: Row = withoutTermsAcceptance(withoutInternalNote({ ...order }));
   if ('timeline' in order) out.timeline = publicTimeline(order.timeline);
   if (items) {
     out.items = items.map((it) =>

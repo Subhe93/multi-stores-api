@@ -733,6 +733,10 @@ describe('KustomCheckoutService.createSession with the b2b app', () => {
     expect(created).not.toHaveProperty('buyer_type');
     expect(created).not.toHaveProperty('company');
     expect(orders.quoteLines.mock.calls[0][2]).not.toHaveProperty('buyerType');
+    // QShot hand-off leniency is quote-only: Kustom prices strictly.
+    expect(orders.quoteLines.mock.calls[0][2]).not.toHaveProperty(
+      'allowIncomplete',
+    );
     const payload = createCheckout.mock.calls[0][0] as {
       options: Record<string, unknown>;
     };
@@ -2157,5 +2161,440 @@ describe('KustomCheckoutService.createSession on a catalog store (gap F3)', () =
     // process this one read is the shared cached read the b2b and markets
     // steps of the same request make anyway.
     expect(after.appReads).toBe(1);
+  });
+});
+
+// M190 terms-acceptance checkbox, session-first flow: the store's links,
+// version and checkbox text are snapshotted on the session when it is
+// created (with the browser's IP / user agent), the iframe shows a required
+// checkbox, and the validation callback approves the purchase only when
+// Kustom reports it as ticked. A store without the setting is untouched.
+describe('KustomCheckoutService terms checkbox (M190)', () => {
+  const TERMS = {
+    terms_url: 'https://mollstrands.se/kopvillkor',
+    privacy_url: '/legal/privacy',
+    refund_url: null,
+    terms_version: '2026-12',
+  };
+  const META = { ip: '203.0.113.7', userAgent: 'Mozilla/5.0 (X11)' };
+  const BASE = 'https://stores.example.com/store/namez';
+  const SV =
+    'Jag godkänner köpvillkoren och har tagit del av integritetspolicyn';
+  const SNAPSHOT = {
+    terms_url: 'https://mollstrands.se/kopvillkor',
+    privacy_url: `${BASE}/legal/privacy`,
+    refund_url: null,
+    terms_version: '2026-12',
+    text: SV,
+    locale: 'sv',
+    hash: 'snapshot-hash',
+    ip: '203.0.113.7',
+    user_agent: 'Mozilla/5.0 (X11)',
+  };
+  const body = {
+    order_id: 'k-1',
+    order_amount: 29900,
+    purchase_currency: 'SEK',
+    billing_address: kustomAddress,
+    shipping_address: kustomAddress,
+  };
+  const ticked = {
+    merchant_requested: {
+      additional_checkboxes: [{ id: 'terms_acceptance', checked: true }],
+    },
+  };
+  /** The store context with (or without) the enabled checkbox. */
+  const withTerms = (
+    b: ReturnType<typeof build>,
+    termsCheckbox: typeof TERMS | null = TERMS,
+  ) => {
+    const ctx = { ...storeCtx, termsCheckbox };
+    b.kustom.loadStoreContextBySlug.mockImplementation(() =>
+      Promise.resolve({ ...ctx }),
+    );
+    b.kustom.loadStoreContext.mockImplementation(() =>
+      Promise.resolve({ ...ctx }),
+    );
+    return b;
+  };
+  const createOpts = (b: ReturnType<typeof build>) =>
+    (
+      b.orders.create.mock.calls[0] as [
+        string,
+        Record<string, unknown>,
+        Record<string, unknown>,
+      ]
+    )[2];
+
+  describe('createSession', () => {
+    it('setting on: stores terms_context with ip / user agent and shows the required checkbox', async () => {
+      const b = withTerms(build(null));
+      await b.service.createSession(null, dto, null, META);
+      const created = b.prisma.kustomCheckoutSession.create.mock.calls[0][0]
+        .data as { terms_context: Record<string, unknown> };
+      expect(created.terms_context).toStrictEqual({
+        ...SNAPSHOT,
+        hash: created.terms_context.hash,
+      });
+      expect(created.terms_context.hash).toMatch(/^[0-9a-f]{64}$/);
+
+      const payload = b.createCheckout.mock.calls[0][0] as {
+        merchant_urls: { terms: string };
+        options: { additional_checkboxes?: unknown[] };
+      };
+      expect(payload.merchant_urls.terms).toBe(
+        'https://mollstrands.se/kopvillkor',
+      );
+      expect(payload.options.additional_checkboxes).toStrictEqual([
+        {
+          id: 'terms_acceptance',
+          text: `Jag godkänner [köpvillkoren](https://mollstrands.se/kopvillkor) och har tagit del av [integritetspolicyn](${BASE}/legal/privacy)`,
+          checked: false,
+          required: true,
+        },
+      ]);
+    });
+
+    it('the session answer never carries the snapshot or the IP', async () => {
+      const b = withTerms(build(null));
+      const json = JSON.stringify(
+        await b.service.createSession(null, dto, null, META),
+      );
+      expect(json).not.toContain('terms_context');
+      expect(json).not.toContain('203.0.113.7');
+    });
+
+    it('setting off: no column, and the Kustom payload equals the one of a store context without the key', async () => {
+      const plain = build(null);
+      await plain.service.createSession(null, dto);
+      const off = withTerms(build(null), null);
+      await off.service.createSession(null, dto, null, META);
+      for (const b of [plain, off]) {
+        const created =
+          b.prisma.kustomCheckoutSession.create.mock.calls[0][0].data;
+        expect(created).not.toHaveProperty('terms_context');
+      }
+      const volatileIds = (payload: unknown) =>
+        JSON.stringify(payload).replace(
+          /[0-9a-f]{8}-[0-9a-f-]{27}|[0-9a-f]{64}/g,
+          'x',
+        );
+      expect(volatileIds(off.createCheckout.mock.calls[0][0])).toBe(
+        volatileIds(plain.createCheckout.mock.calls[0][0]),
+      );
+      const payload = plain.createCheckout.mock.calls[0][0] as {
+        merchant_urls: { terms: string };
+        options: Record<string, unknown>;
+      };
+      expect(payload.merchant_urls.terms).toBe(`${BASE}/legal/terms`);
+      expect(payload.options).not.toHaveProperty('additional_checkboxes');
+    });
+  });
+
+  describe('updateSession', () => {
+    it('uses the session snapshot even after the store setting changed', async () => {
+      // The store now points to other links and a newer version.
+      const b = withTerms(
+        build(null, { session: sessionRow({ terms_context: SNAPSHOT }) }),
+        {
+          ...TERMS,
+          terms_url: 'https://mollstrands.se/nya-villkor',
+          terms_version: '2027-01',
+        },
+      );
+      await b.service.updateSession('sess-1', {
+        token: 'sf-token',
+        notes: 'x',
+      });
+      const payload = b.updateCheckout.mock.calls[0][1] as {
+        merchant_urls: { terms: string };
+        options: { additional_checkboxes: { text: string }[] };
+      };
+      expect(payload.merchant_urls.terms).toBe(
+        'https://mollstrands.se/kopvillkor',
+      );
+      expect(payload.options.additional_checkboxes).toHaveLength(1);
+      expect(payload.options.additional_checkboxes[0].text).toContain(
+        '(https://mollstrands.se/kopvillkor)',
+      );
+    });
+
+    it("a session without a snapshot keeps today's payload, also when the store switched the setting on meanwhile", async () => {
+      const plain = build(null, { session: sessionRow() });
+      await plain.service.updateSession('sess-1', {
+        token: 'sf-token',
+        notes: 'x',
+      });
+      const later = withTerms(build(null, { session: sessionRow() }));
+      await later.service.updateSession('sess-1', {
+        token: 'sf-token',
+        notes: 'x',
+      });
+      expect(JSON.stringify(later.updateCheckout.mock.calls[0][1])).toBe(
+        JSON.stringify(plain.updateCheckout.mock.calls[0][1]),
+      );
+      expect(
+        (plain.updateCheckout.mock.calls[0][1] as { options: object }).options,
+      ).not.toHaveProperty('additional_checkboxes');
+    });
+  });
+
+  describe('handleValidation', () => {
+    const rejected = (res: unknown) => {
+      expect(res).toMatchObject({ ok: false });
+      expect((res as { redirectUrl: string }).redirectUrl).toBe(
+        `${BASE}/checkout?error=kustom_validation&reason=terms_not_accepted`,
+      );
+    };
+
+    it.each([
+      [
+        'the box is unticked',
+        {
+          merchant_requested: {
+            additional_checkboxes: [{ id: 'terms_acceptance', checked: false }],
+          },
+        },
+      ],
+      ['merchant_requested is missing', {}],
+      [
+        'another checkbox is ticked',
+        {
+          merchant_requested: {
+            additional_checkboxes: [{ id: 'newsletter', checked: true }],
+          },
+        },
+      ],
+      [
+        'the list is malformed',
+        { merchant_requested: { additional_checkboxes: 'yes' } },
+      ],
+    ])('rejects when %s: no claim, no order', async (_name, extra) => {
+      const b = withTerms(
+        build(null, {
+          session: sessionRow({ terms_context: SNAPSHOT }),
+          customer: loggedIn,
+        }),
+      );
+      rejected(
+        await b.service.handleValidation('sess-1', 'cb-token', {
+          ...body,
+          ...extra,
+        }),
+      );
+      expect(b.orders.create).not.toHaveBeenCalled();
+      expect(b.prisma.kustomCheckoutSession.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('rejects a session opened before the setting was switched on (no snapshot), even with a ticked box', async () => {
+      const b = withTerms(
+        build(null, { session: sessionRow(), customer: loggedIn }),
+      );
+      rejected(
+        await b.service.handleValidation('sess-1', 'cb-token', {
+          ...body,
+          ...ticked,
+        }),
+      );
+      expect(b.orders.create).not.toHaveBeenCalled();
+    });
+
+    describe('a body without any checkbox state', () => {
+      /** The Kustom client of the next call, with a readable order. */
+      const withKustomOrder = (
+        b: ReturnType<typeof build>,
+        read: () => Promise<unknown>,
+      ) => {
+        const getCheckout = jest.fn(read);
+        (KustomClient as unknown as jest.Mock).mockImplementation(() => ({
+          createCheckout: b.createCheckout,
+          updateCheckout: b.updateCheckout,
+          getCheckout,
+        }));
+        return getCheckout;
+      };
+      const open = () =>
+        withTerms(
+          build(null, {
+            session: sessionRow({
+              terms_context: SNAPSHOT,
+              kustom_order_id: 'k-1',
+            }),
+            customer: loggedIn,
+          }),
+        );
+
+      it('reads the order from Kustom and approves a ticked box', async () => {
+        const b = open();
+        const getCheckout = withKustomOrder(b, () => Promise.resolve(ticked));
+        const res = await b.service.handleValidation(
+          'sess-1',
+          'cb-token',
+          body,
+        );
+        expect(res).toEqual({ ok: true, body: { ok: true } });
+        expect(getCheckout).toHaveBeenCalledWith('k-1');
+        expect(createOpts(b).termsAcceptance).toMatchObject({
+          source: 'kustom',
+        });
+      });
+
+      it.each([
+        [
+          'unticked there',
+          () =>
+            Promise.resolve({
+              merchant_requested: {
+                additional_checkboxes: [
+                  { id: 'terms_acceptance', checked: false },
+                ],
+              },
+            }),
+        ],
+        ['silent there as well', () => Promise.resolve({})],
+        ['unreadable', () => Promise.reject(new Error('kustom down'))],
+      ])('rejects when the order is %s', async (_name, read) => {
+        const b = open();
+        withKustomOrder(b, read);
+        rejected(await b.service.handleValidation('sess-1', 'cb-token', body));
+        expect(b.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('never reads the order when the body reports an unticked box', async () => {
+        const b = open();
+        const getCheckout = withKustomOrder(b, () => Promise.resolve(ticked));
+        rejected(
+          await b.service.handleValidation('sess-1', 'cb-token', {
+            ...body,
+            merchant_requested: {
+              additional_checkboxes: [
+                { id: 'terms_acceptance', checked: false },
+              ],
+            },
+          }),
+        );
+        expect(getCheckout).not.toHaveBeenCalled();
+      });
+    });
+
+    it('a session with a snapshot still requires the box after the store switched the setting off', async () => {
+      const b = withTerms(
+        build(null, {
+          session: sessionRow({ terms_context: SNAPSHOT }),
+          customer: loggedIn,
+        }),
+        null,
+      );
+      rejected(await b.service.handleValidation('sess-1', 'cb-token', body));
+      expect(b.orders.create).not.toHaveBeenCalled();
+    });
+
+    it('a ticked box creates the order with source kustom, from the snapshot', async () => {
+      const b = withTerms(
+        build(null, {
+          session: sessionRow({ terms_context: SNAPSHOT }),
+          customer: loggedIn,
+        }),
+        // The store bumped its version meanwhile: the snapshot still wins.
+        { ...TERMS, terms_version: '2027-01' },
+      );
+      const before = Date.now();
+      const res = await b.service.handleValidation('sess-1', 'cb-token', {
+        ...body,
+        ...ticked,
+      });
+      expect(res).toEqual({ ok: true, body: { ok: true } });
+      const acceptance = createOpts(b).termsAcceptance as Record<
+        string,
+        string
+      >;
+      expect(acceptance).toStrictEqual({
+        accepted_at: acceptance.accepted_at,
+        terms_url: SNAPSHOT.terms_url,
+        privacy_url: SNAPSHOT.privacy_url,
+        refund_url: null,
+        terms_version: '2026-12',
+        text: SV,
+        locale: 'sv',
+        source: 'kustom',
+        hash: 'snapshot-hash',
+        // The browser of the session, not Kustom's server.
+        ip: '203.0.113.7',
+        user_agent: 'Mozilla/5.0 (X11)',
+      });
+      const at = Date.parse(acceptance.accepted_at);
+      expect(at).toBeGreaterThanOrEqual(before);
+      expect(at).toBeLessThanOrEqual(Date.now());
+      // The client never sends the flag on this path.
+      expect(b.orders.create.mock.calls[0][1]).not.toHaveProperty(
+        'terms_accepted',
+      );
+    });
+
+    it('setting off: validation is unchanged and passes no acceptance, with or without merchant_requested', async () => {
+      for (const extra of [{}, ticked]) {
+        const b = build(null, { session: sessionRow(), customer: loggedIn });
+        const res = await b.service.handleValidation('sess-1', 'cb-token', {
+          ...body,
+          ...extra,
+        });
+        expect(res).toEqual({ ok: true, body: { ok: true } });
+        expect(createOpts(b)).not.toHaveProperty('termsAcceptance');
+      }
+    });
+
+    it('setting off: an already ordered session is re-approved as before (revalidateOrdered)', async () => {
+      const run = async (terms: boolean) => {
+        const b = build(null, {
+          session: sessionRow({ status: 'ordered', order_id: 'o1' }),
+          customer: loggedIn,
+        });
+        if (terms) withTerms(b);
+        const res = await b.service.handleValidation(
+          'sess-1',
+          'cb-token',
+          body,
+        );
+        expect(b.orders.create).not.toHaveBeenCalled();
+        return res;
+      };
+      // An ordered session was accepted when its order was created; a
+      // repeated validation is not asked for the checkbox again.
+      expect(await run(true)).toEqual(await run(false));
+    });
+  });
+
+  describe('getConfirmation', () => {
+    const PUBLIC = {
+      accepted_at: '2026-12-22T10:15:30.000Z',
+      terms_url: SNAPSHOT.terms_url,
+      privacy_url: SNAPSHOT.privacy_url,
+      refund_url: null,
+      terms_version: '2026-12',
+      text: SV,
+      locale: 'sv',
+      source: 'kustom',
+    };
+    const confirm = async (extra: Record<string, unknown>) => {
+      const b = build(null, {
+        session: sessionRow({ status: 'ordered', order_id: 'o1' }),
+      });
+      (b.kustom as Record<string, unknown>).confirmOrder = jest.fn(() =>
+        Promise.resolve({ order_id: 'o1', payment_status: 'paid', ...extra }),
+      );
+      return (await b.service.getConfirmation('sess-1', 'sf-token')) as Record<
+        string,
+        unknown
+      >;
+    };
+
+    it('carries the public projection when the order has one', async () => {
+      const res = await confirm({ terms_acceptance: PUBLIC });
+      expect(res.terms_acceptance).toStrictEqual(PUBLIC);
+    });
+
+    it('has no key for an order without one', async () => {
+      expect(await confirm({})).not.toHaveProperty('terms_acceptance');
+    });
   });
 });
