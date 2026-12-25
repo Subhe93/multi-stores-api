@@ -21,12 +21,21 @@ export interface FeedsSettings {
   include_variants: boolean;
   /** Google `g:shipping` service label (e.g. "Standard"); none when null. */
   shipping_label: string | null;
+  /**
+   * Variant option names that mean "pack quantity" (e.g. "Antal"). For a
+   * product with such an option only the variants of its smallest quantity
+   * are listed, so the feed carries the single piece and not the 2- and
+   * 3-packs. Empty = every variant is listed. See single-unit-filter.ts.
+   */
+  single_unit_options: string[];
 }
 
 export const FEEDS_LIMITS = {
   token_length: 32,
   default_brand_length: 70,
   shipping_label_length: 100,
+  single_unit_options_count: 5,
+  single_unit_option_length: 60,
 } as const;
 
 export const DEFAULT_FEEDS_SETTINGS: Readonly<FeedsSettings> = Object.freeze({
@@ -36,6 +45,7 @@ export const DEFAULT_FEEDS_SETTINGS: Readonly<FeedsSettings> = Object.freeze({
   token: null,
   include_variants: true,
   shipping_label: null,
+  single_unit_options: [],
 });
 
 const TOKEN_RE = /^[a-f0-9]{32}$/;
@@ -59,6 +69,27 @@ function optionalText(value: unknown, maxLen: number): string | null {
   return s ? s : null;
 }
 
+/**
+ * Lenient read of the pack-quantity option names: trimmed texts, empty and
+ * over-long ones dropped, duplicates (case-insensitive) removed, capped.
+ */
+export function normalizeSingleUnitOptions(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue;
+    const name = entry.trim();
+    if (!name || name.length > FEEDS_LIMITS.single_unit_option_length) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+    if (out.length >= FEEDS_LIMITS.single_unit_options_count) break;
+  }
+  return out;
+}
+
 /** Lenient read: defaults merged, invalid keys replaced by their default. */
 export function normalizeFeedsSettings(raw: unknown): FeedsSettings {
   const d = DEFAULT_FEEDS_SETTINGS;
@@ -78,6 +109,7 @@ export function normalizeFeedsSettings(raw: unknown): FeedsSettings {
       r.shipping_label,
       FEEDS_LIMITS.shipping_label_length,
     ),
+    single_unit_options: normalizeSingleUnitOptions(r.single_unit_options),
   };
 }
 
@@ -116,6 +148,26 @@ export function validateFeedsSettings(raw: unknown): {
     const v = raw[key];
     if (typeof v !== 'string' || v.trim().length > maxLen) {
       errors.push(`${key} must be a text of at most ${maxLen} characters.`);
+    }
+  }
+  if ('single_unit_options' in raw && raw.single_unit_options !== null) {
+    const list = raw.single_unit_options;
+    const maxCount = FEEDS_LIMITS.single_unit_options_count;
+    const maxLen = FEEDS_LIMITS.single_unit_option_length;
+    if (!Array.isArray(list)) {
+      errors.push('single_unit_options must be a list of option names.');
+    } else if (list.length > maxCount) {
+      errors.push(
+        `single_unit_options must hold at most ${maxCount} option names.`,
+      );
+    } else if (
+      list.some(
+        (v) => typeof v !== 'string' || !v.trim() || v.trim().length > maxLen,
+      )
+    ) {
+      errors.push(
+        `Every single_unit_options entry must be a text of 1 to ${maxLen} characters.`,
+      );
     }
   }
   if ('token' in raw && raw.token !== null && !isFeedToken(raw.token)) {

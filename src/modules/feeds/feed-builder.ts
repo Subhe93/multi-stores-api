@@ -34,9 +34,28 @@ export interface FeedItem {
   custom_label_0: string | null;
   color: string | null;
   size: string | null;
-  /** Google g:shipping rows: one per market country when a label is set. */
-  shipping: { country: string; service: string }[];
+  /**
+   * Google g:shipping rows, at most one per feed country. A row with a
+   * `price` carries what the product page publishes for that country (cost
+   * of buying one unit, delivery days); a row without one only names the
+   * service (the store's shipping label, nothing known about the cost).
+   */
+  shipping: FeedShipping[];
 }
+
+export interface FeedShipping {
+  country: string;
+  service: string;
+  /** Shipping cost in the item's currency; 0 = free shipping. */
+  price?: number | null;
+  /** Business days before dispatch (store handling time). */
+  handling_days?: { min: number; max: number } | null;
+  /** Business days in transit (the shipping method's estimate). */
+  transit_days?: { min: number; max: number } | null;
+}
+
+/** Google accepts at most 100 shipping entries per product. */
+export const MAX_SHIPPING_ROWS = 100;
 
 export interface FeedChannel {
   title: string;
@@ -84,14 +103,34 @@ export function googleItem(item: FeedItem): string {
   parts.push(tag('g:item_group_id', item.item_group_id));
   parts.push(tag('g:color', item.color));
   parts.push(tag('g:size', item.size));
-  for (const s of item.shipping) {
-    parts.push(
-      `<g:shipping>${tag('g:country', s.country)}${tag('g:service', s.service)}</g:shipping>`,
-    );
+  for (const s of item.shipping.slice(0, MAX_SHIPPING_ROWS)) {
+    parts.push(`<g:shipping>${shippingBody(s, item.currency)}</g:shipping>`);
   }
   parts.push(tag('g:custom_label_0', item.custom_label_0));
   parts.push('</item>');
   return parts.filter(Boolean).join('');
+}
+
+/**
+ * Sub-attributes of one g:shipping, in Google's documented order: country,
+ * service, price, handling time, transit time. Google only reads the times
+ * of an entry that also has a price, so they are never written without one.
+ */
+function shippingBody(s: FeedShipping, currency: string): string {
+  let out = tag('g:country', s.country) + tag('g:service', s.service);
+  if (s.price == null) return out;
+  out += tag('g:price', feedMoney(s.price, currency));
+  if (s.handling_days) {
+    out +=
+      tag('g:min_handling_time', String(s.handling_days.min)) +
+      tag('g:max_handling_time', String(s.handling_days.max));
+  }
+  if (s.transit_days) {
+    out +=
+      tag('g:min_transit_time', String(s.transit_days.min)) +
+      tag('g:max_transit_time', String(s.transit_days.max));
+  }
+  return out;
 }
 
 /** Head of the Google feed (up to and including the channel metadata). */

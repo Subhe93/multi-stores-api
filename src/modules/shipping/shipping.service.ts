@@ -21,6 +21,11 @@ import {
   PRODUCT_SHIPPING_SELECT,
 } from '../../common/shipping/requires-shipping';
 import { readStoredCheckoutSettings } from '../stores/checkout-settings';
+import {
+  cheapestDeliveryRate,
+  type DeliveryRateOutcome,
+  type ProductDeliveryRate,
+} from './product-delivery-rate';
 
 type OwnerType = 'provider' | 'creator';
 
@@ -180,6 +185,58 @@ export function resolveShippingMethodName(
     }
   }
   return method.name;
+}
+
+/** The product columns the profile resolution reads. */
+export interface ProfileSourceProduct {
+  shipping_profile_id: string | null;
+  provider_id: string | null;
+  creator_id: string | null;
+}
+
+/**
+ * Where a product's shipping profile comes from: its own profile, else the
+ * default profile of its provider, else (creator-only product) the default
+ * profile of its creator. A provider product never falls back to the
+ * creator. The single rule behind resolveProfileIds() and the batched
+ * deliveryRatesForProducts().
+ */
+export function shippingProfileSource(
+  product: ProfileSourceProduct,
+):
+  | { kind: 'own'; profileId: string }
+  | { kind: 'provider' | 'creator'; ownerId: string }
+  | null {
+  if (product.shipping_profile_id) {
+    return { kind: 'own', profileId: product.shipping_profile_id };
+  }
+  if (product.provider_id) {
+    return { kind: 'provider', ownerId: product.provider_id };
+  }
+  if (product.creator_id) {
+    return { kind: 'creator', ownerId: product.creator_id };
+  }
+  return null;
+}
+
+/** One product of deliveryRatesForProducts(). */
+export interface DeliveryRateProduct extends ProfileSourceProduct {
+  id: string;
+  /** Price of ONE unit in the response currency (market currency if any). */
+  subtotal: number;
+  requires_shipping?: boolean | null;
+}
+
+/** A destination's cheapest delivery rate plus the chosen method's name. */
+export interface ProductDeliveryRateWithService extends ProductDeliveryRate {
+  /** Null for the implicit free rate of a product without a profile. */
+  service: string | null;
+}
+
+export interface ProductDeliveryRates {
+  requires_shipping: boolean;
+  /** Request order; a country with nothing to publish is absent. */
+  rates: ProductDeliveryRateWithService[];
 }
 
 /** Cheapest method; ties keep the configured order. */
@@ -730,18 +787,20 @@ export class ShippingService {
     for (const prod of products) {
       if (!opts.linesPrefiltered && !lineRequiresShipping(prod)) continue;
       anyRequiresShipping = true;
-      if (prod.shipping_profile_id) {
-        profileIds.add(prod.shipping_profile_id);
-      } else if (prod.provider_id) {
+      const source = shippingProfileSource(prod);
+      if (!source) continue;
+      if (source.kind === 'own') {
+        profileIds.add(source.profileId);
+      } else if (source.kind === 'provider') {
         const defaultProfile = await this.prisma.shippingProfile.findFirst({
-          where: { provider_id: prod.provider_id, is_default: true },
+          where: { provider_id: source.ownerId, is_default: true },
           select: { id: true },
         });
         if (defaultProfile) profileIds.add(defaultProfile.id);
-      } else if (prod.creator_id) {
+      } else {
         // Creator-only product: fall back to the creator's default profile.
         const defaultProfile = await this.prisma.shippingProfile.findFirst({
-          where: { creator_id: prod.creator_id, is_default: true },
+          where: { creator_id: source.ownerId, is_default: true },
           select: { id: true },
         });
         if (defaultProfile) profileIds.add(defaultProfile.id);
@@ -1035,9 +1094,7 @@ export class ShippingService {
       money ? { ...dto, subtotal: money.toBase(dto.subtotal) } : dto,
     );
     if (!quote.available) return quote;
-    if (money) {
-      for (const m of quote.methods) m.cost = money.fromBase(m.cost);
-    }
+    this.toResponseMoney(quote, money);
     const cheapest = cheapestOf(quote.methods);
     return {
       ...quote,
@@ -1045,6 +1102,152 @@ export class ShippingService {
       estimated_days: cheapest?.estimated_days ?? null,
       free_shipping: (cheapest?.cost ?? 0) === 0,
     };
+  }
+
+  /** Converts the costs of an available quote into the market currency. */
+  private toResponseMoney(
+    quote: ShippingItemsQuote,
+    money?: ShippingMoney | null,
+  ): void {
+    if (!money) return;
+    for (const m of quote.methods) m.cost = money.fromBase(m.cost);
+  }
+
+  /**
+   * The cheapest DELIVERY rate of MANY products for several destinations,
+   * each product priced as a cart holding one unit of it: what the product
+   * page publishes (storefront shipping-rates read = estimate() per country
+   * + cheapestDeliveryRate) computed for a whole catalogue, for the Google
+   * feed. Same pricing code as estimate(): quoteResolved() (findZone,
+   * quoteZone, mergeProfileQuotes), the same money conversion and the same
+   * cheapestDeliveryRate rule.
+   *
+   * Queries: at most 3 whatever the number of products and countries (the
+   * default profiles of the providers and of the creators that some product
+   * falls back to, then the profiles with zones and methods). Pricing is in
+   * memory, memoised per (profile, country, base subtotal).
+   *
+   * A default profile is picked oldest first when an owner has several
+   * flagged (setDefaultProfile keeps one); the checkout's findFirst has no
+   * order, so only such inconsistent data could make the two differ.
+   */
+  async deliveryRatesForProducts(input: {
+    products: DeliveryRateProduct[];
+    countries: string[];
+    locale?: string | null;
+    money?: ShippingMoney | null;
+  }): Promise<Map<string, ProductDeliveryRates>> {
+    const out = new Map<string, ProductDeliveryRates>();
+    const { products, countries, money } = input;
+    if (products.length === 0) return out;
+
+    const shippable = products.filter((p) => lineRequiresShipping(p));
+    const sources = new Map(
+      shippable.map((p) => [p.id, shippingProfileSource(p)] as const),
+    );
+    const ownersOf = (kind: 'provider' | 'creator') => [
+      ...new Set(
+        [...sources.values()].flatMap((s) =>
+          s && s.kind === kind ? [s.ownerId] : [],
+        ),
+      ),
+    ];
+    const providerIds = ownersOf('provider');
+    const creatorIds = ownersOf('creator');
+    const defaultsOrderBy: Prisma.ShippingProfileOrderByWithRelationInput[] = [
+      { created_at: 'asc' },
+      { id: 'asc' },
+    ];
+    const [providerDefaults, creatorDefaults] = await Promise.all([
+      providerIds.length
+        ? this.prisma.shippingProfile.findMany({
+            where: { provider_id: { in: providerIds }, is_default: true },
+            select: { id: true, provider_id: true },
+            orderBy: defaultsOrderBy,
+          })
+        : [],
+      creatorIds.length
+        ? this.prisma.shippingProfile.findMany({
+            where: { creator_id: { in: creatorIds }, is_default: true },
+            select: { id: true, creator_id: true },
+            orderBy: defaultsOrderBy,
+          })
+        : [],
+    ]);
+    const defaultOf = { provider: new Map(), creator: new Map() } as Record<
+      'provider' | 'creator',
+      Map<string, string>
+    >;
+    for (const row of providerDefaults) {
+      if (row.provider_id && !defaultOf.provider.has(row.provider_id)) {
+        defaultOf.provider.set(row.provider_id, row.id);
+      }
+    }
+    for (const row of creatorDefaults) {
+      if (row.creator_id && !defaultOf.creator.has(row.creator_id)) {
+        defaultOf.creator.set(row.creator_id, row.id);
+      }
+    }
+    const profileIdOf = new Map<string, string | null>();
+    for (const [productId, source] of sources) {
+      profileIdOf.set(
+        productId,
+        !source
+          ? null
+          : source.kind === 'own'
+            ? source.profileId
+            : (defaultOf[source.kind].get(source.ownerId) ?? null),
+      );
+    }
+    const wantedIds = [
+      ...new Set([...profileIdOf.values()].filter((id): id is string => !!id)),
+    ];
+    const profiles = wantedIds.length
+      ? await this.prisma.shippingProfile.findMany({
+          where: { id: { in: wantedIds } },
+          include: zonesInclude,
+        })
+      : [];
+    const profileById = new Map(profiles.map((p) => [p.id, p]));
+
+    const memo = new Map<string, DeliveryRateOutcome>();
+    for (const product of products) {
+      if (!lineRequiresShipping(product)) {
+        out.set(product.id, { requires_shipping: false, rates: [] });
+        continue;
+      }
+      const profileId = profileIdOf.get(product.id) ?? null;
+      const profile = profileId ? profileById.get(profileId) : undefined;
+      const resolved: ResolvedQuoteProfiles = {
+        requiresShipping: true,
+        profileIds: profileId ? [profileId] : [],
+        profiles: profile ? [profile] : [],
+      };
+      const subtotalBase = money
+        ? money.toBase(product.subtotal)
+        : product.subtotal;
+      const rates: ProductDeliveryRateWithService[] = [];
+      for (const country of countries) {
+        const key = `${profileId ?? ''}|${country}|${subtotalBase}`;
+        let outcome = memo.get(key);
+        if (!outcome) {
+          const quote = this.quoteResolved(resolved, {
+            country_code: country,
+            item_count: 1,
+            subtotal: subtotalBase,
+            locale: input.locale ?? undefined,
+          });
+          if (quote.available) this.toResponseMoney(quote, money);
+          outcome = cheapestDeliveryRate(quote, country);
+          memo.set(key, outcome);
+        }
+        if (outcome.kind === 'rate') {
+          rates.push({ ...outcome.rate, service: outcome.service });
+        }
+      }
+      out.set(product.id, { requires_shipping: true, rates });
+    }
+    return out;
   }
 
   /** `POST /shipping/calculate`: one profile, the legacy shape plus `methods`. */

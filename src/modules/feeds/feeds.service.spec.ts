@@ -7,6 +7,7 @@ import {
   optionsOf,
 } from './feeds.service';
 import { MarketPricingService } from '../markets/market-pricing.service';
+import { ShippingService } from '../shipping/shipping.service';
 import type { MarketContext } from '../markets/market-context';
 import { generateFeedToken } from './feeds-settings';
 
@@ -127,6 +128,10 @@ interface World {
   taxRates: Record<string, unknown>[];
   /** StoreDomain rows (storefront-hosts public host). */
   domains: Record<string, unknown>[];
+  /** ShippingProfile rows with zones and methods. */
+  shippingProfiles: Record<string, unknown>[];
+  /** Rows of the option-names aggregate; null = the query fails. */
+  optionNames: { name: string }[] | null;
 }
 
 function build(w: Partial<World> = {}) {
@@ -138,10 +143,17 @@ function build(w: Partial<World> = {}) {
     markets: null,
     taxRates: [],
     domains: [],
+    shippingProfiles: [],
+    optionNames: [],
     ...w,
   };
   const calls = { productFindMany: 0, updateSettings: [] as unknown[] };
   const prisma = {
+    $queryRaw: jest.fn(() =>
+      world.optionNames
+        ? Promise.resolve(world.optionNames)
+        : Promise.reject(new Error('db down')),
+    ),
     store: {
       findUnique: jest.fn(
         async ({ where }: { where: { slug?: string; id?: string } }) => {
@@ -224,6 +236,30 @@ function build(w: Partial<World> = {}) {
       findMany: jest.fn(() => Promise.resolve(world.domains)),
     },
     taxClass: { findMany: jest.fn(async () => []) },
+    shippingProfile: {
+      findMany: jest.fn(
+        async ({
+          where,
+        }: {
+          where: {
+            id?: { in: string[] };
+            creator_id?: { in: string[] };
+            provider_id?: { in: string[] };
+            is_default?: boolean;
+          };
+        }) =>
+          world.shippingProfiles.filter(
+            (r) =>
+              (!where.id || where.id.in.includes(r.id as string)) &&
+              (!where.creator_id ||
+                where.creator_id.in.includes(r.creator_id as string)) &&
+              (!where.provider_id ||
+                where.provider_id.in.includes(r.provider_id as string)) &&
+              (where.is_default === undefined ||
+                r.is_default === where.is_default),
+          ),
+      ),
+    },
   };
   const storeApps = {
     isEnabled: jest.fn(() => Promise.resolve(world.markets !== null)),
@@ -302,6 +338,7 @@ function build(w: Partial<World> = {}) {
     markets as never,
     new MarketPricingService(prisma as never),
     taxService as never,
+    new ShippingService(prisma as never),
   );
   return { service, world, calls, prisma, storeApps };
 }
@@ -651,8 +688,18 @@ describe('FeedsService.publicFeed (M5.6)', () => {
         product({
           id: 'p1',
           translations: [
-            { locale: 'de', title: 'Buchstabe', description: '', slug: '3d-buchstabe' },
-            { locale: 'sv', title: 'Bokstav', description: '', slug: '3d-bokstav' },
+            {
+              locale: 'de',
+              title: 'Buchstabe',
+              description: '',
+              slug: '3d-buchstabe',
+            },
+            {
+              locale: 'sv',
+              title: 'Bokstav',
+              description: '',
+              slug: '3d-bokstav',
+            },
           ],
         }),
         // Degenerate en slug: never a broken `/products/-` link.
@@ -666,20 +713,32 @@ describe('FeedsService.publicFeed (M5.6)', () => {
         // Non-ASCII slug: lowercase percent-encoding like the page canonical.
         product({
           id: 'p3',
-          translations: [{ locale: 'en', title: 'Doors', description: '', slug: 'dörr' }],
+          translations: [
+            { locale: 'en', title: 'Doors', description: '', slug: 'dörr' },
+          ],
         }),
       ],
     });
     const eu = await service.publicFeed('namz', TOKEN, 'google', 'eu');
-    expect(eu.body).toContain('<g:link>https://namz.shop/products/3d-bokstav</g:link>');
-    expect(eu.body).toContain('<g:link>https://namz.shop/products/skylt</g:link>');
-    expect(eu.body).toContain('<g:link>https://namz.shop/products/d%c3%b6rr</g:link>');
+    expect(eu.body).toContain(
+      '<g:link>https://namz.shop/products/3d-bokstav</g:link>',
+    );
+    expect(eu.body).toContain(
+      '<g:link>https://namz.shop/products/skylt</g:link>',
+    );
+    expect(eu.body).toContain(
+      '<g:link>https://namz.shop/products/d%c3%b6rr</g:link>',
+    );
     expect(eu.body).not.toContain('/products/-<');
     // Title stays the feed-locale translation logic (unchanged).
     expect(eu.body).toContain('<g:title>Sign</g:title>');
     const se = await service.publicFeed('namz', TOKEN, 'google');
-    expect(se.body).toContain('<g:link>https://namz.se/products/3d-bokstav</g:link>');
-    expect(se.body).toContain('<g:link>https://namz.se/products/skylt</g:link>');
+    expect(se.body).toContain(
+      '<g:link>https://namz.se/products/3d-bokstav</g:link>',
+    );
+    expect(se.body).toContain(
+      '<g:link>https://namz.se/products/skylt</g:link>',
+    );
   });
 
   it('prices through the market helper, links the market domain, hides market-hidden products', async () => {
@@ -967,5 +1026,634 @@ describe('availabilityOf (same rule as checkout)', () => {
     expect(availabilityOf(true, undefined)).toBe('in_stock');
     expect(availabilityOf(true, 0)).toBe('out_of_stock');
     expect(availabilityOf(true, 4)).toBe('in_stock');
+  });
+});
+
+// ── g:shipping cost and delivery time ───────────────────────────────────────
+
+function shipMethod(over: Record<string, unknown> = {}) {
+  return {
+    id: 'sm-standard',
+    name: 'Standardfrakt',
+    translations: { en: 'Standard delivery' },
+    type: 'DELIVERY',
+    base_cost: 49,
+    per_item_cost: 0,
+    free_threshold: null,
+    estimated_days_min: 3,
+    estimated_days_max: 7,
+    is_active: true,
+    ...over,
+  };
+}
+
+function shipProfile(over: Record<string, unknown> = {}) {
+  return {
+    id: 'sp-default',
+    creator_id: CREATOR_ID,
+    provider_id: null,
+    is_default: true,
+    zones: [
+      {
+        id: 'z-se',
+        countries: ['SE'],
+        base_cost: 0,
+        per_item_cost: 0,
+        free_threshold: null,
+        estimated_days_min: 0,
+        estimated_days_max: 0,
+        hide_others_when_free: false,
+        methods: [shipMethod()],
+      },
+    ],
+    ...over,
+  };
+}
+
+/** A fixture product that resolves to the creator's default profile. */
+function shippable(over: Record<string, unknown> = {}) {
+  return product({ creator_id: CREATOR_ID, ...over });
+}
+
+function shippingBlocks(xml: string): string[] {
+  return xml.match(/<g:shipping>.*?<\/g:shipping>/g) ?? [];
+}
+
+describe('FeedsService g:shipping cost and delivery time', () => {
+  it('carries the cheapest delivery price, handling and transit days of the product page', async () => {
+    const { service } = build({
+      store: store({
+        merchant_policies: { handling: { min_days: 1, max_days: 2 } },
+      }),
+      products: [shippable()],
+      shippingProfiles: [
+        shipProfile({
+          zones: [
+            {
+              ...shipProfile().zones[0],
+              methods: [
+                shipMethod({
+                  id: 'sm-pickup',
+                  name: 'Upphämtning',
+                  translations: null,
+                  type: 'PICKUP',
+                  base_cost: 0,
+                }),
+                shipMethod({
+                  id: 'sm-express',
+                  name: 'Express',
+                  translations: null,
+                  base_cost: 99,
+                  estimated_days_min: 1,
+                  estimated_days_max: 2,
+                }),
+                shipMethod(),
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const xml = (await service.publicFeed('namz', TOKEN, 'google')).body;
+    expect(shippingBlocks(xml)).toEqual([
+      '<g:shipping><g:country>SE</g:country><g:service>Standardfrakt</g:service>' +
+        '<g:price>49.00 SEK</g:price>' +
+        '<g:min_handling_time>1</g:min_handling_time><g:max_handling_time>2</g:max_handling_time>' +
+        '<g:min_transit_time>3</g:min_transit_time><g:max_transit_time>7</g:max_transit_time>' +
+        '</g:shipping>',
+    ]);
+  });
+
+  it('no handling time configured: price and transit days only', async () => {
+    const { service } = build({
+      products: [shippable()],
+      shippingProfiles: [shipProfile()],
+    });
+    const xml = (await service.publicFeed('namz', TOKEN, 'google')).body;
+    expect(shippingBlocks(xml)).toEqual([
+      '<g:shipping><g:country>SE</g:country><g:service>Standardfrakt</g:service>' +
+        '<g:price>49.00 SEK</g:price>' +
+        '<g:min_transit_time>3</g:min_transit_time><g:max_transit_time>7</g:max_transit_time>' +
+        '</g:shipping>',
+    ]);
+  });
+
+  it('free shipping from the threshold is judged on ONE unit of the product base price', async () => {
+    const profile = shipProfile({
+      zones: [
+        {
+          ...shipProfile().zones[0],
+          methods: [shipMethod({ free_threshold: 500 })],
+        },
+      ],
+    });
+    const { service } = build({
+      products: [
+        shippable({ id: 'p-cheap', base_price: 499 }),
+        shippable({ id: 'p-dear', base_price: 500 }),
+      ],
+      shippingProfiles: [profile],
+    });
+    const xml = (await service.publicFeed('namz', TOKEN, 'google')).body;
+    const [cheap, dear] = xml.split('<item>').slice(1);
+    expect(cheap).toContain('<g:id>p-cheap</g:id>');
+    expect(cheap).toContain(
+      '<g:service>Standardfrakt</g:service><g:price>49.00 SEK</g:price>',
+    );
+    expect(dear).toContain('<g:id>p-dear</g:id>');
+    expect(dear).toContain(
+      '<g:service>Standardfrakt</g:service><g:price>0.00 SEK</g:price>',
+    );
+  });
+
+  it('the shipping label only renames the service', async () => {
+    const { service } = build({
+      settings: { token: TOKEN, shipping_label: 'Standard' },
+      products: [shippable()],
+      shippingProfiles: [shipProfile()],
+    });
+    const xml = (await service.publicFeed('namz', TOKEN, 'google')).body;
+    expect(shippingBlocks(xml)).toEqual([
+      '<g:shipping><g:country>SE</g:country><g:service>Standard</g:service>' +
+        '<g:price>49.00 SEK</g:price>' +
+        '<g:min_transit_time>3</g:min_transit_time><g:max_transit_time>7</g:max_transit_time>' +
+        '</g:shipping>',
+    ]);
+  });
+
+  it('a product that needs no shipping gets no g:shipping, with or without a label', async () => {
+    for (const label of [undefined, 'Standard']) {
+      const { service } = build({
+        settings: { token: TOKEN, ...(label ? { shipping_label: label } : {}) },
+        products: [shippable({ requires_shipping: false })],
+        shippingProfiles: [shipProfile()],
+      });
+      const xml = (await service.publicFeed('namz', TOKEN, 'google')).body;
+      expect(xml).not.toContain('g:shipping');
+    }
+  });
+
+  it('no shipping method for the country: exactly the output of before (label alone, or nothing)', async () => {
+    const profiles = [
+      // Default profile without a zone for SE.
+      shipProfile({
+        zones: [{ ...shipProfile().zones[0], countries: ['NO'] }],
+      }),
+    ];
+    const withLabel = build({
+      settings: { token: TOKEN, shipping_label: 'Standard' },
+      products: [shippable()],
+      shippingProfiles: profiles,
+    });
+    expect(
+      shippingBlocks(
+        (await withLabel.service.publicFeed('namz', TOKEN, 'google')).body,
+      ),
+    ).toEqual([
+      '<g:shipping><g:country>SE</g:country><g:service>Standard</g:service></g:shipping>',
+    ]);
+    const without = build({
+      products: [shippable()],
+      shippingProfiles: profiles,
+    });
+    expect(
+      (await without.service.publicFeed('namz', TOKEN, 'google')).body,
+    ).not.toContain('g:shipping');
+    // Pickup only: no delivery rate to publish either.
+    const pickupOnly = build({
+      products: [shippable()],
+      shippingProfiles: [
+        shipProfile({
+          zones: [
+            {
+              ...shipProfile().zones[0],
+              methods: [shipMethod({ type: 'PICKUP', base_cost: 0 })],
+            },
+          ],
+        }),
+      ],
+    });
+    expect(
+      (await pickupOnly.service.publicFeed('namz', TOKEN, 'google')).body,
+    ).not.toContain('g:shipping');
+  });
+
+  it('a store without shipping methods: byte-identical body whatever the product columns say', async () => {
+    const bare = build();
+    const withColumns = build({
+      products: [shippable({ shipping_profile_id: null, provider_id: null })],
+    });
+    for (const format of ['google', 'facebook'] as const) {
+      expect(
+        (await withColumns.service.publicFeed('namz', TOKEN, format)).body,
+      ).toBe((await bare.service.publicFeed('namz', TOKEN, format)).body);
+    }
+    // No profile to load: only the creator-default lookup ran, once per
+    // built format.
+    expect(withColumns.prisma.shippingProfile.findMany).toHaveBeenCalledTimes(
+      2,
+    );
+    expect(bare.prisma.shippingProfile.findMany).not.toHaveBeenCalled();
+  });
+
+  it('market feed: one row per market country, cost converted to the market currency, method name in the feed locale', async () => {
+    const { service } = build({
+      markets: [SE_MARKET, EU_MARKET],
+      products: [shippable()],
+      shippingProfiles: [
+        shipProfile({
+          zones: [
+            {
+              ...shipProfile().zones[0],
+              countries: ['DE', 'FR'],
+              methods: [
+                // Free from 600 SEK: the product costs 100 SEK = 10 EUR.
+                shipMethod({ base_cost: 99, free_threshold: 600 }),
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    const xml = (await service.publicFeed('namz', TOKEN, 'google', 'eu')).body;
+    expect(xml).toContain('<g:price>10.00 EUR</g:price>');
+    expect(shippingBlocks(xml)).toEqual(
+      ['DE', 'FR'].map(
+        (c) =>
+          `<g:shipping><g:country>${c}</g:country><g:service>Standard delivery</g:service>` +
+          '<g:price>9.90 EUR</g:price>' +
+          '<g:min_transit_time>3</g:min_transit_time><g:max_transit_time>7</g:max_transit_time>' +
+          '</g:shipping>',
+      ),
+    );
+  });
+
+  it('market without a rate: no shipping price (costs cannot be converted)', async () => {
+    const { service, prisma } = build({
+      markets: [
+        SE_MARKET,
+        { ...EU_MARKET, rate: null, priceRule: { mode: 'fixed' } } as never,
+      ],
+      priceRows: [
+        {
+          market_id: 'm-eu',
+          product_id: 'p1',
+          variant_id: null,
+          price: 12,
+          compare_at_price: null,
+          available: true,
+        },
+      ],
+      products: [shippable()],
+      shippingProfiles: [shipProfile()],
+    });
+    const xml = (await service.publicFeed('namz', TOKEN, 'google', 'eu')).body;
+    expect(xml).not.toContain('g:shipping');
+    expect(prisma.shippingProfile.findMany).not.toHaveBeenCalled();
+  });
+
+  it('variant items share the product rows, and 300 products with 3 variants each cost 2 shipping queries', async () => {
+    const variants = ['a', 'b', 'c'].map((s) => ({
+      mpn: null,
+      price_adjustment: s === 'c' ? 900 : 0,
+      compare_at_price: null,
+      stock_quantity: null,
+      options: {},
+      images: [],
+    }));
+    const products = Array.from({ length: 300 }, (_, i) =>
+      shippable({
+        id: `p${i}`,
+        base_price: 100 + (i % 5),
+        variants: variants.map((v, n) => ({ ...v, id: `p${i}-v${n}` })),
+      }),
+    );
+    const { service, prisma } = build({
+      settings: { token: TOKEN, include_variants: true },
+      products,
+      shippingProfiles: [
+        shipProfile({
+          zones: [
+            {
+              ...shipProfile().zones[0],
+              methods: [shipMethod({ free_threshold: 500 })],
+            },
+          ],
+        }),
+      ],
+    });
+    const feed = await service.publicFeed('namz', TOKEN, 'google');
+    expect(feed.items).toBe(900);
+    // Every variant carries the product's rate, also the one priced above
+    // the free-shipping threshold (the product page does the same).
+    expect(shippingBlocks(feed.body)).toHaveLength(900);
+    expect(new Set(shippingBlocks(feed.body)).size).toBe(1);
+    expect(feed.body).not.toContain('<g:price>0.00 SEK</g:price>');
+    // Creator default lookup + profiles with zones: nothing per product.
+    expect(prisma.shippingProfile.findMany).toHaveBeenCalledTimes(2);
+    expect(prisma.product.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('the Meta CSV has no shipping column and stays as it was', async () => {
+    const withShipping = build({
+      products: [shippable()],
+      shippingProfiles: [shipProfile()],
+    });
+    const bare = build();
+    expect(
+      (await withShipping.service.publicFeed('namz', TOKEN, 'facebook')).body,
+    ).toBe((await bare.service.publicFeed('namz', TOKEN, 'facebook')).body);
+  });
+
+  it('validate counts items without shipping price, without delivery time and without need of shipping', async () => {
+    const products = [
+      shippable({ id: 'p-ok' }),
+      // Own profile that does not deliver to SE.
+      shippable({ id: 'p-nozone', shipping_profile_id: 'sp-no' }),
+      shippable({ id: 'p-service', requires_shipping: false }),
+    ];
+    const shippingProfiles = [
+      shipProfile(),
+      shipProfile({
+        id: 'sp-no',
+        is_default: false,
+        zones: [{ ...shipProfile().zones[0], countries: ['NO'] }],
+      }),
+    ];
+    // Without a handling time Google cannot show a delivery estimate.
+    const noHandling = build({ products, shippingProfiles });
+    expect(await noHandling.service.validate(USER_ID)).toMatchObject({
+      items: 3,
+      missing_shipping_price: 1,
+      missing_delivery_time: 2,
+      no_shipping_needed: 1,
+    });
+    const full = build({
+      store: store({
+        merchant_policies: { handling: { min_days: 0, max_days: 1 } },
+      }),
+      products,
+      shippingProfiles,
+    });
+    expect(await full.service.validate(USER_ID)).toMatchObject({
+      missing_shipping_price: 1,
+      missing_delivery_time: 1,
+      no_shipping_needed: 1,
+    });
+    // A store without any shipping method: every shippable item is counted.
+    const none = build({ products: [product()] });
+    expect(await none.service.validate(USER_ID)).toMatchObject({
+      missing_shipping_price: 1,
+      missing_delivery_time: 1,
+      no_shipping_needed: 0,
+    });
+  });
+});
+
+// ── Single unit only (pack-quantity options) ────────────────────────────────
+
+function packVariant(id: string, options: Record<string, string>, adj = 0) {
+  return {
+    id,
+    mpn: null,
+    price_adjustment: adj,
+    compare_at_price: null,
+    stock_quantity: null,
+    options,
+    images: [],
+  };
+}
+
+/** Namez shape: colour x pack quantity, plus a necklace and a plain product. */
+function packProducts() {
+  return [
+    product({
+      id: 'bottle',
+      variants: [
+        packVariant('b-red-1', { Färg: 'Röd', Antal: '1 flaska' }),
+        packVariant('b-red-2', { Färg: 'Röd', Antal: '2 flaskor' }, 80),
+        packVariant('b-red-3', { Färg: 'Röd', Antal: '3 flaskor' }, 150),
+        packVariant('b-blue-1', { Färg: 'Blå', Antal: '1 flaska' }),
+        packVariant('b-blue-2', { Färg: 'Blå', Antal: '2 flaskor' }, 80),
+      ],
+    }),
+    product({
+      id: 'necklace',
+      variants: [
+        packVariant('n-1', { Inskription: '1 Inskription' }),
+        packVariant('n-2', { Inskription: '2 Inskriptioner' }, 50),
+      ],
+    }),
+    product({ id: 'plain' }),
+  ];
+}
+
+const idsOfCsv = (csv: string) =>
+  csv
+    .trim()
+    .split('\n')
+    .slice(1)
+    .map((line) => line.split(',')[0]);
+
+describe('FeedsService single unit only (pack-quantity options)', () => {
+  it('no option configured: both bodies are byte-identical to a store without the setting', async () => {
+    for (const format of ['google', 'facebook'] as const) {
+      const before = build({ products: packProducts() });
+      const empty = build({
+        products: packProducts(),
+        settings: { token: TOKEN, single_unit_options: [] },
+      });
+      const a = await before.service.publicFeed('namz', TOKEN, format);
+      const b = await empty.service.publicFeed('namz', TOKEN, format);
+      expect(b.body).toBe(a.body);
+      expect(b.etag).toBe(a.etag);
+      expect(b.items).toBe(8);
+    }
+  });
+
+  it('lists only the smallest quantity per product, in the Google XML and the Meta CSV alike', async () => {
+    const { service } = build({
+      products: packProducts(),
+      // Case and spaces of the name do not matter.
+      settings: { token: TOKEN, single_unit_options: ['  antal '] },
+    });
+    const csv = await service.publicFeed('namz', TOKEN, 'facebook');
+    expect(idsOfCsv(csv.body)).toEqual([
+      'b-red-1',
+      'b-blue-1',
+      // "Inskription" was not picked: the necklace keeps both variants.
+      'n-1',
+      'n-2',
+      'plain',
+    ]);
+    const xml = (await service.publicFeed('namz', TOKEN, 'google')).body;
+    expect(xml.match(/<item>/g)).toHaveLength(5);
+    expect(xml).not.toContain('<g:id>b-red-2</g:id>');
+    expect(xml).not.toContain('<g:id>b-red-3</g:id>');
+    expect(xml).not.toContain('<g:id>b-blue-2</g:id>');
+    // The kept variant keeps its own id, group and landing URL.
+    expect(xml).toContain('<g:id>b-red-1</g:id>');
+    expect(xml).toContain('<g:item_group_id>bottle</g:item_group_id>');
+    expect(xml).toContain('/products/troja?variant=b-red-1</g:link>');
+  });
+
+  it('the kept items are exactly the items of the unfiltered feed', async () => {
+    const all = build({ products: packProducts() });
+    const one = build({
+      products: packProducts(),
+      settings: { token: TOKEN, single_unit_options: ['Antal'] },
+    });
+    const rowsOf = async (s: FeedsService) =>
+      (await s.publicFeed('namz', TOKEN, 'facebook')).body.trim().split('\n');
+    const full = await rowsOf(all.service);
+    const kept = await rowsOf(one.service);
+    expect(kept).toEqual(
+      full.filter((row) => !/^b-(red-2|red-3|blue-2),/.test(row)),
+    );
+  });
+
+  it('matches the option by its label in the feed locale too', async () => {
+    const { service } = build({
+      markets: [SE_MARKET, EU_MARKET],
+      settings: { token: TOKEN, single_unit_options: ['Quantity'] },
+      products: [
+        product({
+          translations: [
+            { locale: 'sv', title: 'Flaska', description: '', slug: 'flaska' },
+            {
+              locale: 'en',
+              title: 'Bottle',
+              description: '',
+              slug: 'bottle',
+              variant_option_labels: { names: { Antal: 'Quantity' } },
+            },
+          ],
+          variants: [
+            packVariant('v1', { Antal: '1 flaska' }),
+            packVariant('v2', { Antal: '2 flaskor' }),
+          ],
+        }),
+      ],
+    });
+    // EU market reads the English labels: "Quantity" is the option.
+    const eu = await service.publicFeed('namz', TOKEN, 'facebook', 'eu');
+    expect(idsOfCsv(eu.body)).toEqual(['v1']);
+    // Swedish feed: neither the key nor its label is "Quantity".
+    const se = await service.publicFeed('namz', TOKEN, 'facebook', 'se');
+    expect(idsOfCsv(se.body)).toEqual(['v1', 'v2']);
+  });
+
+  it('values without a number keep every variant, and a product never loses all its items', async () => {
+    const { service } = build({
+      settings: { token: TOKEN, single_unit_options: ['Antal'] },
+      products: [
+        product({
+          id: 'words',
+          variants: [
+            packVariant('w1', { Antal: 'Enkel' }),
+            packVariant('w2', { Antal: 'Dubbel' }),
+          ],
+        }),
+        product({
+          id: 'packs',
+          variants: [
+            packVariant('k2', { Antal: '2-pack' }),
+            packVariant('k4', { Antal: '4-pack' }),
+          ],
+        }),
+      ],
+    });
+    const csv = await service.publicFeed('namz', TOKEN, 'facebook');
+    expect(idsOfCsv(csv.body)).toEqual(['w1', 'w2', 'k2']);
+  });
+
+  it('is ignored with one item per product (include_variants off)', async () => {
+    const off = { token: TOKEN, include_variants: false };
+    const a = build({ products: packProducts(), settings: off });
+    const b = build({
+      products: packProducts(),
+      settings: { ...off, single_unit_options: ['Antal'] },
+    });
+    expect((await b.service.publicFeed('namz', TOKEN, 'google')).body).toBe(
+      (await a.service.publicFeed('namz', TOKEN, 'google')).body,
+    );
+  });
+
+  it('a changed option list is not served from the body cached for the old one', async () => {
+    const { service, world } = build({ products: packProducts() });
+    expect((await service.publicFeed('namz', TOKEN, 'facebook')).items).toBe(8);
+    world.settings = { token: TOKEN, single_unit_options: ['Antal'] };
+    const next = await service.publicFeed('namz', TOKEN, 'facebook');
+    expect(next.cached).toBe(false);
+    expect(next.items).toBe(5);
+  });
+
+  it('validate counts the variants left out as multi-packs', async () => {
+    const { service } = build({
+      products: packProducts(),
+      settings: { token: TOKEN, single_unit_options: ['Antal'] },
+    });
+    const report = await service.validate(USER_ID);
+    expect(report.products).toBe(3);
+    expect(report.items).toBe(5);
+    expect(report.multi_pack_variants).toBe(3);
+    const plain = build({ products: packProducts() });
+    const untouched = await plain.service.validate(USER_ID);
+    expect(untouched.items).toBe(8);
+    expect(untouched.multi_pack_variants).toBe(0);
+  });
+
+  it('costs no extra query: the same catalogue reads with and without the setting', async () => {
+    const many = () =>
+      Array.from({ length: 200 }, (_, i) =>
+        product({
+          id: `p${i}`,
+          variants: [
+            packVariant(`p${i}-1`, { Antal: '1 st' }),
+            packVariant(`p${i}-2`, { Antal: '2 st' }),
+            packVariant(`p${i}-3`, { Antal: '3 st' }),
+          ],
+        }),
+      );
+    const count = (prisma: Record<string, unknown>) => {
+      let n = 0;
+      const walk = (o: Record<string, unknown>) => {
+        for (const v of Object.values(o)) {
+          if (jest.isMockFunction(v)) n += v.mock.calls.length;
+          else if (v && typeof v === 'object')
+            walk(v as Record<string, unknown>);
+        }
+      };
+      walk(prisma);
+      return n;
+    };
+    const a = build({ products: many() });
+    const b = build({
+      products: many(),
+      settings: { token: TOKEN, single_unit_options: ['Antal'] },
+    });
+    const fa = await a.service.publicFeed('namz', TOKEN, 'google');
+    const fb = await b.service.publicFeed('namz', TOKEN, 'google');
+    expect(fa.items).toBe(600);
+    expect(fb.items).toBe(200);
+    expect(count(b.prisma)).toBe(count(a.prisma));
+  });
+
+  it('mySettings lists the option names of the store with one aggregate query, and survives its failure', async () => {
+    const { service, prisma } = build({
+      optionNames: [
+        { name: 'Färg' },
+        { name: ' Antal ' },
+        { name: '' },
+        { name: 'x'.repeat(61) },
+      ],
+    });
+    const view = await service.mySettings(USER_ID);
+    expect(view.option_names).toEqual(['Färg', 'Antal']);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    const broken = build({ optionNames: null });
+    const fallback = await broken.service.mySettings(USER_ID);
+    expect(fallback.option_names).toEqual([]);
+    expect(fallback.settings.single_unit_options).toEqual([]);
   });
 });

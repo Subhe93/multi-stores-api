@@ -39,7 +39,6 @@ import {
   PricingType,
   Prisma,
   ProductVariant,
-  ShippingMethodType,
   StoreStatus,
   StoreType,
   UserRole,
@@ -59,6 +58,10 @@ import {
 import { isOwnKeyCardReady, isOwnKeyTestMode } from '../payments/payment-route';
 import { PersonalizationService } from '../personalization/personalization.service';
 import { ShippingService } from '../shipping/shipping.service';
+import {
+  cheapestDeliveryRate,
+  type ProductDeliveryRate,
+} from '../shipping/product-delivery-rate';
 import {
   legacyRow,
   shapeFieldsForStorefront,
@@ -423,12 +426,7 @@ export async function resolveProductTargetBySlug(
 export type { PublicReturnPolicy };
 
 /** One destination's cheapest delivery rate (M161 B6). */
-export interface ProductShippingRate {
-  country: string;
-  cost: number;
-  min_days: number | null;
-  max_days: number | null;
-}
+export type ProductShippingRate = ProductDeliveryRate;
 
 export interface ProductShippingRates {
   requires_shipping: boolean;
@@ -3880,26 +3878,12 @@ export class StorefrontService {
         },
         money,
       );
-      if (quote.requires_shipping === false) {
+      // The rule shared with the Google feed (product-delivery-rate.ts).
+      const outcome = cheapestDeliveryRate(quote, country);
+      if (outcome.kind === 'no_shipping') {
         return { requires_shipping: false, currency, rates: [] };
       }
-      if (!quote.available) continue;
-      const delivery = quote.methods.filter(
-        (m) => m.type === ShippingMethodType.DELIVERY,
-      );
-      // No method rows at all (no profile): the product ships free.
-      if (quote.methods.length === 0) {
-        rates.push({ country, cost: 0, min_days: null, max_days: null });
-        continue;
-      }
-      if (delivery.length === 0) continue;
-      const cheapest = delivery.reduce((a, b) => (b.cost < a.cost ? b : a));
-      rates.push({
-        country,
-        cost: cheapest.cost,
-        min_days: cheapest.estimated_days?.min ?? null,
-        max_days: cheapest.estimated_days?.max ?? null,
-      });
+      if (outcome.kind === 'rate') rates.push(outcome.rate);
     }
     // M170 C: handling time + return policies, only on this final return of
     // a shippable product. Every early return above stays as it was, and a

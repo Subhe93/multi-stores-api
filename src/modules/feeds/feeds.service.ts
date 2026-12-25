@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { encodeSlugForUrl } from '@multi-stores/core/slug';
 import { productLinkSlug } from '../../common/slug/product-link-slug';
 import {
@@ -35,13 +35,29 @@ import {
   googleItem,
   type FeedCondition,
   type FeedItem,
+  type FeedShipping,
+  MAX_SHIPPING_ROWS,
   absoluteFeedUrl,
 } from './feed-builder';
 import {
+  ShippingService,
+  type ProductDeliveryRates,
+} from '../shipping/shipping.service';
+import {
+  lineRequiresShipping,
+  PRODUCT_SHIPPING_SELECT,
+} from '../../common/shipping/requires-shipping';
+import {
+  parseMerchantPolicies,
+  publicMerchantPolicies,
+} from '../stores/merchant-policies';
+import {
+  FEEDS_LIMITS,
   FeedsSettings,
   generateFeedToken,
   normalizeFeedsSettings,
 } from './feeds-settings';
+import { multiPackVariantIds } from './single-unit-filter';
 
 /**
  * Feeds app (M5.6): Google Merchant RSS and Meta catalog CSV built from the
@@ -81,6 +97,12 @@ export interface MyFeedsView {
   store_slug: string;
   settings: FeedsSettings;
   urls: FeedUrls[];
+  /**
+   * Variant option names in use on the store's feed products, most used
+   * first (choices of settings.single_unit_options). Only on the settings
+   * read; absent after a token rotation.
+   */
+  option_names?: string[];
 }
 
 export interface FeedValidationReport {
@@ -98,6 +120,24 @@ export interface FeedValidationReport {
    * Counted per item: a variant item with its own mpn is not missing.
    */
   missing_identifier: number;
+  /**
+   * Feed items that need shipping but lack a shipping price for at least
+   * one country of the feed (Google then falls back to the Merchant Center
+   * account settings, or disapproves the item when there are none).
+   */
+  missing_shipping_price: number;
+  /**
+   * Feed items that need shipping but lack a full delivery time (handling
+   * AND transit days) for at least one country of the feed.
+   */
+  missing_delivery_time: number;
+  /** Feed items of products that need no shipping (no g:shipping at all). */
+  no_shipping_needed: number;
+  /**
+   * Variants left out as multi-packs (settings.single_unit_options): they
+   * are not among `items`.
+   */
+  multi_pack_variants: number;
   excluded: { id: string; title: string }[];
 }
 
@@ -114,6 +154,11 @@ const feedProductSelect = {
   gtin: true,
   mpn: true,
   brand: true,
+  // Shipping profile resolution (g:shipping cost / delivery days).
+  ...PRODUCT_SHIPPING_SELECT,
+  shipping_profile_id: true,
+  provider_id: true,
+  creator_id: true,
   google_product_category: true,
   condition: true,
   translations: {
@@ -173,6 +218,8 @@ const feedStoreSelect = {
   currency: true,
   is_active: true,
   creator_id: true,
+  // Handling time of g:shipping (same source as the product page).
+  merchant_policies: true,
   language_config: { select: { primary_locale: true } },
 } as const;
 
@@ -194,6 +241,9 @@ interface TaxSetup {
   data: TaxData;
   country: string | null;
 }
+
+/** Option names offered as pack-quantity choices in the settings panel. */
+const OPTION_NAMES_MAX = 50;
 
 /** Option names read as colour / size (case-insensitive, a few languages). */
 const COLOR_OPTION_NAMES = [
@@ -219,6 +269,7 @@ const SIZE_OPTION_NAMES = [
 
 @Injectable()
 export class FeedsService {
+  private readonly logger = new Logger(FeedsService.name);
   private readonly cache = new Map<string, CacheEntry>();
   /** Builds in progress per cache key (de-duplicates concurrent misses). */
   private readonly inFlight = new Map<string, Promise<BuiltFeed>>();
@@ -230,6 +281,7 @@ export class FeedsService {
     private readonly markets: MarketsContextService,
     private readonly marketPricing: MarketPricingService,
     private readonly taxService: TaxService,
+    private readonly shippingService: ShippingService,
   ) {}
 
   // ── Public feeds ──────────────────────────────────────────────────────────
@@ -271,12 +323,23 @@ export class FeedsService {
       }
       throw err;
     }
-    const cacheKey = [
+    const cacheParts = [
       store.id,
       market?.key ?? '-',
       format,
       settings.include_variants ? 'v' : 'p',
-    ].join(':');
+    ];
+    // A change of the pack-quantity options must not be served from a body
+    // built with the old ones. No part when unset: the key stays as before.
+    if (settings.include_variants && settings.single_unit_options.length > 0) {
+      cacheParts.push(
+        createHash('sha1')
+          .update(JSON.stringify(settings.single_unit_options))
+          .digest('hex')
+          .slice(0, 12),
+      );
+    }
+    const cacheKey = cacheParts.join(':');
     const now = Date.now();
     const hit = this.cache.get(cacheKey);
     if (hit && hit.expiresAt > now) return { ...hit.feed, cached: true };
@@ -361,7 +424,44 @@ export class FeedsService {
       store_slug: store.slug,
       settings,
       urls: await this.urlsOf(store, settings),
+      option_names: await this.optionNamesOf(store),
     };
+  }
+
+  /**
+   * Variant option names of the store's feed products (published, not
+   * excluded, active variants), most used first. One aggregate query; a
+   * failure only empties the list (the panel then takes typed names).
+   */
+  private async optionNamesOf(store: FeedStore): Promise<string[]> {
+    if (!store.creator_id) return [];
+    try {
+      const rows = await this.prisma.$queryRaw<{ name: string }[]>`
+        SELECT k.name AS name
+        FROM "ProductVariant" v
+        JOIN "Product" p ON p.id = v.product_id
+        CROSS JOIN LATERAL jsonb_object_keys(
+          CASE WHEN jsonb_typeof(v.options) = 'object'
+               THEN v.options ELSE '{}'::jsonb END
+        ) AS k(name)
+        WHERE p.creator_id = ${store.creator_id}
+          AND p.status = 'PUBLISHED'
+          AND p.feed_excluded = false
+          AND v.is_active = true
+        GROUP BY k.name
+        ORDER BY COUNT(DISTINCT v.product_id) DESC, k.name ASC
+        LIMIT ${OPTION_NAMES_MAX}`;
+      return rows
+        .map((r) => (typeof r.name === 'string' ? r.name.trim() : ''))
+        .filter(
+          (name) =>
+            name !== '' &&
+            name.length <= FEEDS_LIMITS.single_unit_option_length,
+        );
+    } catch (err) {
+      this.logger.warn(`feed option names failed: ${String(err)}`);
+      return [];
+    }
   }
 
   /** Replaces the token; every old URL answers 404 from now on. */
@@ -393,14 +493,14 @@ export class FeedsService {
     const store = await this.storeOf(userId);
     const settings = await this.ensureToken(store.id);
     const market = await this.markets.resolve(store.id, marketKey);
-    const { items, products, skipped } = await this.collect(
-      store,
-      settings,
-      market,
-    );
+    const { items, products, skipped, shipping, multiPackVariants } =
+      await this.collect(store, settings, market);
     const missingGtin: { id: string; title: string }[] = [];
     const missingBrand: { id: string; title: string }[] = [];
     let missingIdentifier = 0;
+    let missingShippingPrice = 0;
+    let missingDeliveryTime = 0;
+    let noShippingNeeded = 0;
     const locale = this.localeOf(store, market);
     for (const p of products) {
       const title = pickTranslation(p.translations, locale)?.title ?? p.id;
@@ -411,6 +511,29 @@ export class FeedsService {
     }
     for (const item of items) {
       if (!item.gtin && !item.mpn) missingIdentifier++;
+      if (shipping.noShipping.has(item.item_group_id ?? item.id)) {
+        noShippingNeeded++;
+        continue;
+      }
+      const rowOf = (country: string) =>
+        item.shipping.find((s) => s.country === country);
+      const everyCountry = (ok: (row: FeedShipping) => boolean) =>
+        shipping.countries.length > 0 &&
+        shipping.countries.every((country) => {
+          const row = rowOf(country);
+          return row != null && ok(row);
+        });
+      if (!everyCountry((row) => row.price != null)) missingShippingPrice++;
+      if (
+        !everyCountry(
+          (row) =>
+            row.price != null &&
+            row.handling_days != null &&
+            row.transit_days != null,
+        )
+      ) {
+        missingDeliveryTime++;
+      }
     }
     const excludedRows = await this.prisma.product.findMany({
       where: { creator_id: store.creator_id, feed_excluded: true },
@@ -430,6 +553,10 @@ export class FeedsService {
       missing_gtin: missingGtin.slice(0, 100),
       missing_brand: missingBrand.slice(0, 100),
       missing_identifier: missingIdentifier,
+      missing_shipping_price: missingShippingPrice,
+      missing_delivery_time: missingDeliveryTime,
+      no_shipping_needed: noShippingNeeded,
+      multi_pack_variants: multiPackVariants,
       excluded: excludedRows.map((p) => ({
         id: p.id,
         title: pickTranslation(p.translations, locale)?.title ?? p.id,
@@ -518,6 +645,10 @@ export class FeedsService {
     items: FeedItem[];
     products: FeedProductRow[];
     skipped: { excluded: number; hidden_in_market: number };
+    /** What validate() needs to judge the g:shipping rows of the items. */
+    shipping: { countries: string[]; noShipping: Set<string> };
+    /** Variants left out as multi-packs (settings.single_unit_options). */
+    multiPackVariants: number;
   }> {
     const where: Prisma.ProductWhereInput = {
       creator_id: store.creator_id,
@@ -560,20 +691,19 @@ export class FeedsService {
     // Origin that serves relative media URLs (/uploads/...): the public API.
     const mediaOrigin =
       this.config.get<string>('PUBLIC_API_URL') || 'http://localhost:3001';
-    const shippingCountries = market?.countries.length
-      ? market.countries
-      : tax.ctx.taxCountry
-        ? [tax.ctx.taxCountry]
-        : [];
-    const shipping = settings.shipping_label
-      ? shippingCountries.map((country) => ({
-          country,
-          service: settings.shipping_label as string,
-        }))
-      : [];
+    const shippingCountries = (
+      market?.countries.length
+        ? market.countries
+        : tax.ctx.taxCountry
+          ? [tax.ctx.taxCountry]
+          : []
+    ).slice(0, MAX_SHIPPING_ROWS);
 
-    const items: FeedItem[] = [];
-    const products: FeedProductRow[] = [];
+    // Price every product once (also needed for its shipping subtotal).
+    const pricedRows: {
+      p: FeedProductRow;
+      priced: ReturnType<FeedsService['priceOf']>;
+    }[] = [];
     let hidden = 0;
     for (const p of rows) {
       const priced = this.priceOf(p, market, priceRows?.get(p.id));
@@ -581,6 +711,57 @@ export class FeedsService {
         hidden++;
         continue;
       }
+      pricedRows.push({ p, priced });
+    }
+    const deliveryRates = await this.deliveryRates(
+      pricedRows,
+      shippingCountries,
+      market,
+      locale,
+    );
+    const handling =
+      publicMerchantPolicies(
+        parseMerchantPolicies(store.merchant_policies),
+        [],
+        null,
+      ).handling_days ?? null;
+    const noShipping = new Set<string>();
+    // One list per product, shared by all its variant items: the product
+    // page also publishes one shippingDetails for every variant offer.
+    const shippingOf = (p: FeedProductRow): FeedShipping[] => {
+      if (!lineRequiresShipping(p)) {
+        noShipping.add(p.id);
+        return [];
+      }
+      const rates = deliveryRates?.get(p.id)?.rates ?? [];
+      const out: FeedShipping[] = [];
+      for (const country of shippingCountries) {
+        const rate = rates.find((r) => r.country === country);
+        if (rate && rate.service != null) {
+          out.push({
+            country,
+            // The label only renames the service.
+            service: settings.shipping_label ?? rate.service,
+            price: rate.cost,
+            handling_days: handling,
+            transit_days:
+              rate.min_days != null && rate.max_days != null
+                ? { min: rate.min_days, max: rate.max_days }
+                : null,
+          });
+        } else if (settings.shipping_label) {
+          // Nothing known for this country (no shipping method, no
+          // delivery to it): the label alone, as before shipping costs.
+          out.push({ country, service: settings.shipping_label });
+        }
+      }
+      return out;
+    };
+
+    const items: FeedItem[] = [];
+    const products: FeedProductRow[] = [];
+    let multiPackVariants = 0;
+    for (const { p, priced } of pricedRows) {
       products.push(p);
       const tr = pickTranslation(p.translations, locale);
       if (!tr) continue;
@@ -614,7 +795,7 @@ export class FeedsService {
         google_product_category: p.google_product_category,
         product_type: path.path,
         custom_label_0: path.leaf,
-        shipping,
+        shipping: shippingOf(p),
       };
       // Google semantics: `price` is the regular price, `sale_price` the
       // one the customer pays; a compare-at price is the regular one.
@@ -627,9 +808,26 @@ export class FeedsService {
           : { price: current, sale_price: null };
       };
       if (settings.include_variants && p.variants.length > 0) {
+        // Multi-packs of a pack-quantity option are left out. Judged among
+        // the variants that would be listed, so the smallest quantity (and
+        // with it at least one item of the product) always stays.
+        const multiPacks =
+          settings.single_unit_options.length > 0
+            ? multiPackVariantIds(
+                p.variants.filter((v) =>
+                  priced.variants.some((x) => x.id === v.id),
+                ),
+                settings.single_unit_options,
+                labelsForLocale(p.translations, locale),
+              )
+            : null;
         for (const v of p.variants) {
           const pv = priced.variants.find((x) => x.id === v.id);
           if (!pv) continue;
+          if (multiPacks?.has(v.id)) {
+            multiPackVariants++;
+            continue;
+          }
           const vImages = [
             ...v.images.map((i) => absoluteFeedUrl(i.url, mediaOrigin)),
             ...orderedImages.map((i) => i.url),
@@ -681,7 +879,49 @@ export class FeedsService {
       items,
       products,
       skipped: { excluded, hidden_in_market: hidden },
+      shipping: { countries: shippingCountries, noShipping },
+      multiPackVariants,
     };
+  }
+
+  /**
+   * Cheapest delivery rate per product and feed country, from the same
+   * computation as the product page's JSON-LD (the storefront shipping-rates
+   * read): subtotal = the product's base price in the feed currency, one
+   * unit. One batched call for the whole catalogue (at most 3 queries).
+   * Null when there is nothing to compute: no feed country, or a market
+   * without a rate (shipping costs cannot be converted; the page publishes
+   * none either).
+   */
+  private async deliveryRates(
+    pricedRows: {
+      p: FeedProductRow;
+      priced: { base_price: number };
+    }[],
+    countries: string[],
+    market: MarketContext | null,
+    locale: string,
+  ): Promise<Map<string, ProductDeliveryRates> | null> {
+    if (countries.length === 0 || pricedRows.length === 0) return null;
+    if (market && market.rate == null) return null;
+    return this.shippingService.deliveryRatesForProducts({
+      products: pricedRows.map(({ p, priced }) => ({
+        id: p.id,
+        subtotal: priced.base_price,
+        shipping_profile_id: p.shipping_profile_id,
+        provider_id: p.provider_id,
+        creator_id: p.creator_id,
+        requires_shipping: p.requires_shipping,
+      })),
+      countries,
+      locale,
+      money: market
+        ? {
+            toBase: (a: number) => this.marketPricing.toBaseMoney(market, a),
+            fromBase: (a: number) => this.marketPricing.convertMoney(market, a),
+          }
+        : null,
+    });
   }
 
   /** Market prices through the pricing helper; base prices without a market. */

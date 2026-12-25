@@ -131,6 +131,66 @@ describe('Google Merchant RSS item', () => {
     expect(xml).not.toContain('g:item_group_id');
   });
 
+  it('g:shipping carries price, handling and transit times in Google order', () => {
+    const xml = googleItem(
+      item({
+        shipping: [
+          {
+            country: 'SE',
+            service: 'Standardfrakt',
+            price: 49,
+            handling_days: { min: 1, max: 2 },
+            transit_days: { min: 3, max: 7 },
+          },
+          // Free shipping is a price of 0, still written.
+          { country: 'NO', service: 'Standardfrakt', price: 0 },
+        ],
+      }),
+    );
+    expect(xml).toContain(
+      '<g:shipping><g:country>SE</g:country><g:service>Standardfrakt</g:service>' +
+        '<g:price>49.00 SEK</g:price>' +
+        '<g:min_handling_time>1</g:min_handling_time><g:max_handling_time>2</g:max_handling_time>' +
+        '<g:min_transit_time>3</g:min_transit_time><g:max_transit_time>7</g:max_transit_time>' +
+        '</g:shipping>' +
+        '<g:shipping><g:country>NO</g:country><g:service>Standardfrakt</g:service>' +
+        '<g:price>0.00 SEK</g:price></g:shipping>',
+    );
+  });
+
+  it('g:shipping without a price never carries times (Google ignores them) and is the label-only row of before', () => {
+    const xml = googleItem(
+      item({
+        shipping: [
+          {
+            country: 'SE',
+            service: 'Standard',
+            price: null,
+            handling_days: { min: 1, max: 2 },
+            transit_days: { min: 3, max: 7 },
+          },
+        ],
+      }),
+    );
+    expect(xml).toContain(
+      '<g:shipping><g:country>SE</g:country><g:service>Standard</g:service></g:shipping>',
+    );
+    expect(xml).not.toContain('_time>');
+  });
+
+  it('writes at most 100 g:shipping entries', () => {
+    const xml = googleItem(
+      item({
+        shipping: Array.from({ length: 130 }, (_, i) => ({
+          country: `C${i}`,
+          service: 'Standard',
+          price: 1,
+        })),
+      }),
+    );
+    expect(xml.match(/<g:shipping>/g)).toHaveLength(100);
+  });
+
   it('sends identifier_exists=no without gtin/mpn, sale_price with a compare-at', () => {
     const xml = googleItem(
       item({

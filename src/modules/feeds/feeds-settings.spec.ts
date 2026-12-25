@@ -49,7 +49,53 @@ describe('feeds settings (M5.6)', () => {
       token: null,
       include_variants: false,
       shipping_label: null,
+      single_unit_options: [],
     });
+  });
+
+  it('single_unit_options: lenient read trims, de-duplicates and caps', () => {
+    expect(DEFAULT_FEEDS_SETTINGS.single_unit_options).toEqual([]);
+    expect(
+      normalizeFeedsSettings({
+        single_unit_options: [
+          ' Antal ',
+          'antal',
+          '',
+          7,
+          'x'.repeat(61),
+          'Pack',
+        ],
+      }).single_unit_options,
+    ).toEqual(['Antal', 'Pack']);
+    expect(
+      normalizeFeedsSettings({ single_unit_options: 'Antal' })
+        .single_unit_options,
+    ).toEqual([]);
+    expect(
+      normalizeFeedsSettings({
+        single_unit_options: ['a', 'b', 'c', 'd', 'e', 'f', 'g'],
+      }).single_unit_options,
+    ).toEqual(['a', 'b', 'c', 'd', 'e']);
+  });
+
+  it('single_unit_options: strict write (list, at most 5, 1 to 60 characters)', () => {
+    const ok = (v: unknown) =>
+      validateFeedsSettings({ single_unit_options: v });
+    expect(ok([])).toEqual({ ok: true, errors: [] });
+    expect(ok(['Antal', 'Förpackning']).ok).toBe(true);
+    expect(ok(['x'.repeat(60)]).ok).toBe(true);
+    expect(ok('Antal').errors[0]).toMatch(/must be a list/);
+    expect(ok(['a', 'b', 'c', 'd', 'e', 'f']).errors[0]).toMatch(/at most 5/);
+    expect(ok(['x'.repeat(61)]).errors[0]).toMatch(/1 to 60 characters/);
+    expect(ok(['  ']).errors[0]).toMatch(/1 to 60 characters/);
+    expect(ok([3]).errors[0]).toMatch(/1 to 60 characters/);
+    // Reaches the store-apps write path (PUT /stores/my/apps/feeds).
+    expect(
+      validateStoreAppSettings('feeds', { single_unit_options: ['Antal'] }),
+    ).toEqual([]);
+    expect(
+      validateStoreAppSettings('feeds', { single_unit_options: 'Antal' }),
+    ).toHaveLength(1);
   });
 
   it('validates the write strictly (unknown keys, types, token shape)', () => {
