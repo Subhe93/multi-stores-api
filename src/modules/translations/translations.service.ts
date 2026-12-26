@@ -1,12 +1,18 @@
 import {
+  Inject,
   Injectable,
   ForbiddenException,
   NotFoundException,
   Logger,
+  Optional,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  SEARCH_DIRTY_PORT,
+  type SearchDirtyPort,
+} from '../../common/ports/product-search.port';
 import {
   type CreatorHtmlOptions,
   productDescriptionMedia,
@@ -96,7 +102,35 @@ type BulkCounts = {
 export class TranslationsService {
   private readonly logger = new Logger(TranslationsService.name);
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // smart_search app: a new or changed translation changes the store's
+    // search documents. Optional and trailing: absent (a positional spec,
+    // a process without the app's module) = nothing more happens here.
+    @Optional()
+    @Inject(SEARCH_DIRTY_PORT)
+    private readonly searchDirty?: SearchDirtyPort,
+  ) {}
+
+  /**
+   * Queues the search index of a creator's store, or of every store with
+   * the app (`'all'`: a platform category name changed). Not awaited; the
+   * port never rejects, and a broken one must not fail the translation.
+   */
+  private markSearchDirty(target: { creatorId?: string | null } | 'all'): void {
+    if (!this.searchDirty) return;
+    try {
+      if (target === 'all') {
+        void this.searchDirty.markAllStoresDirty().catch(() => undefined);
+      } else if (target.creatorId) {
+        void this.searchDirty
+          .markCreatorDirty(target.creatorId)
+          .catch(() => undefined);
+      }
+    } catch {
+      // See above.
+    }
+  }
 
   /**
    * Returns full translation status overview for all the creator's entities.
@@ -516,6 +550,7 @@ export class TranslationsService {
       }
     }
 
+    if (translated > 0) this.markSearchDirty({ creatorId });
     return {
       total: products.length,
       translated,
@@ -593,6 +628,7 @@ export class TranslationsService {
       }
     }
 
+    if (translated > 0) this.markSearchDirty({ creatorId });
     return {
       total: items.length,
       translated,
@@ -814,6 +850,9 @@ export class TranslationsService {
             slug,
           },
         });
+        // A provider product has no store of its own; its resellers'
+        // documents are built from their own translations.
+        this.markSearchDirty({ creatorId: owner?.creator_id });
         break;
       }
 
@@ -831,6 +870,8 @@ export class TranslationsService {
             description: translated.description,
           },
         });
+        // Platform category: its name is a search word in every store.
+        this.markSearchDirty('all');
         break;
 
       case TranslatableEntity.STATIC_PAGE:
@@ -873,6 +914,7 @@ export class TranslationsService {
             slug,
           },
         });
+        this.markSearchDirty({ creatorId: owner?.creator_id });
         break;
       }
     }

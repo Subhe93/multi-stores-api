@@ -66,6 +66,7 @@ import { AbTestingModule } from './modules/ab-testing/ab-testing.module';
 import { SupplierListingModule } from './modules/supplier-sync/listing-index/supplier-listing.module';
 import { SupplierSyncModule } from './modules/supplier-sync/supplier-sync.module';
 import { CatalogQuoteModule } from './modules/catalog-quote/catalog-quote.module';
+import { SmartSearchModule } from './modules/smart-search/smart-search.module';
 import { ZohoMailModule } from './modules/zoho-mail/zoho-mail.module';
 import { OverviewModule } from './modules/overview/overview.module';
 import { StoreCustomersModule } from './modules/store-customers/store-customers.module';
@@ -176,6 +177,10 @@ import { ConsentLogModule } from './modules/consent-log/consent-log.module';
     // mode. Global: it binds CATALOG_MODE_PORT, which OrdersService injects
     // optionally. No work at load.
     CatalogQuoteModule,
+    // smart_search app (plans/smart-search): per-store search index. Global:
+    // it binds PRODUCT_SEARCH_PORT and SEARCH_DIRTY_PORT, injected optionally.
+    // Its index worker arms one timer unless SEARCH_INDEX_WORKER=off.
+    SmartSearchModule,
   ],
   providers: [
     // ThrottlerModule alone throttles nothing — only routes that explicitly

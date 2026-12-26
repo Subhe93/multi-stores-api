@@ -4,7 +4,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RevalidationService } from '../../common/revalidation/revalidation.service';
+import {
+  RevalidationService,
+  SEARCH_CHANGED,
+} from '../../common/revalidation/revalidation.service';
 import { ProductStatus, UserRole } from '@prisma/client';
 import { CreateVariantDto, UpdateVariantDto } from './dto/variant.dto';
 import {
@@ -51,7 +54,7 @@ export class VariantsService {
       },
       include: { images: true },
     });
-    await this.revalidation.revalidateStoresOfProduct(product);
+    await this.revalidation.revalidateStoresOfProduct(product, SEARCH_CHANGED);
     return created;
   }
 
@@ -129,14 +132,14 @@ export class VariantsService {
       data: dto,
       include: { images: true },
     });
-    await this.revalidation.revalidateStoresOfProduct(product);
+    await this.revalidation.revalidateStoresOfProduct(product, SEARCH_CHANGED);
     return updated;
   }
 
   async delete(id: string, userId: string, userRole: UserRole) {
     const product = await this.assertOwnsVariant(id, userId, userRole);
     const deleted = await this.prisma.productVariant.delete({ where: { id } });
-    await this.revalidation.revalidateStoresOfProduct(product);
+    await this.revalidation.revalidateStoresOfProduct(product, SEARCH_CHANGED);
     return deleted;
   }
 

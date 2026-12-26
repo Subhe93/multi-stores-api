@@ -35,6 +35,8 @@ export type PortFactory = (s: Omit<ListingServices, 'storefront'>) => unknown;
 export function buildListingServices(
   client: PrismaClient,
   portFactory?: PortFactory,
+  /** Bound to PRODUCT_SEARCH_PORT (smart_search app); absent = no port. */
+  searchPort?: unknown,
 ): ListingServices {
   const prisma = client as unknown as PrismaService;
   const revalidation = {
@@ -61,6 +63,7 @@ export function buildListingServices(
     undefined,
     undefined,
     port,
+    searchPort,
   );
   return { prisma, storeApps, markets, marketPricing, storefront };
 }

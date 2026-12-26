@@ -1,0 +1,325 @@
+import {
+  bestCorrection,
+  buildVocabulary,
+  editDistance,
+  expandQuery,
+  expandToken,
+  FUZZY_COST,
+  hasStrictExpansion,
+  QUERY_WORK_BUDGET,
+  SCAN_COST,
+  MAX_EXPANSIONS_PER_TOKEN,
+  maxEditsFor,
+  type VocabTerm,
+} from './search-fuzzy';
+
+const vocab = (...terms: (string | VocabTerm)[]) =>
+  buildVocabulary(
+    terms.map((t) =>
+      typeof t === 'string' ? { term: t, docCount: 1, inTitle: true } : t,
+    ),
+  );
+
+const kinds = (token: string, v: ReturnType<typeof vocab>) =>
+  Object.fromEntries(expandToken(token, v).map((e) => [e.term, e.kind]));
+
+describe('editDistance (Damerau-Levenshtein, cut off)', () => {
+  it('counts insert, delete, substitute and a swap of neighbours as one edit', () => {
+    expect(editDistance('mugg', 'mugg', 2)).toBe(0);
+    expect(editDistance('mugg', 'mug', 2)).toBe(1);
+    expect(editDistance('mug', 'mugg', 2)).toBe(1);
+    expect(editDistance('mugg', 'mygg', 2)).toBe(1);
+    expect(editDistance('mgug', 'mugg', 2)).toBe(1);
+    expect(editDistance('nyckelrnig', 'nyckelring', 2)).toBe(1);
+    expect(editDistance('kaffemug', 'kaffemugg', 2)).toBe(1);
+    expect(editDistance('tshirt', 'tshrit', 1)).toBe(1);
+    expect(editDistance('abcd', 'badc', 2)).toBe(2);
+  });
+
+  it('returns max + 1 for anything further away', () => {
+    expect(editDistance('mugg', 'tallrik', 2)).toBe(3);
+    expect(editDistance('mugg', 'hund', 1)).toBe(2);
+    expect(editDistance('', 'abc', 2)).toBe(3);
+    expect(editDistance('ab', '', 2)).toBe(2);
+  });
+});
+
+describe('maxEditsFor', () => {
+  it('no correction for short words and words with a digit', () => {
+    expect(maxEditsFor('mug')).toBe(0);
+    expect(maxEditsFor('mugg')).toBe(1);
+    expect(maxEditsFor('tallrik')).toBe(1);
+    expect(maxEditsFor('kaffemug')).toBe(2);
+    expect(maxEditsFor('a4papper')).toBe(0);
+  });
+});
+
+describe('expandToken (plan examples)', () => {
+  it('mugg finds a store whose title says "Mug" (one edit)', () => {
+    const v = vocab('mug', 'vit', 'tallrik');
+    expect(kinds('mugg', v)).toEqual({ mug: 'fuzzy' });
+    expect(bestCorrection(expandToken('mugg', v))).toBe('mug');
+    expect(hasStrictExpansion(expandToken('mugg', v))).toBe(false);
+  });
+
+  it('mug finds "Mugg" (the reverse) as a prefix, without a correction', () => {
+    const v = vocab('mugg', 'vit');
+    expect(kinds('mug', v)).toEqual({ mugg: 'prefix' });
+    expect(hasStrictExpansion(expandToken('mug', v))).toBe(true);
+  });
+
+  it('mgug and nyckelrnig are corrected (swapped letters)', () => {
+    const v = vocab('mugg', 'nyckelring', 'svart');
+    expect(kinds('mgug', v)).toEqual({ mugg: 'fuzzy' });
+    expect(kinds('nyckelrnig', v)).toEqual({ nyckelring: 'fuzzy' });
+  });
+
+  it('mugg finds Muggar and Muggen (prefix) and Kaffemugg (compound)', () => {
+    const v = vocab('muggar', 'muggen', 'kaffemugg', 'tekanna');
+    expect(kinds('mugg', v)).toEqual({
+      muggar: 'prefix',
+      muggen: 'prefix',
+      kaffemugg: 'compound',
+    });
+  });
+
+  it('kaffemugg finds a store that only says "mugg" (compound part)', () => {
+    const v = vocab('mugg', 'kaffe', 'svart');
+    const out = expandToken('kaffemugg', v);
+    expect(out.map((e) => e.term)).toEqual(['mugg', 'kaffe']);
+    // The tail of a compound says what the thing is.
+    expect(out[0].weight).toBeGreaterThan(out[1].weight);
+    expect(out.every((e) => e.kind === 'compound')).toBe(true);
+  });
+
+  it('the exact word ranks first and switches corrections off', () => {
+    // "mygg" is a real word of the store: it is not corrected to "mugg".
+    const v = vocab('mygg', 'mugg', 'myggnat');
+    const out = expandToken('mygg', v);
+    expect(out[0]).toEqual({ term: 'mygg', kind: 'exact', weight: 1 });
+    expect(out.map((e) => e.term)).toEqual(['mygg', 'myggnat']);
+  });
+
+  it('no correction for words of three letters or fewer', () => {
+    const v = vocab('mat', 'hatt', 'katt');
+    expect(expandToken('kat', v).map((e) => e.term)).toEqual(['katt']);
+    expect(expandToken('hat', v).map((e) => e.term)).toEqual(['hatt']);
+    expect(expandToken('xyz', v)).toEqual([]);
+    // Two letters: exact only.
+    expect(expandToken('ma', v)).toEqual([]);
+  });
+
+  it('numbers match exactly only', () => {
+    const v = vocab('42', '420', '142', '33cl');
+    expect(expandToken('42', v).map((e) => e.term)).toEqual(['42']);
+    expect(expandToken('43', v)).toEqual([]);
+  });
+
+  it('nothing for a word the store has nothing like', () => {
+    expect(expandToken('helikopter', vocab('mugg', 'tallrik'))).toEqual([]);
+  });
+
+  it('caps the expansions, title words and common words first', () => {
+    const many: VocabTerm[] = Array.from({ length: 60 }, (_, i) => ({
+      term: `mugg${String(i).padStart(2, '0')}x`,
+      docCount: i,
+      inTitle: i % 2 === 0,
+    }));
+    const out = expandToken('mugg', vocab(...many));
+    expect(out).toHaveLength(MAX_EXPANSIONS_PER_TOKEN);
+    // Same weight for all: title words first, then by document count.
+    expect(out[0].term).toBe('mugg58x');
+    expect(out[1].term).toBe('mugg56x');
+  });
+
+  it('a second edit is allowed from eight letters on', () => {
+    const v = vocab('nyckelring');
+    expect(kinds('nyckelrin', v)).toEqual({ nyckelring: 'prefix' });
+    expect(kinds('nykelrnig', v)).toEqual({ nyckelring: 'fuzzy' });
+    expect(expandToken('nykelrnig', v)[0].weight).toBeLessThan(
+      expandToken('nyckelrnig', v)[0].weight,
+    );
+  });
+});
+
+describe('expandToken (regressions)', () => {
+  it('a word further away than the allowed edits is not a correction', () => {
+    // One edit allowed for a 4-letter word; "barn" and "hund" are 3-4 away.
+    expect(expandToken('mugg', vocab('barn', 'hund', 'troja'))).toEqual([]);
+    expect(expandToken('prickig', vocab('randig'))).toEqual([]);
+  });
+
+  it('a compound needs a real other part', () => {
+    // "kläder" is not "k" + "läder".
+    expect(expandToken('klader', vocab('lader')).map((e) => e.kind)).toEqual([
+      'fuzzy',
+    ]);
+    expect(expandToken('klader', vocab('klader', 'lader'))).toEqual([
+      { term: 'klader', kind: 'exact', weight: 1 },
+    ]);
+    // "läder" is not found inside "kläder" either.
+    expect(expandToken('lader', vocab('lader', 'klader'))).toEqual([
+      { term: 'lader', kind: 'exact', weight: 1 },
+    ]);
+  });
+});
+
+/** Plain full-matrix optimal string alignment distance, no cut-off. */
+function referenceDistance(a: string, b: string): number {
+  const d: number[][] = [];
+  for (let i = 0; i <= a.length; i++) d.push([i]);
+  for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(
+        d[i - 1][j] + 1,
+        d[i][j - 1] + 1,
+        d[i - 1][j - 1] + cost,
+      );
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/** Deterministic pseudo-random words. */
+function wordSource(seed: number) {
+  let state = seed >>> 0;
+  // mulberry32
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return (min: number, max: number, letters = 26) => {
+    const n = min + Math.floor(next() * (max - min + 1));
+    let out = '';
+    for (let i = 0; i < n; i++) {
+      out += String.fromCharCode(97 + Math.floor(next() * letters));
+    }
+    return out;
+  };
+}
+
+describe('editDistance (banded, shared row buffers)', () => {
+  it('equals the full-matrix distance cut off at max, call after call', () => {
+    // A 3-letter alphabet makes near words and swaps common.
+    const word = wordSource(7);
+    for (let k = 0; k < 20000; k++) {
+      const a = word(0, 9, 3);
+      const b = word(0, 9, 3);
+      const expected = referenceDistance(a, b);
+      for (const max of [1, 2, 3]) {
+        const got = editDistance(a, b, max);
+        if (got !== Math.min(expected, max + 1)) {
+          throw new Error(`${a} / ${b} max ${max}: ${got}, not ${expected}`);
+        }
+      }
+    }
+  });
+
+  it('handles words longer than the shared buffers', () => {
+    const long = 'a'.repeat(120);
+    expect(editDistance(long, long.slice(0, 119) + 'b', 2)).toBe(1);
+    expect(editDistance(long, 'b'.repeat(120), 2)).toBe(3);
+  });
+});
+
+describe('expandQuery (work budget)', () => {
+  const v = vocab('mugg', 'muggar', 'kaffemugg', 'nyckelring', 'tallrik');
+  const scan = v.terms.length * SCAN_COST;
+
+  it('without a budget equals expandToken per word', () => {
+    const tokens = ['mugg', 'nyckelrnig', 'xyzzy'];
+    const out = expandQuery(tokens, v);
+    expect(out.truncated).toBe(false);
+    expect(out.expansions).toEqual(tokens.map((t) => expandToken(t, v)));
+  });
+
+  it('keeps the exact match when nothing else is affordable', () => {
+    const out = expandQuery(['mugg', 'nyckelrnig'], v, { left: scan - 1 });
+    expect(out.truncated).toBe(true);
+    expect(out.spent).toBe(0);
+    expect(out.expansions[0]).toEqual([
+      { term: 'mugg', kind: 'exact', weight: 1 },
+    ]);
+    expect(out.expansions[1]).toEqual([]);
+  });
+
+  it('gives up typo corrections before prefix and compound matches', () => {
+    // Enough for the pass over the vocabulary of both words, nothing more.
+    const budget = { left: 2 * scan };
+    const out = expandQuery(['mugg', 'nyckelrnig'], v, budget);
+    expect(out.truncated).toBe(true);
+    expect(out.spent).toBe(2 * scan);
+    expect(budget.left).toBe(0);
+    expect(out.expansions[0].map((e) => e.term)).toEqual(
+      expect.arrayContaining(['mugg', 'muggar', 'kaffemugg']),
+    );
+    expect(out.expansions[1]).toEqual([]);
+    // One typo pass more is affordable: the word is corrected.
+    const more = expandQuery(['mugg', 'nyckelrnig'], v, {
+      left: 2 * scan + v.terms.length * FUZZY_COST,
+    });
+    expect(more.truncated).toBe(false);
+    expect(bestCorrection(more.expansions[1])).toBe('nyckelring');
+  });
+
+  it('a truncated answer does not depend on the order of the vocabulary', () => {
+    const word = wordSource(11);
+    const terms = [...new Set(Array.from({ length: 400 }, () => word(3, 9)))];
+    const forward = vocab(...terms);
+    const backward = vocab(...[...terms].reverse());
+    const tokens = Array.from({ length: 6 }, () => word(5, 9));
+    const left = terms.length * 7;
+    const a = expandQuery(tokens, forward, { left });
+    const b = expandQuery(tokens, backward, { left });
+    expect(a.truncated).toBe(true);
+    expect(b).toEqual(a);
+  });
+
+  it('never spends more than QUERY_WORK_BUDGET, whatever the vocabulary size', () => {
+    const word = wordSource(3);
+    const terms = new Set<string>();
+    while (terms.size < 50_000) terms.add(word(3, 14));
+    const big = vocab(...terms);
+    // The worst query: 8 long words the store does not know.
+    const tokens = Array.from({ length: 8 }, () => word(11, 11));
+    const budget = { left: QUERY_WORK_BUDGET };
+    const out = expandQuery(tokens, big, budget);
+    expect(out.truncated).toBe(true);
+    expect(out.spent).toBeLessThanOrEqual(QUERY_WORK_BUDGET);
+    expect(budget.left).toBe(QUERY_WORK_BUDGET - out.spent);
+    // Unbounded, the same query costs several times the budget.
+    const whole =
+      8 * big.terms.length * SCAN_COST +
+      tokens.reduce(
+        (sum, t) =>
+          sum +
+          [9, 10, 11, 12, 13].reduce(
+            (n, l) => n + (big.byLength.get(l)?.length ?? 0),
+            0,
+          ) *
+            FUZZY_COST *
+            (big.byTerm.has(t) ? 0 : 1),
+        0,
+      );
+    expect(whole).toBeGreaterThan(2 * QUERY_WORK_BUDGET);
+  });
+
+  it('an 8-word query in a store of 20,000 terms is not truncated', () => {
+    const word = wordSource(5);
+    const terms = new Set<string>();
+    while (terms.size < 20_000) terms.add(word(3, 14));
+    const tokens = Array.from({ length: 8 }, () => word(11, 11));
+    const out = expandQuery(tokens, vocab(...terms), {
+      left: QUERY_WORK_BUDGET,
+    });
+    expect(out.truncated).toBe(false);
+  });
+});

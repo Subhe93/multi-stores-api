@@ -484,6 +484,8 @@ describe('supplier_sync phase 1 isolation', () => {
         'modules/personalization/personalization.errors.ts',
         'modules/production/production-settings.ts',
         'modules/reviews/reviews-settings.ts',
+        'modules/smart-search/search-dirty.service.ts',
+        'modules/smart-search/smart-search-settings.ts',
         'modules/storage/dual-read-object-storage.ts',
         'modules/storage/local-object-storage.ts',
         'modules/storage/object-storage.ts',
@@ -525,6 +527,7 @@ describe('supplier_sync phase 1 isolation', () => {
         'modules/markets/market-pricing.service.ts',
         'modules/markets/markets-context.service.ts',
         'modules/notification-templates/notification-templates.service.ts',
+        'modules/smart-search/search-dirty.service.ts',
         'modules/storage/storage-health.service.ts',
         'modules/store-apps/store-apps.service.ts',
         'modules/taxes/tax.service.ts',
@@ -592,6 +595,9 @@ describe('supplier_sync phase 1 isolation', () => {
         'ListingIndexRebuildService <- buildListingIndexRebuild',
         'ApplyListingIndex <- RunnerListingIndex',
         'ApplyRevalidation <- RunnerRevalidation',
+        // Smart search: the end of a run marks the store's search index dirty
+        // (a symbol token, so it prints without a name).
+        'undefined <- SearchDirtyService',
         'ApplyRunStore',
         'ApplyExecutor',
         'PriceLedgerReader <- LedgerPriceReader',
@@ -760,12 +766,14 @@ describe('supplier_sync phase 1 isolation', () => {
         'common/guards/user-throttler.guard.ts',
         'common/guards/verified-account.guard.ts',
         'common/ops/job-log.ts',
+        'common/ports/product-search.port.ts',
         'common/revalidation/revalidation.service.ts',
         'modules/importer/media/ip-policy.ts',
         'modules/security/dto/security.dto.ts',
         'modules/security/reauth.service.ts',
         'modules/security/request-meta.ts',
         'modules/security/security-audit.service.ts',
+        'modules/smart-search/search-dirty.service.ts',
         // Phase 5: the runs service refuses a media run while the platform
         // stores files on the local disk (storageDriver, a pure read of the
         // environment-derived storage settings).

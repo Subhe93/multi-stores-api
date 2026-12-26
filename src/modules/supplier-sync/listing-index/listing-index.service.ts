@@ -131,14 +131,25 @@ export class ListingIndexService implements ListingIndexPort {
       : [];
 
     const base = req.baseCollection;
+    // smart_search app: ranked ids instead of the title pattern, and their
+    // order when the shopper chose none (also inside a MANUAL collection),
+    // as in the storefront's in-memory paths.
+    const searchIds = Array.isArray(req.searchIds)
+      ? req.searchIds.filter(
+          (id): id is string =>
+            typeof id === 'string' && !id.includes('\u0000'),
+        )
+      : null;
     const order: ListingOrder =
-      q.sort === 'name'
-        ? { kind: 'name', locale: locale ?? '', storeId: req.storeId }
-        : q.sort === 'price_asc' || q.sort === 'price_desc'
-          ? { kind: q.sort }
-          : !q.sort && base?.match_rule === 'MANUAL'
-            ? { kind: 'manual', collectionId: base.id }
-            : { kind: 'created' };
+      searchIds && !q.sort
+        ? { kind: 'relevance', ids: searchIds }
+        : q.sort === 'name'
+          ? { kind: 'name', locale: locale ?? '', storeId: req.storeId }
+          : q.sort === 'price_asc' || q.sort === 'price_desc'
+            ? { kind: q.sort }
+            : !q.sort && base?.match_rule === 'MANUAL'
+              ? { kind: 'manual', collectionId: base.id }
+              : { kind: 'created' };
 
     const input: ListingSqlInput = {
       storeId: req.storeId,
@@ -153,9 +164,10 @@ export class ListingIndexService implements ListingIndexPort {
           ? req.categoryId
           : null,
       searchPattern:
-        typeof req.search === 'string' && req.search
+        !searchIds && typeof req.search === 'string' && req.search
           ? searchPattern(req.search)
           : null,
+      ...(searchIds ? { searchIds } : {}),
       selectedLinks,
       types: bindableKeys(filters.type),
       priceMin: filters.price_min,

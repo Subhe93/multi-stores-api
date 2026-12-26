@@ -1,0 +1,393 @@
+/**
+ * Matching one query word against the vocabulary of ONE store (plans/
+ * smart-search/PLAN.md, stage 1). Pure: no Prisma, no Nest. The vocabulary
+ * is the set of folded tokens of that store's documents, so a correction can
+ * only ever name a word the store really uses, and never a word of another
+ * store.
+ *
+ * Kinds of expansion, strongest first:
+ *   exact    the word itself is in the vocabulary
+ *   prefix   a vocabulary word starts with it          (mugg -> muggar)
+ *   compound it is part of a vocabulary word           (mugg -> kaffemugg)
+ *            or a vocabulary word is its head or tail  (kaffemugg -> mugg)
+ *            Counted in titles and key words only (search-rank.ts): in a
+ *            description "ring" inside "leverering" says nothing about
+ *            the product.
+ *   fuzzy    edit distance 1 (words of 4-7 letters) or 2 (8+), transposition
+ *            counted as one edit                       (mgug -> mugg)
+ * Fuzzy runs only for a word that is NOT in the vocabulary: a typo that
+ * equals another real word of the store is not corrected. Words of 3 letters
+ * or fewer and words with a digit are never corrected.
+ */
+
+export type ExpansionKind = 'exact' | 'prefix' | 'compound' | 'fuzzy';
+
+export interface VocabTerm {
+  term: string;
+  /** Documents of the store that hold the term. */
+  docCount: number;
+  /** The term occurs in at least one title. */
+  inTitle: boolean;
+  /**
+   * The term as the store writes it ("tröja" for "troja"); absent when the
+   * store writes it like the term or no spelling is known.
+   */
+  display?: string;
+}
+
+export interface Vocabulary {
+  /** Every term, any order. */
+  terms: readonly VocabTerm[];
+  byTerm: ReadonlyMap<string, VocabTerm>;
+  /** Terms grouped by length (fuzzy only looks at nearby lengths). */
+  byLength: ReadonlyMap<number, readonly VocabTerm[]>;
+}
+
+export interface Expansion {
+  term: string;
+  kind: ExpansionKind;
+  /** 0..1, how much a hit through this expansion counts. */
+  weight: number;
+  /** Kind `fuzzy` only: the edit distance to the query word (1 or 2). */
+  edits?: number;
+}
+
+export const FUZZY_MIN_LENGTH = 4;
+export const FUZZY_TWO_EDITS_LENGTH = 8;
+export const PREFIX_MIN_LENGTH = 3;
+export const COMPOUND_MIN_LENGTH = 4;
+/**
+ * Letters the other part of a compound must have: "kaffe" + "mugg" is a
+ * compound, "k" + "läder" (kläder) is not.
+ */
+export const COMPOUND_MIN_REST = 3;
+/** Most expansions kept per query word (bounds the SQL parameter arrays). */
+export const MAX_EXPANSIONS_PER_TOKEN = 30;
+
+/**
+ * Work one query may spend on its words, in units: SCAN_COST per vocabulary
+ * term the prefix / compound pass looks at, FUZZY_COST per edit distance
+ * (about four times as slow). The expansion runs synchronously on the event
+ * loop, so its cost must not grow with (vocabulary size x query words)
+ * without a bound. Counted in units and not in milliseconds so the same
+ * query always gets the same answer.
+ *
+ * Measured on a developer machine: a query that uses the whole budget takes
+ * 10-13 ms. An 8-word query of unknown long words fits in a store of about
+ * 20,000 terms, a 3-word one in a store of 50,000. Past the budget the
+ * remaining words lose their typo correction first, then their prefix /
+ * compound matches, and keep the exact match.
+ */
+export const SCAN_COST = 1;
+export const FUZZY_COST = 4;
+export const QUERY_WORK_BUDGET = 450_000;
+
+/** Units left to spend; shared by the words of one query. */
+export interface WorkBudget {
+  left: number;
+}
+
+export const EXPANSION_WEIGHTS = {
+  exact: 1,
+  /** A short ending (muggar, muggen). */
+  prefixNear: 0.85,
+  prefixFar: 0.7,
+  /** The query word ends a vocabulary word (kaffemugg for "mugg"). */
+  compoundTail: 0.65,
+  compoundInside: 0.5,
+  /** A vocabulary word ends the query word ("mugg" for kaffemugg). */
+  partTail: 0.6,
+  /** A vocabulary word starts the query word ("kaffe" for kaffemugg). */
+  partHead: 0.3,
+  fuzzyOne: 0.5,
+  fuzzyTwo: 0.35,
+} as const;
+
+export function buildVocabulary(terms: readonly VocabTerm[]): Vocabulary {
+  const byTerm = new Map<string, VocabTerm>();
+  const byLength = new Map<number, VocabTerm[]>();
+  for (const t of terms) {
+    if (byTerm.has(t.term)) continue;
+    byTerm.set(t.term, t);
+    const bucket = byLength.get(t.term.length);
+    if (bucket) bucket.push(t);
+    else byLength.set(t.term.length, [t]);
+  }
+  return { terms: [...byTerm.values()], byTerm, byLength };
+}
+
+// Row buffers of editDistance, shared by every call (the function is
+// synchronous and never re-entered). Tokens are at most 40 letters long;
+// a longer input gets buffers of its own.
+const ROW_CAPACITY = 64;
+const ROW_A = new Int32Array(ROW_CAPACITY);
+const ROW_B = new Int32Array(ROW_CAPACITY);
+const ROW_C = new Int32Array(ROW_CAPACITY);
+
+/**
+ * Damerau-Levenshtein distance (optimal string alignment: insert, delete,
+ * substitute, swap of two neighbours), cut off at `max`: any result above
+ * `max` is returned as `max + 1`. Only the cells within `max` of the
+ * diagonal are computed (a cell further out is above `max` anyway), and no
+ * memory is allocated per call.
+ */
+export function editDistance(a: string, b: string, max: number): number {
+  if (a === b) return 0;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > max) return max + 1;
+  if (la === 0) return lb <= max ? lb : max + 1;
+  if (lb === 0) return la <= max ? la : max + 1;
+
+  const shared = lb + 2 <= ROW_CAPACITY;
+  let prevPrev = shared ? ROW_A : new Int32Array(lb + 2);
+  let prev = shared ? ROW_B : new Int32Array(lb + 2);
+  let curr = shared ? ROW_C : new Int32Array(lb + 2);
+  const far = max + 1;
+  // Row 0: the distance from the empty prefix, inside the band only.
+  const firstEnd = Math.min(lb, max);
+  for (let j = 0; j <= firstEnd; j++) prev[j] = j;
+  if (firstEnd < lb) prev[firstEnd + 1] = far;
+
+  for (let i = 1; i <= la; i++) {
+    const from = Math.max(1, i - max);
+    const to = Math.min(lb, i + max);
+    // The cell left of the band: column 0 while it is in reach.
+    curr[from - 1] = from === 1 ? Math.min(i, far) : far;
+    let rowMin = curr[from - 1];
+    const ca = a.charCodeAt(i - 1);
+    for (let j = from; j <= to; j++) {
+      const cb = b.charCodeAt(j - 1);
+      let v = prev[j - 1] + (ca === cb ? 0 : 1);
+      const del = prev[j] + 1;
+      if (del < v) v = del;
+      const ins = curr[j - 1] + 1;
+      if (ins < v) v = ins;
+      if (
+        i > 1 &&
+        j > 1 &&
+        ca === b.charCodeAt(j - 2) &&
+        a.charCodeAt(i - 2) === cb
+      ) {
+        const swap = prevPrev[j - 2] + 1;
+        if (swap < v) v = swap;
+      }
+      if (v > far) v = far;
+      curr[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    // The cell right of the band, read by the next row.
+    if (to < lb) curr[to + 1] = far;
+    if (rowMin > max) return far;
+    const spare = prevPrev;
+    prevPrev = prev;
+    prev = curr;
+    curr = spare;
+  }
+  return prev[lb] <= max ? prev[lb] : far;
+}
+
+/** Edits a word of this length may be off by (0 = never corrected). */
+export function maxEditsFor(token: string): number {
+  if (token.length < FUZZY_MIN_LENGTH || /\d/.test(token)) return 0;
+  return token.length >= FUZZY_TWO_EDITS_LENGTH ? 2 : 1;
+}
+
+function better(a: Expansion, b: Expansion | undefined): boolean {
+  return !b || a.weight > b.weight;
+}
+
+type Found = Map<string, Expansion>;
+
+function put(found: Found, e: Expansion): void {
+  if (better(e, found.get(e.term))) found.set(e.term, e);
+}
+
+const isNumber = (token: string) => /^\d+$/.test(token);
+
+/** True when the prefix / compound pass has anything to look for. */
+function scans(token: string): boolean {
+  // A number is a size or part of a code: exact only ("42" is not "420").
+  return token.length >= PREFIX_MIN_LENGTH && !isNumber(token);
+}
+
+/** Prefix and compound matches of a word: one pass over the vocabulary. */
+function scanInto(token: string, vocab: Vocabulary, found: Found): void {
+  const W = EXPANSION_WEIGHTS;
+  const len = token.length;
+  const compound = len >= COMPOUND_MIN_LENGTH;
+  for (const { term } of vocab.terms) {
+    const tl = term.length;
+    if (tl > len) {
+      if (term.startsWith(token)) {
+        put(found, {
+          term,
+          kind: 'prefix',
+          weight: tl - len <= 3 ? W.prefixNear : W.prefixFar,
+        });
+      } else if (compound && tl - len >= COMPOUND_MIN_REST) {
+        if (term.endsWith(token)) {
+          put(found, { term, kind: 'compound', weight: W.compoundTail });
+        } else if (term.includes(token)) {
+          put(found, { term, kind: 'compound', weight: W.compoundInside });
+        }
+      }
+    } else if (
+      tl >= COMPOUND_MIN_LENGTH &&
+      len - tl >= COMPOUND_MIN_REST &&
+      !isNumber(term)
+    ) {
+      if (token.endsWith(term)) {
+        put(found, { term, kind: 'compound', weight: W.partTail });
+      } else if (token.startsWith(term)) {
+        put(found, { term, kind: 'compound', weight: W.partHead });
+      }
+    }
+  }
+}
+
+/** Lowest term length the typo pass of a word looks at. */
+const fuzzyFrom = (len: number, maxEdits: number) =>
+  Math.max(3, len - maxEdits);
+
+/** Vocabulary terms the typo pass of a word would compare with. */
+function fuzzyPopulation(
+  len: number,
+  maxEdits: number,
+  vocab: Vocabulary,
+): number {
+  let n = 0;
+  for (let l = fuzzyFrom(len, maxEdits); l <= len + maxEdits; l++) {
+    n += vocab.byLength.get(l)?.length ?? 0;
+  }
+  return n;
+}
+
+/** Typo corrections of a word that is not in the vocabulary. */
+function fuzzyInto(
+  token: string,
+  maxEdits: number,
+  vocab: Vocabulary,
+  found: Found,
+): void {
+  const W = EXPANSION_WEIGHTS;
+  const len = token.length;
+  for (let l = fuzzyFrom(len, maxEdits); l <= len + maxEdits; l++) {
+    for (const { term } of vocab.byLength.get(l) ?? []) {
+      if (found.has(term) || /\d/.test(term)) continue;
+      // editDistance answers maxEdits + 1 for "further away".
+      const d = editDistance(token, term, maxEdits);
+      if (d > maxEdits) continue;
+      put(found, {
+        term,
+        kind: 'fuzzy',
+        weight: d === 1 ? W.fuzzyOne : W.fuzzyTwo,
+        edits: d,
+      });
+    }
+  }
+}
+
+/** Strongest first (ties: title words, then the more common word), capped. */
+function strongest(found: Found, vocab: Vocabulary): Expansion[] {
+  const rank = (e: Expansion) => vocab.byTerm.get(e.term);
+  return [...found.values()]
+    .sort((a, b) => {
+      if (b.weight !== a.weight) return b.weight - a.weight;
+      const ta = rank(a);
+      const tb = rank(b);
+      const title = Number(tb?.inTitle ?? false) - Number(ta?.inTitle ?? false);
+      if (title !== 0) return title;
+      const count = (tb?.docCount ?? 0) - (ta?.docCount ?? 0);
+      if (count !== 0) return count;
+      return a.term < b.term ? -1 : a.term > b.term ? 1 : 0;
+    })
+    .slice(0, MAX_EXPANSIONS_PER_TOKEN);
+}
+
+export interface QueryExpansion {
+  /** `expansions[i]` belongs to `tokens[i]`. */
+  expansions: Expansion[][];
+  /** Units spent (never above the budget handed in). */
+  spent: number;
+  /** A pass of at least one word was left out because the budget ran out. */
+  truncated: boolean;
+}
+
+/**
+ * Expands the words of one query within a work budget. A pass (prefix /
+ * compound, or typo correction) of a word runs in full or not at all, so
+ * the answer does not depend on the order of the vocabulary. The exact
+ * lookup is always done. The prefix / compound pass of every word comes
+ * before any typo correction: under a short budget the query loses the
+ * weaker matches first.
+ */
+export function expandQuery(
+  tokens: readonly string[],
+  vocab: Vocabulary,
+  budget: WorkBudget = { left: Number.POSITIVE_INFINITY },
+): QueryExpansion {
+  let spent = 0;
+  let truncated = false;
+  const afford = (cost: number) => {
+    if (cost > budget.left) {
+      truncated = true;
+      return false;
+    }
+    budget.left -= cost;
+    spent += cost;
+    return true;
+  };
+
+  const found = tokens.map((token) => {
+    const map: Found = new Map();
+    if (vocab.byTerm.has(token)) {
+      map.set(token, {
+        term: token,
+        kind: 'exact',
+        weight: EXPANSION_WEIGHTS.exact,
+      });
+    }
+    return map;
+  });
+  tokens.forEach((token, i) => {
+    if (scans(token) && afford(vocab.terms.length * SCAN_COST)) {
+      scanInto(token, vocab, found[i]);
+    }
+  });
+  tokens.forEach((token, i) => {
+    // A typo that equals another real word of the store is not corrected.
+    const maxEdits = vocab.byTerm.has(token) ? 0 : maxEditsFor(token);
+    if (maxEdits === 0) return;
+    const cost = fuzzyPopulation(token.length, maxEdits, vocab) * FUZZY_COST;
+    if (afford(cost)) fuzzyInto(token, maxEdits, vocab, found[i]);
+  });
+
+  return {
+    expansions: found.map((map) => strongest(map, vocab)),
+    spent,
+    truncated,
+  };
+}
+
+/**
+ * Vocabulary words a query word stands for, strongest first, at most
+ * MAX_EXPANSIONS_PER_TOKEN (ties: title words, then the more common word).
+ * Empty when the store has nothing like it. No work budget: the request
+ * path uses expandQuery.
+ */
+export function expandToken(token: string, vocab: Vocabulary): Expansion[] {
+  return expandQuery([token], vocab).expansions[0];
+}
+
+/** The best correction of a word that is not in the vocabulary, or null. */
+export function bestCorrection(
+  expansions: readonly Expansion[],
+): string | null {
+  return expansions.find((e) => e.kind === 'fuzzy')?.term ?? null;
+}
+
+/** True when the word matched without a correction. */
+export function hasStrictExpansion(expansions: readonly Expansion[]): boolean {
+  return expansions.some((e) => e.kind !== 'fuzzy');
+}

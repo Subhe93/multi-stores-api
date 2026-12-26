@@ -1,5 +1,14 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  SEARCH_DIRTY_PORT,
+  type SearchDirtyPort,
+} from '../../common/ports/product-search.port';
 import {
   CreateCategoryDto,
   UpdateCategoryDto,
@@ -41,8 +50,32 @@ function namesEnglishFirst(
 
 @Injectable()
 export class CategoriesService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // smart_search app: the name of a platform category is a search word of
+    // every store's products. Optional and trailing: absent (a positional
+    // spec, a process without the app's module) = nothing more happens.
+    @Optional()
+    @Inject(SEARCH_DIRTY_PORT)
+    private readonly searchDirty?: SearchDirtyPort,
+  ) {}
 
+  /**
+   * Queues the search index of the stores with the smart_search app
+   * (bounded by the port). Not awaited; the port never rejects, and a
+   * broken one must not fail the category write.
+   */
+  private markSearchDirty(): void {
+    if (!this.searchDirty) return;
+    try {
+      void this.searchDirty.markAllStoresDirty().catch(() => undefined);
+    } catch {
+      // See above.
+    }
+  }
+
+  // No search mark on create: no product can be in a category that did not
+  // exist a moment ago.
   async create(dto: CreateCategoryDto) {
     const { translations, ...data } = dto;
     // WP slug (the English/first name when the slug is empty), unique
@@ -169,7 +202,7 @@ export class CategoriesService {
       });
     }
 
-    return this.prisma.category.update({
+    const updated = await this.prisma.category.update({
       where: { id },
       data: {
         ...data,
@@ -180,10 +213,15 @@ export class CategoriesService {
       },
       include: { translations: true },
     });
+    // Only the names are indexed (not the slug, the order or the state).
+    if (translations) this.markSearchDirty();
+    return updated;
   }
 
   async delete(id: string) {
-    return this.prisma.category.delete({ where: { id } });
+    const deleted = await this.prisma.category.delete({ where: { id } });
+    this.markSearchDirty();
+    return deleted;
   }
 
   async getAttributeTemplates(id: string) {

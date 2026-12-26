@@ -193,6 +193,24 @@ export function compareManual(sortOf: Map<string, number>): ListComparator {
   return (a, b) => compareManualOrder(key(a), key(b));
 }
 
+/**
+ * Search relevance (smart_search app): position in the ranked ids of the
+ * search answer (0 = best; one sequence over own and custom ids), an id
+ * without a position last, then the default order. Internal: used when a
+ * search was answered by the app and no `sort` was sent; it is not a value
+ * of the `sort` parameter.
+ */
+export function compareRelevance(
+  rankOf: ReadonlyMap<string, number>,
+): ListComparator {
+  const rank = (k: ListKey) => rankOf.get(k.id) ?? Number.MAX_SAFE_INTEGER;
+  return (a, b) => {
+    const ar = rank(a);
+    const br = rank(b);
+    return ar === br ? compareDefault(a, b) : ar < br ? -1 : 1;
+  };
+}
+
 const LOCALE_RE = /^[a-z]{2}(-[a-z]{2})?$/i;
 
 /** The `locale` parameter when it is a plain locale code, else undefined. */

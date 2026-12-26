@@ -8,7 +8,10 @@ import {
 import { encodeSlugForUrl, sanitizeTitle } from '@multi-stores/core/slug';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RedirectsService } from '../redirects/redirects.service';
-import { RevalidationService } from '../../common/revalidation/revalidation.service';
+import {
+  RevalidationService,
+  SEARCH_CHANGED,
+} from '../../common/revalidation/revalidation.service';
 import { uniqueProductSlug } from '../../common/slug/wp-slug';
 import {
   productRedirectMoves,
@@ -165,7 +168,10 @@ export class CustomProductsService {
   // Refresh the creator's storefront cache after a custom product mutation.
   private async revalidateForCreator(creatorId?: string | null): Promise<void> {
     if (creatorId) {
-      await this.revalidation?.revalidateStoreByCreatorId(creatorId);
+      await this.revalidation?.revalidateStoreByCreatorId(
+        creatorId,
+        SEARCH_CHANGED,
+      );
     }
   }
 

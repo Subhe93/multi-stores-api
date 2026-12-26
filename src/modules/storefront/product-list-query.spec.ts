@@ -7,6 +7,7 @@ import {
   compareManual,
   compareName,
   comparePrice,
+  compareRelevance,
   compareTail,
   emptyListResult,
   listLocale,
@@ -304,6 +305,67 @@ describe('comparators', () => {
     ]) {
       expect(order(tied, cmp)).toEqual(['p:x', 'p:y', 'cp:x']);
     }
+  });
+});
+
+describe('compareRelevance (smart_search)', () => {
+  const keys = [
+    k('p', 'a', '2026-10-01', 10),
+    k('p', 'b', '2026-10-05', 20),
+    k('cp', 'c', '2026-10-03', 30),
+    k('cp', 'd', '2026-10-09', 40),
+    k('p', 'e', '2026-10-07', 50),
+  ];
+
+  it('orders by position across both kinds, 0 first', () => {
+    const rank = new Map([
+      ['d', 0],
+      ['a', 1],
+      ['c', 2],
+      ['e', 3],
+      ['b', 4],
+    ]);
+    expect(order(keys, compareRelevance(rank))).toEqual([
+      'cp:d',
+      'p:a',
+      'cp:c',
+      'p:e',
+      'p:b',
+    ]);
+  });
+
+  it('an id without a position comes last, in the default order', () => {
+    const rank = new Map([
+      ['c', 0],
+      ['b', 1],
+    ]);
+    expect(order(keys, compareRelevance(rank))).toEqual([
+      'cp:c',
+      'p:b',
+      // compareDefault: own first, newest first, then custom.
+      'p:e',
+      'p:a',
+      'cp:d',
+    ]);
+  });
+
+  it('equal positions fall back to the default order, and the order is total', () => {
+    const rank = new Map([
+      ['a', 3],
+      ['b', 3],
+      ['c', 3],
+      ['d', 3],
+      ['e', 3],
+    ]);
+    const want = order(keys, compareDefault);
+    expect(order(keys, compareRelevance(rank))).toEqual(want);
+    expect(order([...keys].reverse(), compareRelevance(rank))).toEqual(want);
+  });
+
+  it('does not change the map it reads', () => {
+    const rank = new Map([['a', 0]]);
+    order(keys, compareRelevance(rank));
+    expect([...rank]).toEqual([['a', 0]]);
   });
 });
 

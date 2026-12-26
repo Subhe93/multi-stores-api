@@ -22,6 +22,7 @@ export const STORE_APP_KEYS = [
   'supplier_sync',
   'catalog_quote',
   'blog',
+  'smart_search',
 ] as const;
 
 export type StoreAppKey = (typeof STORE_APP_KEYS)[number];
@@ -264,6 +265,22 @@ export const STORE_APPS: Record<StoreAppKey, StoreAppDefinition> = {
     requires_independent: false,
     depends_on: [],
     expose_settings_to_storefront: false,
+  },
+  // Smart search (plans/smart-search/PLAN.md, stage 1): the storefront product
+  // search answered from a per-store search index (title, descriptions,
+  // collections, tags, variant values, brand, codes) with accent folding,
+  // typo tolerance and relevance order. Any store type. Off and unavailable
+  // by default: the admin makes it available per store, then the owner
+  // enables it; a store without it keeps the title-contains search unchanged.
+  // Only the listed keys reach the storefront payload.
+  smart_search: {
+    key: 'smart_search',
+    name_key: 'smart_search.name',
+    description_key: 'smart_search.description',
+    requires_independent: false,
+    depends_on: [],
+    expose_settings_to_storefront: true,
+    public_settings_keys: ['suggest', 'min_chars'],
   },
 };
 

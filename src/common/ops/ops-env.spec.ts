@@ -18,12 +18,19 @@ describe('applyWorkersEnv (WORKERS single switch)', () => {
     expect(env.DESIGNER_RENDER_QUEUE).toBe('on');
     expect(env.BACKUP_SCHEDULER).toBe('off');
     expect(env.IMPORTER_WORKER).toBe('off');
+    // The search index worker follows the same switch.
+    expect(env.SEARCH_INDEX_WORKER).toBe('off');
     expect(workerFlags(env)).toEqual({
       retention: true,
       backup: false,
       importer: false,
       designer: true,
+      search: false,
     });
+    const withSearch: NodeJS.ProcessEnv = { WORKERS: 'backup,search' };
+    applyWorkersEnv(withSearch);
+    expect(withSearch.SEARCH_INDEX_WORKER).toBe('on');
+    expect(workerFlags(withSearch).search).toBe(true);
   });
 
   it('empty or "none" switches all four off; unknown names are reported', () => {
@@ -35,6 +42,7 @@ describe('applyWorkersEnv (WORKERS single switch)', () => {
       backup: false,
       importer: false,
       designer: false,
+      search: false,
     });
     const empty: NodeJS.ProcessEnv = { WORKERS: '' };
     applyWorkersEnv(empty);
@@ -53,6 +61,7 @@ describe('applyWorkersEnv (WORKERS single switch)', () => {
     expect(r.set).toEqual({
       RETENTION_SCHEDULER: 'off',
       IMPORTER_WORKER: 'off',
+      SEARCH_INDEX_WORKER: 'off',
     });
   });
 });

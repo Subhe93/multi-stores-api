@@ -1,12 +1,17 @@
 import 'reflect-metadata';
 import { CryptoModule } from '../../../common/crypto/crypto.module';
 import { CryptoService } from '../../../common/crypto/crypto.service';
+import {
+  SEARCH_DIRTY_PORT,
+  type SearchDirtyPort,
+} from '../../../common/ports/product-search.port';
 import { RevalidationService } from '../../../common/revalidation/revalidation.service';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { FxService } from '../../markets/fx.service';
 import { MarketPricingService } from '../../markets/market-pricing.service';
 import { MarketsContextService } from '../../markets/markets-context.service';
+import { SearchDirtyService } from '../../smart-search/search-dirty.service';
 import { StoreAppsService } from '../../store-apps/store-apps.service';
 import {
   ApplyCollectionRules,
@@ -345,5 +350,52 @@ describe('listing index graph of the runner (R9)', () => {
     } as unknown as RevalidationService;
     await new RunnerRevalidation(service).storeChanged('store-1');
     expect(calls).toEqual(['store:store-1', 'flush']);
+  });
+
+  it('the revalidation port first queues the search index of the store (smart_search), and waits for it', async () => {
+    const calls: string[] = [];
+    const service = {
+      revalidateStoreById: (id: string) => {
+        calls.push(`store:${id}`);
+        return Promise.resolve();
+      },
+      flush: () => {
+        calls.push('flush');
+        return Promise.resolve();
+      },
+    } as unknown as RevalidationService;
+    const dirty = {
+      markStoreDirty: async (id: string) => {
+        await new Promise((r) => setTimeout(r, 5));
+        calls.push(`dirty:${id}`);
+      },
+    } as unknown as SearchDirtyPort;
+    await new RunnerRevalidation(service, dirty).storeChanged('store-1');
+    expect(calls).toEqual(['dirty:store-1', 'store:store-1', 'flush']);
+  });
+
+  it('binds the search dirty port to the queue service alone, without the search module or its worker', () => {
+    const providers = (Reflect.getMetadata('providers', SupplierRunnerModule) ??
+      []) as unknown[];
+    const bound = providers.find(
+      (p) =>
+        typeof p === 'object' &&
+        p !== null &&
+        (p as { provide?: unknown }).provide === SEARCH_DIRTY_PORT,
+    ) as { useClass?: unknown } | undefined;
+    expect(bound?.useClass).toBe(SearchDirtyService);
+    // The queue service asks for the database client only.
+    expect(
+      Reflect.getMetadata('design:paramtypes', SearchDirtyService),
+    ).toEqual([PrismaService]);
+    const names = providers.map((p) =>
+      typeof p === 'function'
+        ? p.name
+        : String(
+            ((p as { useClass?: { name?: string } }).useClass ?? {}).name ?? '',
+          ),
+    );
+    expect(names).not.toContain('SearchIndexWorker');
+    expect(names).not.toContain('SearchMatchService');
   });
 });

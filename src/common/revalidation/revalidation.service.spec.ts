@@ -1,5 +1,6 @@
 import type { PrismaService } from '../../prisma/prisma.service';
-import { RevalidationService } from './revalidation.service';
+import type { SearchDirtyPort } from '../ports/product-search.port';
+import { RevalidationService, SEARCH_CHANGED } from './revalidation.service';
 
 // Provider products (decision D5): a base product change refreshes every
 // store that resells it through a CustomProduct.
@@ -168,7 +169,9 @@ describe('RevalidationService delivery', () => {
       Promise.reject(new Error('ECONNREFUSED')),
     );
     const svc = make();
-    await expect(svc.revalidateStoreBySlug('namez')).resolves.toBeUndefined();
+    await expect(
+      svc.revalidateStoreBySlug('namez', SEARCH_CHANGED),
+    ).resolves.toBeUndefined();
     // Debounce, then attempts at once, +1 s and +5 s: three so far.
     await jest.advanceTimersByTimeAsync(300 + 1000 + 5000);
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -344,5 +347,152 @@ describe('RevalidationService delivery', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warned()[0]).toContain('502');
+  });
+});
+
+// smart_search app: the store's search index follows the product writes
+// among the calls that drop its storefront cache.
+
+describe('RevalidationService: search index dirty mark', () => {
+  const env = { ...process.env };
+  const realFetch = global.fetch;
+
+  function make(port?: Partial<SearchDirtyPort>) {
+    const prisma = {
+      store: {
+        findUnique: jest.fn(() => Promise.resolve({ slug: 'namez' })),
+      },
+    };
+    const svc = new RevalidationService(
+      prisma as unknown as PrismaService,
+      port as SearchDirtyPort | undefined,
+    );
+    jest
+      .spyOn((svc as unknown as { logger: { warn(): void } }).logger, 'warn')
+      .mockImplementation(() => undefined);
+    return svc;
+  }
+  const dirtyPort = () => ({
+    markStoreDirty: jest.fn(() => Promise.resolve()),
+    markStoreSlugDirty: jest.fn((_slug: string) => Promise.resolve()),
+    markCreatorDirty: jest.fn(() => Promise.resolve()),
+  });
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    process.env.STOREFRONT_URL = 'http://web.test';
+    process.env.REVALIDATE_SECRET = 's3cret';
+    (global as unknown as { fetch: unknown }).fetch = jest.fn(() =>
+      Promise.resolve({ ok: true, status: 200, statusText: 'OK' }),
+    );
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    process.env = { ...env };
+    global.fetch = realFetch;
+  });
+
+  it('marks nothing unless the caller says the search text may have changed', async () => {
+    const port = dirtyPort();
+    const svc = make(port);
+    // Stock after an order, a review, a theme / menu / page / blog edit.
+    await svc.revalidateStoreBySlug('namez');
+    await svc.revalidateStoreById('s1');
+    await svc.revalidateStoreByCreatorId('c1');
+    await svc.revalidateStoresOfProduct({
+      id: 'p1',
+      creator_id: 'c1',
+      provider_id: null,
+    });
+    await svc.revalidateStoreSlugs(['namez', 'other']);
+    await svc.revalidateStoreBySlug('namez', { search: false });
+    await jest.advanceTimersByTimeAsync(1000);
+    await svc.revalidateStoreBySlugNow('namez');
+    expect(port.markStoreSlugDirty).not.toHaveBeenCalled();
+    // The storefront cache is still dropped.
+    expect(global.fetch).toHaveBeenCalled();
+  });
+
+  it('marks the store once per debounce window, by slug', async () => {
+    const port = dirtyPort();
+    const svc = make(port);
+    await svc.revalidateStoreBySlug('namez', SEARCH_CHANGED);
+    await svc.revalidateStoreBySlug('namez', SEARCH_CHANGED);
+    await svc.revalidateStoreBySlug('other', SEARCH_CHANGED);
+    expect(port.markStoreSlugDirty.mock.calls).toEqual([['namez'], ['other']]);
+    await jest.advanceTimersByTimeAsync(1000);
+    await svc.revalidateStoreBySlug('namez', SEARCH_CHANGED);
+    expect(port.markStoreSlugDirty).toHaveBeenCalledTimes(3);
+  });
+
+  it('a product write inside the window of another write still marks', async () => {
+    const port = dirtyPort();
+    const svc = make(port);
+    // A menu edit opens the debounce window, a product edit follows.
+    await svc.revalidateStoreBySlug('namez');
+    expect(port.markStoreSlugDirty).not.toHaveBeenCalled();
+    await svc.revalidateStoreBySlug('namez', SEARCH_CHANGED);
+    await svc.revalidateStoreBySlug('namez');
+    await svc.revalidateStoreBySlug('namez', SEARCH_CHANGED);
+    expect(port.markStoreSlugDirty.mock.calls).toEqual([['namez']]);
+    await jest.advanceTimersByTimeAsync(1000);
+    // One POST for the whole window.
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('every entry by id, creator, product, slugs or slug-now passes the flag on', async () => {
+    const port = dirtyPort();
+    const svc = make(port);
+    await svc.revalidateStoreById('s1', SEARCH_CHANGED);
+    await jest.advanceTimersByTimeAsync(1000);
+    await svc.revalidateStoreByCreatorId('c1', SEARCH_CHANGED);
+    await jest.advanceTimersByTimeAsync(1000);
+    await svc.revalidateStoresOfProduct(
+      { id: 'p1', creator_id: 'c1', provider_id: null },
+      SEARCH_CHANGED,
+    );
+    await jest.advanceTimersByTimeAsync(1000);
+    await svc.revalidateStoreSlugs(['namez'], SEARCH_CHANGED);
+    await jest.advanceTimersByTimeAsync(1000);
+    await svc.revalidateStoreBySlugNow('namez', SEARCH_CHANGED);
+    expect(port.markStoreSlugDirty.mock.calls).toEqual([
+      ['namez'],
+      ['namez'],
+      ['namez'],
+      ['namez'],
+      ['namez'],
+    ]);
+  });
+
+  it('a platform tag marks nothing', async () => {
+    const port = dirtyPort();
+    await make(port).revalidateTag('legal');
+    expect(port.markStoreSlugDirty).not.toHaveBeenCalled();
+  });
+
+  it('a port that rejects or throws never reaches the caller, and the POST is still sent', async () => {
+    for (const markStoreSlugDirty of [
+      () => Promise.reject(new Error('db down')),
+      () => {
+        throw new Error('broken port');
+      },
+    ]) {
+      const svc = make({ markStoreSlugDirty });
+      await expect(
+        svc.revalidateStoreBySlug('namez', SEARCH_CHANGED),
+      ).resolves.toBeUndefined();
+      await jest.advanceTimersByTimeAsync(1000);
+    }
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('without the port nothing changes', async () => {
+    const svc = make();
+    await expect(
+      svc.revalidateStoreBySlug('namez', SEARCH_CHANGED),
+    ).resolves.toBeUndefined();
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 });

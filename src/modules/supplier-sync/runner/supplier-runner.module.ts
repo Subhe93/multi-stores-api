@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { CryptoModule } from '../../../common/crypto/crypto.module';
 import { CryptoService } from '../../../common/crypto/crypto.service';
+import { SEARCH_DIRTY_PORT } from '../../../common/ports/product-search.port';
 import { RevalidationService } from '../../../common/revalidation/revalidation.service';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { PrismaService } from '../../../prisma/prisma.service';
@@ -40,6 +41,7 @@ import {
 import { RunnerRepriceIndex } from '../pricing/reprice-index.adapter';
 import { PrismaRuleSetStore } from '../pricing/rule-set.store';
 import { PrismaShopPriceReader } from '../pricing/shop-price.reader';
+import { SearchDirtyService } from '../../smart-search/search-dirty.service';
 import { ApplyListingIndex, ApplyRevalidation } from '../runs/apply-effects';
 import { ApplyRunStore } from '../runs/apply-run.store';
 import { ApplyExecutor } from '../runs/apply.executor';
@@ -157,6 +159,10 @@ import { SupplierRunner } from './supplier-runner';
     RUNNER_LISTING_INDEX_PROVIDER,
     { provide: ApplyListingIndex, useClass: RunnerListingIndex },
     { provide: ApplyRevalidation, useClass: RunnerRevalidation },
+    // smart_search app: only its dirty queue (one row per store, written at
+    // the end of a run). SmartSearchModule is NOT imported: its worker
+    // belongs to the API process, which empties the queue.
+    { provide: SEARCH_DIRTY_PORT, useClass: SearchDirtyService },
     ApplyRunStore,
     ApplyExecutor,
     // Price run: ports -> classes.

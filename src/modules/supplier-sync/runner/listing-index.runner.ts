@@ -1,4 +1,8 @@
-import { Injectable, type Provider } from '@nestjs/common';
+import { Inject, Injectable, Optional, type Provider } from '@nestjs/common';
+import {
+  SEARCH_DIRTY_PORT,
+  type SearchDirtyPort,
+} from '../../../common/ports/product-search.port';
 import { RevalidationService } from '../../../common/revalidation/revalidation.service';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { FxService } from '../../markets/fx.service';
@@ -73,7 +77,13 @@ export class RunnerListingIndex extends ApplyListingIndex {
 
 @Injectable()
 export class RunnerRevalidation extends ApplyRevalidation {
-  constructor(private readonly service: RevalidationService) {
+  constructor(
+    private readonly service: RevalidationService,
+    // smart_search app: optional, absent = no search index to follow.
+    @Optional()
+    @Inject(SEARCH_DIRTY_PORT)
+    private readonly searchDirty?: SearchDirtyPort,
+  ) {
     super();
   }
 
@@ -83,6 +93,10 @@ export class RunnerRevalidation extends ApplyRevalidation {
    * exit before it fires.
    */
   async storeChanged(storeId: string): Promise<void> {
+    // End of an import, price, stock or media run: queue the rebuild of the
+    // store's search index (a no-op without the smart_search app). Awaited
+    // for the same reason as the flush below; the port never rejects.
+    await this.searchDirty?.markStoreDirty(storeId);
     await this.service.revalidateStoreById(storeId);
     await this.service.flush();
   }

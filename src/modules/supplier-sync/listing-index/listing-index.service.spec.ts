@@ -84,6 +84,78 @@ describe('ListingIndexService: price self-heal', () => {
   });
 });
 
+describe('ListingIndexService: smart search ids', () => {
+  /** Text and bound values of the statement the service ran. */
+  const statement = (queryRaw: jest.Mock) => {
+    const s = (queryRaw.mock.calls as unknown[][])[0][0] as {
+      text: string;
+      values: unknown[];
+    };
+    return { text: s.text, values: s.values };
+  };
+  const markets = { base: { fp: 'base' } };
+
+  it('ranked ids replace the title search and give the order when no sort is sent', async () => {
+    const { service, queryRaw } = build(jest.fn(), markets);
+    await service.list({
+      ...REQUEST,
+      search: 'mugg',
+      searchIds: ['p2', 'p1'],
+    });
+    const { text, values } = statement(queryRaw);
+    expect(text).toContain('i.product_id = ANY(');
+    expect(text).not.toContain('ILIKE');
+    expect(text).toContain('ORDER BY array_position(');
+    expect(
+      values.filter((v) => Array.isArray(v) && v.join() === 'p2,p1'),
+    ).toHaveLength(2);
+    expect(values).not.toContain('%mugg%');
+  });
+
+  it('relevance also replaces the drag order of a MANUAL base collection', async () => {
+    const { service, queryRaw } = build(jest.fn(), markets);
+    await service.list({
+      ...REQUEST,
+      baseCollection: { id: 'col-1', match_rule: 'MANUAL', match_tags: [] },
+      searchIds: ['p2', 'p1'],
+    });
+    const { text } = statement(queryRaw);
+    expect(text).toContain('ORDER BY array_position(');
+    expect(text).not.toContain('"ProductCreatorCategory"');
+  });
+
+  it('an explicit sort orders the matched ids and ignores their rank', async () => {
+    const { service, queryRaw } = build(jest.fn(), markets);
+    await service.list({
+      ...REQUEST,
+      query: {
+        mode: 'paged',
+        page: 1,
+        limit: 24,
+        offset: 0,
+        sort: 'price_asc',
+      },
+      searchIds: ['p2', 'p1'],
+    });
+    const { text } = statement(queryRaw);
+    expect(text).toContain('i.product_id = ANY(');
+    expect(text).toContain('ORDER BY m.price ASC');
+    expect(text).not.toContain('array_position');
+  });
+
+  it('without ids the title search and the order are the ones of before', async () => {
+    const a = build(jest.fn(), markets);
+    await a.service.list({ ...REQUEST, search: 'mugg' });
+    const b = build(jest.fn(), markets);
+    await b.service.list({ ...REQUEST, search: 'mugg', searchIds: null });
+    expect(statement(b.queryRaw)).toEqual(statement(a.queryRaw));
+    const { text } = statement(a.queryRaw);
+    expect(text).toContain('ILIKE');
+    expect(text).not.toContain('ANY(');
+    expect(text).not.toContain('array_position');
+  });
+});
+
 describe('bindableKeys', () => {
   it('keeps ordinary values and turns a value with a NUL into a key that matches nothing', () => {
     expect(bindableKeys(['red', 'navy blue', 'a\u0000b', '\u0000'])).toEqual([

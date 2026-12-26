@@ -13,6 +13,12 @@ import {
   type ListingIndexAnswer,
   type ListingIndexPort,
 } from '../../common/ports/listing-index.port';
+import {
+  PRODUCT_SEARCH_PORT,
+  SMART_SEARCH_APP_KEY,
+  type ProductSearchAnswer,
+  type ProductSearchPort,
+} from '../../common/ports/product-search.port';
 import { rewritePageMenuItems } from '../menus/page-menu-links';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
@@ -97,6 +103,7 @@ import { compareManualOrder } from '../creator-categories/product-order';
 import {
   compareDefault,
   compareManual,
+  compareRelevance,
   compareName,
   comparePrice,
   compareTail,
@@ -736,6 +743,15 @@ const LIST_CUSTOM_INCLUDE_CARD = {
 const customLabelRows = (cp: ListedCustomRow): LabelRow[] | undefined =>
   (cp.product as { translations?: LabelRow[] }).translations;
 
+/**
+ * `search_meta` of a paged answer: present only when the smart_search app
+ * answered the request's search (the port's object, as it is).
+ */
+const searchMetaOf = (ctx: {
+  search?: ProductSearchAnswer;
+}): { search_meta?: ProductSearchAnswer['meta'] } =>
+  ctx.search ? { search_meta: ctx.search.meta } : {};
+
 const listOwnInclude = (card: boolean): typeof LIST_OWN_INCLUDE =>
   card ? LIST_OWN_INCLUDE_CARD : LIST_OWN_INCLUDE;
 const listCustomInclude = (card: boolean): typeof LIST_CUSTOM_INCLUDE =>
@@ -777,6 +793,13 @@ interface ListContext {
    * store, whatever `card` value it sends.
    */
   lean?: boolean;
+  /**
+   * smart_search app: the ranked ids that answered the request's `search`.
+   * Set only when the app handled the search; `ownWhere` / `customWhere`
+   * then carry `id in` instead of the title clause. Absent for every other
+   * request: the list paths below run unchanged.
+   */
+  search?: ProductSearchAnswer;
 }
 
 /**
@@ -851,6 +874,29 @@ export function publicBadgePromotionWhere(
 @Injectable()
 export class StorefrontService {
   private readonly logger = new Logger(StorefrontService.name);
+  /** Last "smart search answer was cut" warning (one per minute at most). */
+  private searchCappedLoggedAt = 0;
+
+  /**
+   * smart_search app: more products matched than one answer holds, so the
+   * weakest matches are missing from the list. Logged only (the answer is
+   * unchanged), without the search text, at most once a minute per process.
+   */
+  private logSearchCapped(storeId: string, answer: ProductSearchAnswer): void {
+    const now = Date.now();
+    if (
+      now - this.searchCappedLoggedAt < 60_000 &&
+      now >= this.searchCappedLoggedAt
+    ) {
+      return;
+    }
+    this.searchCappedLoggedAt = now;
+    this.logger.warn(
+      `Smart search of store ${storeId}: more products matched than the ${
+        answer.ids.length + answer.customIds.length
+      } ids one answer holds; the list was cut there`,
+    );
+  }
   /** Stores this process answered through the listing index (see getProducts). */
   private readonly indexedStores = new Set<string>();
 
@@ -877,6 +923,12 @@ export class StorefrontService {
     @Optional()
     @Inject(LISTING_INDEX_PORT)
     private readonly listingIndex?: ListingIndexPort,
+    // smart_search app: ranked product ids for a search text (optional and
+    // trailing). Absent, a store without the app, or a null answer = the
+    // title search below, unchanged.
+    @Optional()
+    @Inject(PRODUCT_SEARCH_PORT)
+    private readonly productSearch?: ProductSearchPort,
   ) {}
 
   /**
@@ -1843,13 +1895,39 @@ export class StorefrontService {
     // return nothing, like an inactive one.
     if (requested && !creatorCategory) return emptyListResult(query);
 
+    // Independent stores sell the creator's own products only — never list
+    // custom products (provider resells) on their storefront.
+    const isIndependent = store.store_type === StoreType.INDEPENDENT;
+
+    // smart_search app (ids first). The gate costs no query: a field test,
+    // the search text and one lookup in the app rows resolveMarket has just
+    // read into the StoreApps cache. Null (app off, no port, index not
+    // ready, nothing matched, any failure inside the port) = the title
+    // search below, exactly as before. With an answer the title clause is
+    // REPLACED by `id in`: the ids only narrow the list, every other
+    // condition (status, market, collection) still decides what is listed.
+    const smart =
+      this.productSearch !== undefined &&
+      filters.search &&
+      this.storeApps.peekEnabled(store.id, SMART_SEARCH_APP_KEY)
+        ? await this.productSearch.match({
+            storeId: store.id,
+            search: filters.search,
+            locale: filters.locale,
+            includeCustom: !isIndependent,
+          })
+        : null;
+    if (smart?.capped) this.logSearchCapped(store.id, smart);
+
     // Creator's own products (creator_id set on Product)
     const ownWhere: Prisma.ProductWhereInput = {
       creator_id: store.creator.id,
       status: 'PUBLISHED',
     };
     if (filters.category_id) ownWhere.category_id = filters.category_id;
-    if (filters.search) {
+    if (smart) {
+      ownWhere.id = { in: smart.ids };
+    } else if (filters.search) {
       ownWhere.translations = {
         some: { title: { contains: filters.search, mode: 'insensitive' } },
       };
@@ -1898,7 +1976,9 @@ export class StorefrontService {
     if (filters.category_id) {
       customWhere.product = { category_id: filters.category_id };
     }
-    if (filters.search) {
+    if (smart) {
+      customWhere.id = { in: smart.customIds };
+    } else if (filters.search) {
       customWhere.translations = {
         some: { title: { contains: filters.search, mode: 'insensitive' } },
       };
@@ -1920,10 +2000,6 @@ export class StorefrontService {
       }
     }
 
-    // Independent stores sell the creator's own products only — never list
-    // custom products (provider resells) on their storefront.
-    const isIndependent = store.store_type === StoreType.INDEPENDENT;
-
     const ctx: ListContext = {
       store,
       market,
@@ -1934,6 +2010,7 @@ export class StorefrontService {
       locale: filters.locale,
       card: filters.card === '1',
       ...(indexed && filters.card === '2' ? { lean: true } : {}),
+      ...(smart ? { search: smart } : {}),
     };
     // Shopper filters / facet counts: a separate path, taken only when one
     // of its parameters is present.
@@ -1974,6 +2051,13 @@ export class StorefrontService {
     // (link sort_order, one index space for own + custom), newest first on
     // ties. TAGS collections and plain lists keep own-then-custom by date.
     // The storefront sorts client-side for its explicit sort options.
+    // smart_search answered the search: best match first instead (the sort
+    // is stable, so rows keep the order above on equal rank).
+    if (smart) {
+      const rankOf = (p: { id: string }) =>
+        smart.rank.get(p.id) ?? Number.MAX_SAFE_INTEGER;
+      return [...listed].sort((a, b) => rankOf(a) - rankOf(b));
+    }
     if (creatorCategory?.match_rule === 'MANUAL' && listed.length > 1) {
       return this.sortByManualOrder(
         creatorCategory.id,
@@ -2183,14 +2267,20 @@ export class StorefrontService {
     const { ownWhere, customWhere, isIndependent } = ctx;
     const { offset, limit, sort } = q;
     const take = offset + limit;
-    const manual = !sort && ctx.creatorCategory?.match_rule === 'MANUAL';
+    // smart_search answered the search and the shopper chose no order: best
+    // match first (also inside a MANUAL collection). Like the drag order it
+    // is not a Prisma orderBy, so the matching keys are scanned; `id in`
+    // bounds them to the port's answer.
+    const relevance = !sort ? ctx.search?.rank : undefined;
+    const manual =
+      !relevance && !sort && ctx.creatorCategory?.match_rule === 'MANUAL';
     const byName = sort === 'name';
     const paged = q.mode === 'paged';
 
     let keys: ListKey[];
     let comparator: ListComparator;
     let total = 0;
-    if (manual || byName) {
+    if (manual || byName || relevance) {
       const locale = listLocale(ctx.locale);
       const titles = byName
         ? { translations: { select: { locale: true, title: true } } }
@@ -2237,14 +2327,16 @@ export class StorefrontService {
         })),
       ];
       total = keys.length;
-      comparator = manual
-        ? compareManual(
-            await this.manualSortOrders(
-              ctx.creatorCategory!.id,
-              custom.length > 0,
-            ),
-          )
-        : compareName(locale);
+      comparator = relevance
+        ? compareRelevance(relevance)
+        : manual
+          ? compareManual(
+              await this.manualSortOrders(
+                ctx.creatorCategory!.id,
+                custom.length > 0,
+              ),
+            )
+          : compareName(locale);
     } else {
       const [own, custom, ownCount, customCount] = await Promise.all([
         this.prisma.product.findMany({
@@ -2294,7 +2386,9 @@ export class StorefrontService {
     const items = window.length
       ? await this.hydrateListWindow(window, ctx)
       : [];
-    return paged ? toProductsPage(q, items, total) : items;
+    return paged
+      ? { ...toProductsPage(q, items, total), ...searchMetaOf(ctx) }
+      : items;
   }
 
   /**
@@ -2514,21 +2608,26 @@ export class StorefrontService {
       withFacets,
     );
 
-    const manual = !sort && ctx.creatorCategory?.match_rule === 'MANUAL';
-    const comparator: ListComparator = manual
-      ? compareManual(
-          await this.manualSortOrders(
-            ctx.creatorCategory!.id,
-            matched.some((r) => r.kind === 'cp'),
-          ),
-        )
-      : byName
-        ? compareName(locale)
-        : sort === 'newest'
-          ? compareTail
-          : sort === 'price_asc' || sort === 'price_desc'
-            ? comparePrice(sort === 'price_asc' ? 'asc' : 'desc')
-            : compareDefault;
+    // smart_search answered the search, no chosen order: best match first.
+    const relevance = !sort ? ctx.search?.rank : undefined;
+    const manual =
+      !relevance && !sort && ctx.creatorCategory?.match_rule === 'MANUAL';
+    const comparator: ListComparator = relevance
+      ? compareRelevance(relevance)
+      : manual
+        ? compareManual(
+            await this.manualSortOrders(
+              ctx.creatorCategory!.id,
+              matched.some((r) => r.kind === 'cp'),
+            ),
+          )
+        : byName
+          ? compareName(locale)
+          : sort === 'newest'
+            ? compareTail
+            : sort === 'price_asc' || sort === 'price_desc'
+              ? comparePrice(sort === 'price_asc' ? 'asc' : 'desc')
+              : compareDefault;
     const keys: ListKey[] = matched.map((r) => ({
       kind: r.kind,
       id: r.id,
@@ -2545,6 +2644,7 @@ export class StorefrontService {
     if (q.mode !== 'paged') return items;
     return {
       ...toProductsPage(q, items, keys.length),
+      ...searchMetaOf(ctx),
       ...(facets ? { facets } : {}),
     };
   }
@@ -2636,7 +2736,11 @@ export class StorefrontService {
       market: ctx.market,
       baseCollection: ctx.creatorCategory,
       categoryId: filters.category_id,
-      search: filters.search,
+      // smart_search answered the search: its ranked ids replace the title
+      // pattern (never both), as in ownWhere.
+      ...(ctx.search
+        ? { searchIds: ctx.search.ids }
+        : { search: filters.search }),
       locale: ctx.locale,
       query: q,
       facetQuery: fq,
@@ -2666,6 +2770,7 @@ export class StorefrontService {
     if (q.mode !== 'paged') return items;
     return {
       ...toProductsPage(q, items, answer.total),
+      ...searchMetaOf(ctx),
       ...(answer.facets ? { facets: answer.facets } : {}),
     };
   }

@@ -1,7 +1,16 @@
 import { randomUUID } from 'crypto';
 import { resolveSlugBase, uniqueProductSlug } from '../../common/slug/wp-slug';
 import { productSlugContext } from '../../common/slug/product-slugs';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
+import {
+  SEARCH_DIRTY_PORT,
+  type SearchDirtyPort,
+} from '../../common/ports/product-search.port';
 import { PageType, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { writeRestorePoint } from '../pages-v2/page-snapshot';
@@ -39,6 +48,11 @@ export class TemplatesService {
   constructor(
     private prisma: PrismaService,
     private readonly storage: PublicStorage,
+    // smart_search app: the demo products of a kit are PUBLISHED products.
+    // Optional and trailing: absent = nothing more happens here.
+    @Optional()
+    @Inject(SEARCH_DIRTY_PORT)
+    private readonly searchDirty?: SearchDirtyPort,
   ) {}
 
   // ── Catalog ─────────────────────────────────────────────
@@ -186,6 +200,17 @@ export class TemplatesService {
         );
       }
     });
+
+    // Demo data = a new collection and PUBLISHED products: queue the store's
+    // search index. Not awaited; the port never rejects, and a broken one
+    // must not fail the import that is already committed.
+    if (result.demoDataCreated && this.searchDirty) {
+      try {
+        void this.searchDirty.markStoreDirty(storeId).catch(() => undefined);
+      } catch {
+        // See above.
+      }
+    }
 
     return result;
   }

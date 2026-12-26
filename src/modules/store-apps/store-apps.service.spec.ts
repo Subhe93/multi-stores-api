@@ -199,6 +199,7 @@ describe('StoreAppsService', () => {
         'supplier_sync',
         'catalog_quote',
         'blog',
+        'smart_search',
       ]);
       for (const app of list) {
         expect(app).toMatchObject({
@@ -338,6 +339,7 @@ describe('StoreAppsService', () => {
         'supplier_sync',
         'catalog_quote',
         'blog',
+        'smart_search',
       ]);
       const markets = list.find((a) => a.key === 'markets');
       expect(markets).toMatchObject({
@@ -608,6 +610,7 @@ describe('StoreAppsService', () => {
         ['supplier_sync', false],
         ['catalog_quote', false],
         ['blog', false],
+        ['smart_search', false],
       ]);
       expect(list[3]).toMatchObject({
         requires_independent: true,

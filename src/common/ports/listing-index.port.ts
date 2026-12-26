@@ -43,6 +43,13 @@ export interface ListingIndexRequest {
   /** The legacy `category_id` parameter (platform category). */
   categoryId?: unknown;
   search?: unknown;
+  /**
+   * smart_search app: the product ids that answered the request's search,
+   * best first. When present (an array, even an empty one) it REPLACES
+   * `search`: only these ids are listed, and without a `sort` they are
+   * listed in this order. Absent or null = `search` as before.
+   */
+  searchIds?: string[] | null;
   /** Raw `locale` parameter. */
   locale?: unknown;
   /** Window of the answer (`limit` or `paged`; never the full list). */

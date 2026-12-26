@@ -1,5 +1,15 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  Optional,
+} from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import {
+  SEARCH_DIRTY_PORT,
+  type SearchDirtyPort,
+} from '../ports/product-search.port';
 
 /** Trailing debounce of calls for one slug / tag (a bulk action = one POST). */
 const DEBOUNCE_MS = 300;
@@ -26,7 +36,31 @@ interface PendingSend {
   label: string;
   firstAt: number;
   timer?: ReturnType<typeof setTimeout>;
+  /** The store's search index was marked dirty for this window already. */
+  searchMarked?: boolean;
 }
+
+/**
+ * What a revalidation call says about the change behind it.
+ *
+ * `search: true` = the change can alter what a product search finds: a
+ * product, variant or translation was created, edited, published,
+ * unpublished or deleted, or a collection / tag changed. Only then is a
+ * rebuild of the store's search index queued (smart_search app; a no-op
+ * for a store without it). The default is false: most revalidations (stock
+ * after an order, reviews, theme, menus, pages, blog, payments) leave the
+ * search documents as they are, and a full rebuild per such write would be
+ * wasted work. A writer that forgets the flag is caught by the nightly
+ * reconcile of the search index worker.
+ */
+export interface RevalidateOptions {
+  search?: boolean;
+}
+
+/** `{ search: true }`, for the product-related callers. */
+export const SEARCH_CHANGED: RevalidateOptions = Object.freeze({
+  search: true,
+});
 
 /**
  * Tells the storefront (Next.js) to drop its cached data for a store after a
@@ -50,17 +84,29 @@ export class RevalidationService implements OnModuleDestroy {
   /** Set at shutdown: nothing is debounced any more. */
   private closing = false;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // smart_search app: the store's search index follows the product
+    // writes among the calls that drop its storefront cache (those made
+    // with `search: true`). Optional and trailing: absent (a script, a
+    // spec, a process without the app's module) = nothing more happens here.
+    @Optional()
+    @Inject(SEARCH_DIRTY_PORT)
+    private readonly searchDirty?: SearchDirtyPort,
+  ) {}
 
   /** Resolve a store id to its slug, then revalidate. No-op if not found. */
-  async revalidateStoreById(storeId: string): Promise<void> {
+  async revalidateStoreById(
+    storeId: string,
+    options?: RevalidateOptions,
+  ): Promise<void> {
     try {
       const store = await this.prisma.store.findUnique({
         where: { id: storeId },
         select: { slug: true },
       });
       if (store?.slug) {
-        await this.revalidateStoreBySlug(store.slug);
+        await this.revalidateStoreBySlug(store.slug, ...rest(options));
       }
     } catch (err) {
       // The mutation is already committed: never turn it into an error.
@@ -71,14 +117,17 @@ export class RevalidationService implements OnModuleDestroy {
   }
 
   /** Resolve a creator's (1:1) store slug, then revalidate. No-op if none. */
-  async revalidateStoreByCreatorId(creatorId: string): Promise<void> {
+  async revalidateStoreByCreatorId(
+    creatorId: string,
+    options?: RevalidateOptions,
+  ): Promise<void> {
     try {
       const store = await this.prisma.store.findUnique({
         where: { creator_id: creatorId },
         select: { slug: true },
       });
       if (store?.slug) {
-        await this.revalidateStoreBySlug(store.slug);
+        await this.revalidateStoreBySlug(store.slug, ...rest(options));
       }
     } catch (err) {
       this.logger.warn(
@@ -118,9 +167,13 @@ export class RevalidationService implements OnModuleDestroy {
    * reselling store, so a removed video does not stay on them for the
    * time-based fallback window.
    */
-  async revalidateStoresByBaseProductId(productId: string): Promise<void> {
+  async revalidateStoresByBaseProductId(
+    productId: string,
+    options?: RevalidateOptions,
+  ): Promise<void> {
     await this.revalidateStoreSlugs(
       await this.storeSlugsByBaseProductId(productId),
+      ...rest(options),
     );
   }
 
@@ -128,24 +181,35 @@ export class RevalidationService implements OnModuleDestroy {
    * Refresh the stores that show a product: the creator's own store, or, for
    * a provider product, every store reselling it (CustomProduct base).
    */
-  async revalidateStoresOfProduct(product: {
-    id: string;
-    creator_id: string | null;
-    provider_id: string | null;
-  }): Promise<void> {
+  async revalidateStoresOfProduct(
+    product: {
+      id: string;
+      creator_id: string | null;
+      provider_id: string | null;
+    },
+    options?: RevalidateOptions,
+  ): Promise<void> {
     if (product.creator_id) {
-      await this.revalidateStoreByCreatorId(product.creator_id);
+      await this.revalidateStoreByCreatorId(
+        product.creator_id,
+        ...rest(options),
+      );
     } else if (product.provider_id) {
-      await this.revalidateStoresByBaseProductId(product.id);
+      await this.revalidateStoresByBaseProductId(product.id, ...rest(options));
     }
   }
 
   /** Revalidate several stores (sent a few requests at a time). */
-  async revalidateStoreSlugs(slugs: string[]): Promise<void> {
+  async revalidateStoreSlugs(
+    slugs: string[],
+    options?: RevalidateOptions,
+  ): Promise<void> {
     const unique = [...new Set(slugs)];
     for (let i = 0; i < unique.length; i += 10) {
       await Promise.all(
-        unique.slice(i, i + 10).map((slug) => this.revalidateStoreBySlug(slug)),
+        unique
+          .slice(i, i + 10)
+          .map((slug) => this.revalidateStoreBySlug(slug, ...rest(options))),
       );
     }
   }
@@ -156,8 +220,34 @@ export class RevalidationService implements OnModuleDestroy {
    * sent as one POST, in the background.
    */
   // eslint-disable-next-line @typescript-eslint/require-await
-  async revalidateStoreBySlug(slug: string): Promise<void> {
-    this.schedule(`slug:${slug}`, { slug }, `store "${slug}"`);
+  async revalidateStoreBySlug(
+    slug: string,
+    options?: RevalidateOptions,
+  ): Promise<void> {
+    const key = `slug:${slug}`;
+    this.schedule(key, { slug }, `store "${slug}"`);
+    if (options?.search !== true) return;
+    // One mark per debounce window: a send for this slug that is already
+    // waiting and was marked covers this call too.
+    const entry = this.pending.get(key);
+    if (entry?.searchMarked) return;
+    if (entry) entry.searchMarked = true;
+    this.markSearchDirty(slug);
+  }
+
+  /**
+   * Queue a rebuild of the store's search index (smart_search app; a no-op
+   * for a store without it). Only for a change that can alter the search
+   * documents (RevalidateOptions.search). Not awaited and never an error of
+   * the caller: the mutation is already committed.
+   */
+  private markSearchDirty(slug: string): void {
+    if (!this.searchDirty) return;
+    try {
+      void this.searchDirty.markStoreSlugDirty(slug).catch(() => undefined);
+    } catch {
+      // The port promises not to throw; a broken one must not break a write.
+    }
   }
 
   /**
@@ -174,8 +264,12 @@ export class RevalidationService implements OnModuleDestroy {
    * cache" action answers after the POST). No debounce; a send for the same
    * slug that was still waiting is replaced by this one. Never rejects.
    */
-  async revalidateStoreBySlugNow(slug: string): Promise<void> {
+  async revalidateStoreBySlugNow(
+    slug: string,
+    options?: RevalidateOptions,
+  ): Promise<void> {
     const key = `slug:${slug}`;
+    if (options?.search === true) this.markSearchDirty(slug);
     const waiting = this.pending.get(key);
     if (waiting) {
       clearTimeout(waiting.timer);
@@ -341,6 +435,15 @@ export class RevalidationService implements OnModuleDestroy {
       `Revalidation for ${label} failed after ${attempts} attempt(s): ${failure}`,
     );
   }
+}
+
+/**
+ * The options as trailing arguments of a forwarded call: none when the
+ * caller gave none, so a call without options reaches the next method
+ * exactly as it did before the options existed.
+ */
+function rest(options: RevalidateOptions | undefined): [RevalidateOptions?] {
+  return options === undefined ? [] : [options];
 }
 
 function isRetryableStatus(status: number): boolean {

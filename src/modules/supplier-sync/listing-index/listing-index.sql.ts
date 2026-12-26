@@ -5,7 +5,7 @@
  *
  * Safety: the statement text is assembled from the fixed fragments in this
  * file only. Every value of the request (ids, keys, numbers, the search
- * pattern, limit and offset) is a bound parameter; the ORDER BY comes from
+ * pattern or the ranked search ids, limit and offset) is a bound parameter; the ORDER BY comes from
  * the closed `ORDER` map, never from request text.
  *
  * Semantics (same as product-list-facets.ts `runFacets`): several values of
@@ -29,7 +29,12 @@ export type ListingOrder =
    */
   | { kind: 'name'; locale: string; storeId: string }
   /** Drag order of a MANUAL base collection (read live from the link table). */
-  | { kind: 'manual'; collectionId: string };
+  | { kind: 'manual'; collectionId: string }
+  /**
+   * Search relevance (smart_search app): position in `ids`, the ranked ids
+   * of the search answer (product-list-query.ts compareRelevance).
+   */
+  | { kind: 'relevance'; ids: string[] };
 
 export interface ListingSqlInput {
   storeId: string;
@@ -40,6 +45,12 @@ export interface ListingSqlInput {
   categoryId: string | null;
   /** ILIKE pattern of the search; null = none. */
   searchPattern: string | null;
+  /**
+   * Ranked product ids of the smart_search app; null or absent = none.
+   * When set, the caller passes `searchPattern: null`: the ids replace the
+   * title search. Empty = a search that matches nothing.
+   */
+  searchIds?: string[] | null;
   /**
    * Link ids of the selected public collections; null = no `collection`
    * filter. Empty = a filter that matches nothing.
@@ -94,6 +105,11 @@ function orderOf(order: ListingOrder): { join: Prisma.Sql; by: Prisma.Sql } {
       return {
         join: Prisma.sql`LEFT JOIN "ProductCreatorCategory" l ON l.product_id = m.product_id AND l.creator_category_id = ${order.collectionId}`,
         by: Prisma.sql`COALESCE(l.sort_order, 2147483647) ASC, ${TAIL}`,
+      };
+    case 'relevance':
+      return {
+        join: Prisma.empty,
+        by: Prisma.sql`array_position(${textArray(order.ids)}, m.product_id) ASC NULLS LAST, ${TAIL}`,
       };
     default:
       return { join: Prisma.empty, by: TAIL };
@@ -156,6 +172,12 @@ export function buildListingStatement(input: ListingSqlInput): Prisma.Sql {
   if (input.searchPattern !== null) {
     baseWhere.push(
       Prisma.sql`EXISTS (SELECT 1 FROM "SupplierListingTitle" st WHERE st.product_id = i.product_id AND st.title ILIKE ${input.searchPattern})`,
+    );
+  }
+
+  if (input.searchIds != null) {
+    baseWhere.push(
+      Prisma.sql`i.product_id = ANY(${textArray(input.searchIds)})`,
     );
   }
 

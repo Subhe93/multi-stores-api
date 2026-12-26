@@ -36,9 +36,13 @@ describe('VariantsService storefront revalidation', () => {
     await svc.update('v1', { price: 5 } as never, 'admin', UserRole.ADMIN);
     await svc.updateStock('v1', 3, 'admin', UserRole.ADMIN);
     await svc.delete('v1', 'admin', UserRole.ADMIN);
-    expect(revalidation.revalidateStoresOfProduct).toHaveBeenCalledTimes(4);
-    expect(revalidation.revalidateStoresOfProduct).toHaveBeenCalledWith(
-      product,
-    );
+    // smart_search app: a variant write can change search words (option
+    // values, codes); a stock move cannot and queues no index rebuild.
+    expect(revalidation.revalidateStoresOfProduct.mock.calls).toEqual([
+      [product, { search: true }],
+      [product, { search: true }],
+      [product],
+      [product, { search: true }],
+    ]);
   });
 });

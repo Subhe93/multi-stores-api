@@ -9,6 +9,7 @@ import { TaxService } from '../../taxes/tax.service';
 import type { PersonalizationService } from '../../personalization/personalization.service';
 import type { StorefrontGateService } from '../storefront-gate.service';
 import type { ListingIndexPort } from '../../../common/ports/listing-index.port';
+import type { ProductSearchPort } from '../../../common/ports/product-search.port';
 
 /**
  * A small in-memory Prisma for the storefront product list. It honours what
@@ -69,6 +70,8 @@ export interface OwnSpec extends RowMeta {
   titles?: Record<string, string>;
   optionConfig?: unknown;
   taxExempt?: boolean;
+  /** Product status; PUBLISHED when absent. */
+  status?: string;
 }
 
 export interface CustomSpec extends RowMeta {
@@ -105,7 +108,7 @@ export function ownRow(s: OwnSpec) {
     shipping_profile_id: null,
     tax_class_id: null,
     tax_exempt: s.taxExempt ?? false,
-    status: 'PUBLISHED',
+    status: s.status ?? 'PUBLISHED',
     is_featured: false,
     external_ref: `wc-${s.id}`,
     gtin: '4006381333931',
@@ -424,6 +427,13 @@ export interface ListFixture {
   listingPort?: unknown;
   /** The store's cached supplier_sync row says "in effect". */
   supplierSync?: boolean;
+  /**
+   * Bound to PRODUCT_SEARCH_PORT (smart_search app). Undefined = no port,
+   * the service as every spec built it before the port existed.
+   */
+  searchPort?: unknown;
+  /** The store's cached smart_search row says "in effect". */
+  smartSearch?: boolean;
 }
 
 /**
@@ -553,7 +563,8 @@ export function buildList(fx: ListFixture) {
     // Synchronous look at the cached rows (the supplier_sync gate).
     peekEnabled: jest.fn(
       (_s: string, key: string) =>
-        key === 'supplier_sync' && fx.supplierSync === true,
+        (key === 'supplier_sync' && fx.supplierSync === true) ||
+        (key === 'smart_search' && fx.smartSearch === true),
     ),
   };
   const taxService = {
@@ -636,6 +647,7 @@ export function buildList(fx: ListFixture) {
       (process.env.LISTING_PORT_THROWING === '1'
         ? THROWING_LISTING_PORT
         : undefined)) as ListingIndexPort | undefined,
+    fx.searchPort as ProductSearchPort | undefined,
   );
   return { service, prisma, storeApps, taxService };
 }

@@ -6,7 +6,10 @@ import {
   Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RevalidationService } from '../../common/revalidation/revalidation.service';
+import {
+  RevalidationService,
+  SEARCH_CHANGED,
+} from '../../common/revalidation/revalidation.service';
 import {
   CreateProductDto,
   UpdateProductDto,
@@ -705,10 +708,14 @@ export class ProductsService {
       });
   }
 
-  // Refresh the creator's storefront cache after a product mutation.
+  // Refresh the creator's storefront cache after a product mutation (and
+  // queue the store's search index: smart_search app).
   private async revalidateForCreator(creatorId?: string | null): Promise<void> {
     if (creatorId) {
-      await this.revalidation.revalidateStoreByCreatorId(creatorId);
+      await this.revalidation.revalidateStoreByCreatorId(
+        creatorId,
+        SEARCH_CHANGED,
+      );
     }
   }
 
@@ -725,7 +732,10 @@ export class ProductsService {
     if (product.creator_id) {
       await this.revalidateForCreator(product.creator_id);
     } else if (product.provider_id) {
-      await this.revalidation.revalidateStoresByBaseProductId(product.id);
+      await this.revalidation.revalidateStoresByBaseProductId(
+        product.id,
+        SEARCH_CHANGED,
+      );
     }
   }
 
@@ -2430,7 +2440,7 @@ export class ProductsService {
     const deleted = await this.prisma.product.delete({ where: { id } });
 
     await this.revalidateForCreator(product.creator_id);
-    await this.revalidation.revalidateStoreSlugs(resellerSlugs);
+    await this.revalidation.revalidateStoreSlugs(resellerSlugs, SEARCH_CHANGED);
 
     return deleted;
   }

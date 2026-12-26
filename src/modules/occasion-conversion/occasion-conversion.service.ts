@@ -13,7 +13,10 @@ import {
 } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RevalidationService } from '../../common/revalidation/revalidation.service';
+import {
+  RevalidationService,
+  SEARCH_CHANGED,
+} from '../../common/revalidation/revalidation.service';
 import { hashOf } from '../importer/mapping/hash';
 import { upsertLedger } from '../importer/apply/apply-context';
 import {
@@ -350,7 +353,8 @@ export class OccasionConversionService {
     );
 
     this.redirects.invalidate(storeId);
-    await this.revalidation.revalidateStoreById(storeId);
+    // Collections and tags changed: search words too (smart_search app).
+    await this.revalidation.revalidateStoreById(storeId, SEARCH_CHANGED);
     this.logger.log(
       `occasion conversion ${conversionId} applied on ${storeId}: ${plan.counts.pages.CREATE} pages`,
     );
@@ -534,7 +538,8 @@ export class OccasionConversionService {
       { timeout: TX_TIMEOUT_MS },
     );
     this.redirects.invalidate(storeId);
-    await this.revalidation.revalidateStoreById(storeId);
+    // Collections and tags changed: search words too (smart_search app).
+    await this.revalidation.revalidateStoreById(storeId, SEARCH_CHANGED);
     return report;
   }
 

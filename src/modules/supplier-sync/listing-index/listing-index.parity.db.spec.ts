@@ -550,4 +550,88 @@ describeDb('listing index parity with the in-memory listing', () => {
       },
     });
   });
+
+  it('S1 (smart_search): ranked search ids answer the same through the index as in memory', async () => {
+    const problems: string[] = [];
+    let indexedAnswers = 0;
+    for (const { store } of stores) {
+      await enableEdgeApp(prisma, store.storeId, 'smart_search');
+      try {
+        // A fixed ranking over every second product of the store, plus an
+        // id that is no product (a stale search row).
+        const ranked = [
+          ...Object.values(store.products)
+            .sort()
+            .filter((_, i) => i % 2 === 0)
+            .reverse(),
+          'not-a-product',
+        ];
+        const searchPort = {
+          match: () =>
+            Promise.resolve({
+              ids: [...ranked],
+              customIds: [],
+              rank: new Map(ranked.map((id, i) => [id, i])),
+              meta: { mode: 'exact' },
+              capped: false,
+            }),
+        };
+        const requests: ListingRequest[] = [
+          ['relevance', { page: '1', limit: '3', facets: '1' }],
+          ['relevance p2', { page: '2', limit: '3', facets: '1' }],
+          ['relevance in stock', { page: '1', limit: '50', in_stock: '1' }],
+          ['limit', { limit: '4', in_stock: '1' }],
+          ['price', { page: '1', limit: '50', facets: '1', sort: 'price_asc' }],
+          ['name', { page: '1', limit: '50', facets: '1', sort: 'name' }],
+          ['newest', { page: '1', limit: '50', facets: '1', sort: 'newest' }],
+          [
+            'collection',
+            {
+              page: '1',
+              limit: '50',
+              facets: '1',
+              creator_category_id: store.collections.new,
+            },
+          ],
+        ].map(([name, filters]) => ({
+          name: name as string,
+          filters: { ...(filters as object), search: 'anything' },
+        }));
+        for (const req of requests) {
+          const key = `${store.slug} | ${req.name}`;
+          const calls: PortCalls = { list: 0, answered: 0, declined: 0 };
+          const memory = buildListingServices(prisma, undefined, searchPort);
+          const indexed = buildListingServices(
+            prisma,
+            countingPort(calls),
+            searchPort,
+          );
+          const want = plain(await runListing(memory, store.slug, req));
+          const got = plain(await runListing(indexed, store.slug, req));
+          if (calls.answered !== 1)
+            problems.push(
+              `${key}: the index did not answer (${JSON.stringify(calls)})`,
+            );
+          indexedAnswers += calls.answered;
+          try {
+            expect(sortChildRows(normalize(got, want, req))).toEqual(
+              sortChildRows(normalize(want, want, req)),
+            );
+            const items = Array.isArray(want) ? want : (want as Row).items;
+            expect((items as Row[]).length).toBeGreaterThan(0);
+            if (!Array.isArray(want))
+              expect((want as Row).search_meta).toEqual({ mode: 'exact' });
+          } catch (e) {
+            problems.push(`${key}: ${(e as Error).message.slice(0, 1500)}`);
+          }
+        }
+      } finally {
+        await prisma.storeApp.deleteMany({
+          where: { store_id: store.storeId, app_key: 'smart_search' },
+        });
+      }
+    }
+    expect(problems).toEqual([]);
+    expect(indexedAnswers).toBeGreaterThan(10);
+  });
 });

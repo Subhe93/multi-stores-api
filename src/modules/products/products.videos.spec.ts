@@ -553,6 +553,7 @@ describe('ProductsService videos', () => {
     await save(svc, { videos: [] }, UserRole.PROVIDER);
     expect(revalidation.revalidateStoresByBaseProductId).toHaveBeenCalledWith(
       'p1',
+      { search: true },
     );
     expect(revalidation.revalidateStoreByCreatorId).not.toHaveBeenCalled();
   });
@@ -981,7 +982,9 @@ describe('ProductsService.delete of a provider product', () => {
     );
     await svc.delete('base', 'u', UserRole.PROVIDER);
     expect(order).toEqual(['slugs', 'delete', 'revalidate']);
-    expect(revalidation.revalidateStoreSlugs).toHaveBeenCalledWith(['noroj']);
+    expect(revalidation.revalidateStoreSlugs).toHaveBeenCalledWith(['noroj'], {
+      search: true,
+    });
   });
 });
 

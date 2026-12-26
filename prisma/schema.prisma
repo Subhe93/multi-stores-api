@@ -4859,3 +4859,86 @@ model BlogPostProduct {
   @@index([product_id])
   @@index([custom_product_id])
 }
+
+// -- smart_search app: per-store search index ---------------------------------
+// (plans/smart-search/PLAN.md, stage 1a) The storefront product search of a
+// store with the smart_search app is answered from these tables: the match
+// service turns a query into a ranked list of product ids and the listing
+// code applies visibility, market and price as before. Written only by
+// SearchIndexService / SearchDirtyService and read only by
+// SearchMatchService, always filtered by store_id. No relation to Product /
+// Store on purpose (no lock on those tables at migration time, no
+// referential check on product writes); a stale row is harmless because the
+// listing re-applies its own where to every id.
+
+// One row per indexed product and locale. kind 'p' = Product, 'cp' =
+// CustomProduct. Tokens are folded (lower case, no accents) and distinct.
+model StoreSearchDoc {
+  store_id     String
+  // 'p' | 'cp'
+  kind         String   @db.VarChar(2)
+  // Product.id or CustomProduct.id.
+  ref_id       String
+  locale       String   @db.VarChar(10)
+  // Folded title, words separated by one space (phrase bonus).
+  title_norm   String   @default("")
+  title_tokens String[]
+  // Collections, tags, variant names / values / labels, brand, category
+  // name, short description.
+  key_tokens   String[]
+  // Description without HTML, stop words removed, capped.
+  body_tokens  String[]
+  // sku / mpn / gtin of the product and its variants, letters and digits only.
+  codes        String[]
+  // Hash of the row content: a rebuild skips rows that did not change.
+  source_hash  String   @db.VarChar(64)
+  updated_at   DateTime @updatedAt
+
+  @@id([store_id, kind, ref_id, locale])
+  @@index([title_tokens], type: Gin)
+  @@index([key_tokens], type: Gin)
+  @@index([body_tokens], type: Gin)
+  @@index([codes], type: Gin)
+}
+
+// Vocabulary of a store: every token of its documents. Typo correction,
+// prefix and compound matching run against it in TypeScript.
+model StoreSearchTerm {
+  store_id  String
+  term      String
+  // Documents that hold the term.
+  doc_count Int     @default(0)
+  // The term occurs in at least one title.
+  in_title  Boolean @default(false)
+  // The term as the store writes it most often, lower case ("tröja" for
+  // "troja"); '' when it is written like the term. Shown to the shopper in
+  // "showing results for ..." instead of the folded term.
+  display   String  @default("")
+
+  @@id([store_id, term])
+}
+
+// Build state of a store's index. The index answers only when READY.
+model StoreSearchState {
+  store_id         String    @id
+  // 'EMPTY' | 'BUILDING' | 'READY'
+  status           String    @default("EMPTY") @db.VarChar(16)
+  // Raised by every completed build; key of the in-process caches.
+  doc_version      Int       @default(0)
+  doc_count        Int       @default(0)
+  term_count       Int       @default(0)
+  built_at         DateTime?
+  // Lease of the running build (null when none); a stale lease is taken over.
+  build_started_at DateTime?
+  last_error       String?
+  updated_at       DateTime  @updatedAt
+}
+
+// Stores waiting for a rebuild (one row per store). The worker takes rows
+// whose queued_at is old enough (debounce) and deletes the row when it starts.
+model StoreSearchDirty {
+  store_id  String   @id
+  queued_at DateTime @default(now())
+
+  @@index([queued_at])
+}

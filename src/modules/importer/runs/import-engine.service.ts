@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   ImportItemPhase,
   ImportLogLevel,
@@ -16,6 +16,10 @@ import {
   DESIGNER_IMPORT_PORT,
   type DesignerImportPort,
 } from '../../../common/ports/designer-import.port';
+import {
+  SEARCH_DIRTY_PORT,
+  type SearchDirtyPort,
+} from '../../../common/ports/product-search.port';
 import { RevalidationService } from '../../../common/revalidation/revalidation.service';
 import { RedirectsService } from '../../redirects/redirects.service';
 import { UploadsService } from '../../uploads/uploads.service';
@@ -218,6 +222,11 @@ export class ImportEngineService {
     @Inject(DESIGNER_IMPORT_PORT) private readonly designer: DesignerImportPort,
     @Inject(IMPORTER_HTML_SANITIZER)
     private readonly sanitizer: ImporterHtmlSanitizer,
+    // smart_search app: optional and trailing (positional harness). Absent
+    // = no search index to follow.
+    @Optional()
+    @Inject(SEARCH_DIRTY_PORT)
+    private readonly searchDirty?: SearchDirtyPort,
   ) {}
 
   fetcherFor(source: ImportSource): SafeFetcher {
@@ -874,6 +883,9 @@ export class ImportEngineService {
     redirectResult: RedirectApplyResult | null,
   ): Promise<ImportRunStatus> {
     const { run } = a;
+    // The run wrote products: queue the rebuild of the store's search index
+    // (smart_search app; never rejects, a no-op without the app).
+    void this.searchDirty?.markStoreDirty(run.store_id);
     await this.revalidation
       .revalidateStoreById(run.store_id)
       .catch((e: unknown) => {
@@ -1006,6 +1018,8 @@ export class ImportEngineService {
       runId: run.id,
       designer: this.designer,
     });
+    // Rolled back products leave the search index too (smart_search app).
+    void this.searchDirty?.markStoreDirty(run.store_id);
     await this.revalidation
       .revalidateStoreById(run.store_id)
       .catch(() => undefined);

@@ -10,6 +10,7 @@ import { validateAbTestingSettings } from '../../modules/ab-testing/ab-testing-s
 import { validateSupplierSyncSettings } from '../../modules/supplier-sync/supplier-sync-settings';
 import { validateCatalogQuoteSettings } from '../../modules/catalog-quote/catalog-quote-settings';
 import { validateBlogSettings } from '../../modules/blog/blog-settings';
+import { validateSmartSearchSettings } from '../../modules/smart-search/smart-search-settings';
 
 // Per-app settings validators run by StoreAppsService.updateSettings before
 // the settings object is stored. Pure functions only (no injection), so the
@@ -29,6 +30,7 @@ const SETTINGS_VALIDATORS: Partial<
   supplier_sync: validateSupplierSyncSettings,
   catalog_quote: validateCatalogQuoteSettings,
   blog: validateBlogSettings,
+  smart_search: validateSmartSearchSettings,
 };
 
 /** Problems with `settings` for `key`; empty = accepted. */

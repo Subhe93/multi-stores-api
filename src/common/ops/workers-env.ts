@@ -1,10 +1,11 @@
 /**
- * `WORKERS=retention,backup,importer,designer` (M5 W1-C): one switch that
- * sets the four per-worker flags of this instance. A worker named in the
+ * `WORKERS=retention,backup,importer,designer,search` (M5 W1-C): one switch
+ * that sets the per-worker flags of this instance. A worker named in the
  * list is on, every other one is off; `WORKERS=` (empty) or `WORKERS=none`
- * turns all four off. The legacy per-worker flags always win when set:
+ * turns all of them off. The legacy per-worker flags always win when set:
  *   retention → RETENTION_SCHEDULER, backup → BACKUP_SCHEDULER,
  *   importer  → IMPORTER_WORKER,      designer → DESIGNER_RENDER_QUEUE
+ *   search    → SEARCH_INDEX_WORKER (smart_search index, plans/smart-search)
  * (DESIGNER_WORKER, the alias of DESIGNER_RENDER_QUEUE, also wins).
  * Applied once at module load, before any scheduler reads its flag.
  */
@@ -16,14 +17,21 @@ export const WORKER_FLAGS: Record<WorkerName, readonly string[]> = {
   backup: ['BACKUP_SCHEDULER'],
   importer: ['IMPORTER_WORKER'],
   designer: ['DESIGNER_RENDER_QUEUE', 'DESIGNER_WORKER'],
+  search: ['SEARCH_INDEX_WORKER'],
 };
 
-export type WorkerName = 'retention' | 'backup' | 'importer' | 'designer';
+export type WorkerName =
+  | 'retention'
+  | 'backup'
+  | 'importer'
+  | 'designer'
+  | 'search';
 export const WORKER_NAMES: readonly WorkerName[] = [
   'retention',
   'backup',
   'importer',
   'designer',
+  'search',
 ];
 
 export interface WorkersEnvResult {
@@ -90,5 +98,6 @@ export function workerFlags(
       !off(env.DESIGNER_RENDER_QUEUE) &&
       !off(env.DESIGNER_WORKER) &&
       !off(env.DESIGNER_RENDER_ENGINE),
+    search: !off(env.SEARCH_INDEX_WORKER),
   };
 }

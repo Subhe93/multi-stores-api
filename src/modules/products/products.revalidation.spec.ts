@@ -56,7 +56,9 @@ describe('ProductsService storefront revalidation', () => {
     const { svc, prisma, revalidation } = setup(own);
     await svc.updateStatus('p1', status, 'u', UserRole.CREATOR);
     expect(prisma.product.update).toHaveBeenCalled();
-    expect(revalidation.revalidateStoreByCreatorId).toHaveBeenCalledWith('c1');
+    expect(revalidation.revalidateStoreByCreatorId).toHaveBeenCalledWith('c1', {
+      search: true,
+    });
     expect(revalidation.revalidateStoresByBaseProductId).not.toHaveBeenCalled();
   });
 
@@ -70,6 +72,7 @@ describe('ProductsService storefront revalidation', () => {
     );
     expect(revalidation.revalidateStoresByBaseProductId).toHaveBeenCalledWith(
       'base',
+      { search: true },
     );
     expect(revalidation.revalidateStoreByCreatorId).not.toHaveBeenCalled();
   });
@@ -100,7 +103,9 @@ describe('ProductsService storefront revalidation', () => {
       svc.updateStatus('p1', ProductStatus.DRAFT, 'u', UserRole.CREATOR),
     ).rejects.toThrow();
     expect(prisma.product.update).toHaveBeenCalled();
-    expect(revalidation.revalidateStoreByCreatorId).toHaveBeenCalledWith('c1');
+    expect(revalidation.revalidateStoreByCreatorId).toHaveBeenCalledWith('c1', {
+      search: true,
+    });
   });
 
   it('addImage, deleteImage and reorderImages revalidate the creator store', async () => {
@@ -109,7 +114,9 @@ describe('ProductsService storefront revalidation', () => {
     await svc.deleteImage('i1', 'u', UserRole.CREATOR);
     await svc.reorderImages('p1', ['i2', 'i1'], 'u', UserRole.CREATOR);
     expect(revalidation.revalidateStoreByCreatorId).toHaveBeenCalledTimes(3);
-    expect(revalidation.revalidateStoreByCreatorId).toHaveBeenCalledWith('c1');
+    expect(revalidation.revalidateStoreByCreatorId).toHaveBeenCalledWith('c1', {
+      search: true,
+    });
   });
 
   it('an image change on a provider base product revalidates the reselling stores', async () => {
@@ -122,6 +129,7 @@ describe('ProductsService storefront revalidation', () => {
     );
     expect(revalidation.revalidateStoresByBaseProductId).toHaveBeenCalledWith(
       'base',
+      { search: true },
     );
   });
 });

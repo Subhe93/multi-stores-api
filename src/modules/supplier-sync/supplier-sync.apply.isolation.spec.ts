@@ -631,6 +631,7 @@ describe('supplier_sync import writer isolation (T-I1)', () => {
       }
       expect([...outside].sort()).toEqual([
         'common/ops/job-log.ts',
+        'common/ports/product-search.port.ts',
         'common/revalidation/revalidation.service.ts',
         'common/slug/wp-slug.ts',
         'modules/markets/fx.service.ts',

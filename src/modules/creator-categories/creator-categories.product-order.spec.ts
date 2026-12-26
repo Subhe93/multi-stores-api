@@ -233,7 +233,7 @@ describe('CreatorCategoriesService product_order', () => {
       `p:${P1}`,
       `p:${P3}`,
     ]);
-    expect(revalidate).toHaveBeenCalledWith('c1');
+    expect(revalidate).toHaveBeenCalledWith('c1', { search: true });
   });
 
   it('product_order alone reorders the existing links only', async () => {
@@ -257,7 +257,7 @@ describe('CreatorCategoriesService product_order', () => {
       own: { [P1]: 2, [P2]: 1 },
       custom: { [C1]: 0 },
     });
-    expect(revalidate).toHaveBeenCalledWith('c1');
+    expect(revalidate).toHaveBeenCalledWith('c1', { search: true });
   });
 
   it('only writes the links whose sort_order changes', async () => {

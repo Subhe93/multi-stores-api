@@ -18,7 +18,10 @@ import {
   collectionPath,
   collectionPathMoves,
 } from '../../common/slug/slug-moves';
-import { RevalidationService } from '../../common/revalidation/revalidation.service';
+import {
+  RevalidationService,
+  SEARCH_CHANGED,
+} from '../../common/revalidation/revalidation.service';
 import {
   CreateCreatorCategoryDto,
   UpdateCreatorCategoryDto,
@@ -145,7 +148,11 @@ export class CreatorCategoriesService {
    * tag so an edit is visible within seconds (Namez go-live Phase 3.2).
    */
   private async refreshStorefront(creatorId: string): Promise<void> {
-    await this.revalidation.revalidateStoreByCreatorId(creatorId);
+    // Collection names and memberships are search words (smart_search app).
+    await this.revalidation.revalidateStoreByCreatorId(
+      creatorId,
+      SEARCH_CHANGED,
+    );
   }
 
   private async getCreatorIdOrThrow(userId: string): Promise<string> {

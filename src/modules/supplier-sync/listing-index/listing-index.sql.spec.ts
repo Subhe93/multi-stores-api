@@ -107,6 +107,25 @@ describe('buildListingStatement', () => {
       ]);
     });
 
+    it('smart search ids: a bound id list instead of the title pattern', () => {
+      const ids = ['p-3', 'p-1', 'p-2'];
+      const { text, values } = build({ searchIds: ids });
+      expect(text).toContain('i.product_id = ANY($3::text[])');
+      expect(text).not.toContain('ILIKE');
+      expect(values.slice(0, 3)).toEqual(['base', 'store-1', ids]);
+      // Still under the store, and the default order unless asked.
+      expect(text).toContain('WHERE i.store_id = $2 AND i.product_id = ANY(');
+      expect(text).not.toContain('array_position');
+    });
+
+    it('smart search ids: an empty list matches nothing; null and absent add nothing', () => {
+      const empty = build({ searchIds: [] });
+      expect(empty.text).toContain('i.product_id = ANY($3::text[])');
+      expect(empty.values[2]).toEqual([]);
+      expect(build({ searchIds: null }).text).toBe(build().text);
+      expect(build({ searchIds: null }).values).toEqual(build().values);
+    });
+
     it('the market key is bound and hidden prices are not listed', () => {
       const { text, values } = build({ marketKey: 'market-eu' });
       expect(text).toContain('pr.market_key = $1 AND NOT pr.hidden');
@@ -286,6 +305,20 @@ describe('buildListingStatement', () => {
         /LEFT JOIN "ProductCreatorCategory" l ON l\.product_id = m\.product_id AND l\.creator_category_id = \$\d+ ORDER BY COALESCE\(l\.sort_order, 2147483647\) ASC, m\.created_at DESC/,
       );
       expect(values).toContain('col-9');
+    });
+
+    it('relevance: the position in the bound ranked ids, then the default tail', () => {
+      const ids = ['p-3', 'p-1', 'p-2'];
+      const { text, values } = build({
+        searchIds: ids,
+        order: { kind: 'relevance', ids },
+      });
+      expect(text).toMatch(
+        /FROM matched m {2}ORDER BY array_position\(\$\d+::text\[\], m\.product_id\) ASC NULLS LAST, m\.created_at DESC, m\.product_id COLLATE "C" ASC LIMIT/,
+      );
+      // Bound twice (predicate and order), never written into the text.
+      expect(values.filter((v) => v === ids)).toHaveLength(2);
+      expect(text).not.toContain('p-3');
     });
 
     it('an unknown order kind falls back to the default order', () => {
