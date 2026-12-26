@@ -46,6 +46,7 @@ import type { RequestMeta } from '../security/request-meta';
 import { TurnstileService } from '../../common/security/turnstile.service';
 import { platformHosts } from '../../common/domains/platform-hosts';
 import { storeCaptchaHosts } from '../../common/security/store-captcha-hosts';
+import { dropPushDevicesOfUser } from '../devices/push-device-cleanup';
 
 /** Bcrypt cost of every password hash written by the auth flows. */
 export const PASSWORD_BCRYPT_COST = 12;
@@ -1161,6 +1162,8 @@ export class AuthService {
       });
       // Mailed magic links must not outlive the old password.
       await this.magicLinks.invalidateForUser(payload.sub);
+      // M191: the signed-out phones stop receiving order pushes.
+      await dropPushDevicesOfUser(this.prisma, payload.sub);
 
       // Revoke ALL of the user's sessions: consumes this reset token, drops any
       // other outstanding reset links, and logs the user out everywhere.
@@ -1203,6 +1206,9 @@ export class AuthService {
     });
     // Mailed magic links must not outlive the old password.
     await this.magicLinks.invalidateForUser(userId);
+    // M191: the signed-out phones stop receiving order pushes (the app
+    // registers again after its next sign-in).
+    await dropPushDevicesOfUser(this.prisma, userId);
 
     const tokens = await this.generateTokens(updated);
     return { message: 'Password changed successfully', ...tokens };

@@ -13,6 +13,7 @@ import { AccountCredentialsService } from '../auth/account-credentials.service';
 import { AccountLinksService } from '../auth/account-links.service';
 import { normalizeEmail } from '../../common/email/email.util';
 import { normalizeApiUploadUrl } from '../../common/uploads/upload-url.transform';
+import { dropPushDevicesOfUser } from '../devices/push-device-cleanup';
 
 /** Store summary shown next to a customer account in the admin lists. */
 const STORE_SUMMARY = { select: { id: true, name: true, slug: true } } as const;
@@ -328,6 +329,10 @@ export class UsersService {
     if (Object.keys(userUpdate).length > 0) {
       try {
         await this.prisma.user.update({ where: { id }, data: userUpdate });
+        // M191: revoked sessions stop receiving order pushes.
+        if (userUpdate.tokens_valid_after) {
+          await dropPushDevicesOfUser(this.prisma, id);
+        }
       } catch (err) {
         if (isUniqueViolation(err))
           throw new ConflictException({
@@ -397,6 +402,10 @@ export class UsersService {
         message: 'User not found',
       });
 
+    // M191: revoked sessions stop receiving order pushes.
+    if (status !== UserStatus.ACTIVE) {
+      await dropPushDevicesOfUser(this.prisma, id);
+    }
     return this.prisma.user.update({
       where: { id },
       // Any non-ACTIVE status revokes every token issued so far, so a later
@@ -439,6 +448,8 @@ export class UsersService {
     // any mailed magic link sent with the previous password.
     await this.prisma.session.deleteMany({ where: { user_id: id } });
     await this.magicLinks.invalidateForUser(id);
+    // M191: the signed-out phones stop receiving order pushes.
+    await dropPushDevicesOfUser(this.prisma, id);
 
     return { message: 'Password reset successfully' };
   }

@@ -59,6 +59,7 @@ model User {
   login_tokens LoginToken[]
   security_events SecurityEvent[]
   uploaded_files  UploadedFile[]
+  push_devices    PushDevice[]
 
   @@unique([store_id, email])
   @@index([email])
@@ -2866,6 +2867,29 @@ model Notification {
 
   @@index([user_id, is_read])
   @@index([user_id, created_at])
+}
+
+// M191: a phone of the ShopsDoor Orders app (Expo push token). One row per
+// token; registering a token again re-binds it to the calling user, so a
+// phone that signs in with another account stops receiving the previous
+// account's pushes. `platform` (android | ios) and `locale` (ar | en | sv)
+// are validated by the DTO (strings on purpose, see DATA-MODEL-CONVENTIONS §2).
+// Rows are deleted on sign-out, with the user, when every session of the
+// user is revoked (tokens_valid_after), when Expo reports the token as
+// DeviceNotRegistered (ticket or receipt) and when `last_seen_at` is older
+// than PUSH_DEVICE_MAX_IDLE_DAYS (order-push.service.ts).
+model PushDevice {
+  id              String   @id @default(uuid())
+  user_id         String
+  expo_push_token String   @unique @db.VarChar(255)
+  platform        String   @db.VarChar(16)
+  locale          String   @db.VarChar(5)
+  created_at      DateTime @default(now())
+  last_seen_at    DateTime @default(now())
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
 }
 
 // ==========================================

@@ -254,6 +254,10 @@ import {
 // providers that capture on shipment (Kustom); see registerShippedHook.
 type ShippedHook = (orderId: string) => Promise<void>;
 
+// Callback run when a COD order is created (M191: push to the store owner's
+// phones). Registered by OrderPushService; see registerNewOrderPush.
+type NewOrderPushHook = (orderId: string) => Promise<unknown>;
+
 /**
  * The relations resolveOrderItemImage() reads from an order line. Every
  * read path includes a superset of these (all fields optional so partial
@@ -856,6 +860,10 @@ export class OrdersService implements OnModuleInit {
   // to shipment (Kustom captures the authorization then) register a callback
   // instead; it is invoked best-effort and can never block the transition.
   private readonly shippedHooks: ShippedHook[] = [];
+  // M191 ShopsDoor Orders app: the push sender registers itself the same
+  // way (the constructor's last parameter stays the catalog mode port).
+  // Absent = no push is ever sent for a new COD order.
+  private newOrderPush?: NewOrderPushHook;
 
   constructor(
     private prisma: PrismaService,
@@ -1084,6 +1092,26 @@ export class OrdersService implements OnModuleInit {
     } catch {
       // Never surfaced.
     }
+  }
+
+  /**
+   * M191: push of a new COD order to the store owner's phones (ShopsDoor
+   * Orders app). Fire-and-forget like the Meta report: never awaited, never
+   * fails or slows the order flow. Paid orders (Stripe / Kustom) are pushed
+   * as `paid_order` by their payment services instead.
+   */
+  private pushNewOrderToOwner(orderId: string): void {
+    if (!this.newOrderPush) return;
+    try {
+      void this.newOrderPush(orderId).catch(() => {});
+    } catch {
+      // Never surfaced.
+    }
+  }
+
+  /** Register the sender of the new COD order push (OrderPushService). */
+  registerNewOrderPush(hook: NewOrderPushHook): void {
+    this.newOrderPush = hook;
   }
 
   /**
@@ -3965,6 +3993,10 @@ export class OrdersService implements OnModuleInit {
       // A COD order is a confirmed purchase now (it is never "paid" online),
       // so the server-side Meta Purchase event goes out here.
       this.reportPurchaseToMeta(order.id);
+      // M191: one push per COD order, behind the same guard as the owner
+      // email but before the awaited steps below (invoice, print files, two
+      // emails), so a slow mail provider never delays or loses it.
+      this.pushNewOrderToOwner(order.id);
       // Invoices app (cod_issue_on='created'): issue before the confirmation
       // so the email can attach the invoice.
       await this.invoices?.onCodOrderCreated({

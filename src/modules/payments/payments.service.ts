@@ -60,6 +60,7 @@ import {
   type PaymentRoute,
 } from './payment-route';
 import { TransferReversalService } from './transfer-reversal.service';
+import { OrderPushService } from '../devices/order-push.service';
 import { PAYOUT_REVERSED } from './transfer-reversal';
 
 // The stripe package does not surface the `Stripe.*` resource namespace through
@@ -241,6 +242,9 @@ export class PaymentsService implements OnModuleInit {
     // behind TRANSFER_REVERSAL_ON_REFUND). Optional and last so positional
     // spec constructors stay valid; PaymentsModule always provides it.
     @Optional() private readonly transferReversal?: TransferReversalService,
+    // M191 ShopsDoor Orders app: optional and last for the same reason.
+    // Absent = no push is ever sent to the store owner's phones.
+    @Optional() private readonly orderPush?: OrderPushService,
   ) {}
 
   /**
@@ -1485,6 +1489,13 @@ export class PaymentsService implements OnModuleInit {
       rethrowTransfers?: boolean;
     },
   ): Promise<void> {
+    // M191: push of the paid order to the store owner's phones. First, so it
+    // is neither delayed by the steps below (invoice, emails) nor lost when
+    // the transfers throw: the retried delivery would see `changed` false.
+    // Behind the same `changed` guard as the emails (a retried webhook never
+    // pushes twice). Fire-and-forget: never awaited, never fails the flow.
+    if (result?.changed) this.pushPaidOrderToOwner(orderId);
+
     // Capture the card/receipt details for tracking (best-effort, non-fatal).
     if (opts.chargeId) {
       await this.captureChargeDetails(orderId, opts.chargeId);
@@ -1545,6 +1556,15 @@ export class PaymentsService implements OnModuleInit {
     // store, so this stays a one-liner per event.
     await this.mail.dispatchOrderEmail(orderId, 'order_confirmation');
     await this.mail.dispatchOrderEmail(orderId, 'new_order_owner');
+  }
+
+  /** M191: `paid_order` push; never awaited, never throws. */
+  private pushPaidOrderToOwner(orderId: string): void {
+    try {
+      void this.orderPush?.notifyOrder(orderId, 'paid_order').catch(() => {});
+    } catch {
+      // Never surfaced.
+    }
   }
 
   /**

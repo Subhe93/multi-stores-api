@@ -73,6 +73,7 @@ import {
 
 import { resolveStoreTermsPath } from './store-terms';
 import { StoreAppsService } from '../../store-apps/store-apps.service';
+import { OrderPushService } from '../../devices/order-push.service';
 import { loadPublicHost } from '../../stores/storefront-hosts';
 import { storeHandlingDays } from '../../stores/merchant-policies';
 // Kustom order statuses (Order Management API) that mean the money is
@@ -270,6 +271,9 @@ export class KustomService implements OnModuleInit {
     // Optional and last: the store's public host for merchant URLs (the
     // markets app is treated as off without it, e.g. in lean unit wiring).
     @Optional() private readonly storeApps?: StoreAppsService,
+    // M191 ShopsDoor Orders app: optional and last. Absent = no push is
+    // ever sent to the store owner's phones.
+    @Optional() private readonly orderPush?: OrderPushService,
   ) {}
 
   /**
@@ -1248,6 +1252,22 @@ export class KustomService implements OnModuleInit {
       'Kustom',
     );
     const changed = Boolean(result?.changed);
+
+    // M191: push of the paid order to the store owner's phones. Before the
+    // address sync, the invoice, the notification and the emails, so none of
+    // them delays or loses it (the push only reads the number and total).
+    // Behind the same `changed` guard as the emails (a replayed push /
+    // confirmation never pushes twice). Fire-and-forget: never awaited,
+    // never fails the payment flow.
+    if (changed && result) {
+      try {
+        void this.orderPush
+          ?.notifyOrder(order.id, 'paid_order')
+          .catch(() => {});
+      } catch {
+        // Never surfaced.
+      }
+    }
 
     // Kustom is the truth for the delivery address and the organisation
     // details: store them before anything reads the order (the invoice

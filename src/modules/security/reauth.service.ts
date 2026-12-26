@@ -13,6 +13,7 @@ import { SecurityAuditService } from './security-audit.service';
 import { TwoFactorService, type SecurityUser } from './two-factor.service';
 import type { RequestMeta } from './request-meta';
 import { MagicLinkService } from '../auth/magic-link.service';
+import { dropPushDevicesOfUser } from '../devices/push-device-cleanup';
 
 export interface ReauthInput {
   current_password?: string;
@@ -179,6 +180,8 @@ export class ReauthService {
       data: { tokens_valid_after: new Date() },
     });
     await this.magicLinks.invalidateForUser(target.id);
+    // M191: the signed-out phones stop receiving order pushes.
+    await dropPushDevicesOfUser(this.prisma, target.id);
     await this.audit.record({
       actor: { id: admin.id, email: admin.email, role: UserRole.ADMIN },
       action: 'two_factor.reset_by_admin',

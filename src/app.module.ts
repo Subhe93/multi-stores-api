@@ -45,6 +45,7 @@ import { TemplatesModule } from './modules/templates/templates.module';
 import { ThemesModule } from './modules/themes/themes.module';
 import { MenusModule } from './modules/menus/menus.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
+import { DevicesModule } from './modules/devices/devices.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { OwnKeyModule } from './modules/payments/own-key/own-key.module';
 import { MailModule } from './modules/mail/mail.module';
@@ -123,6 +124,8 @@ import { ConsentLogModule } from './modules/consent-log/consent-log.module';
     ThemesModule,
     MenusModule,
     NotificationsModule,
+    // M191: push devices of the ShopsDoor Orders app (POST / DELETE /devices).
+    DevicesModule,
     // Global: provides OWN_KEY_API to the payment flow (restricted keys).
     OwnKeyModule,
     PaymentsModule,

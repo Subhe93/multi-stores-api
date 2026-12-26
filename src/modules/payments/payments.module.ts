@@ -17,6 +17,7 @@ import { DesignerCoreModule } from '../designer/designer-core.module';
 import { MagicLinkModule } from '../auth/magic-link.module';
 import { GuestOrderTokenModule } from '../auth/guest-order-token.module';
 import { AbTestingModule } from '../ab-testing/ab-testing.module';
+import { DevicesModule } from '../devices/devices.module';
 import { TransferReversalService } from './transfer-reversal.service';
 import { StorefrontGateModule } from '../storefront/storefront-gate.service';
 
@@ -57,6 +58,9 @@ import { StorefrontGateModule } from '../storefront/storefront-gate.service';
     // M181: checkout attribution port of the A/B experiments app (imports
     // only globals, no cycle).
     AbTestingModule,
+    // M191: push of a paid order (Stripe / Kustom) to the store owner's
+    // phones (imports only globals, no cycle).
+    DevicesModule,
   ],
   controllers: [PaymentsController, KustomController, KustomCheckoutController],
   providers: [

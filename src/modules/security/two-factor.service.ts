@@ -26,6 +26,7 @@ import {
 import { SecurityAuditService } from './security-audit.service';
 import { loginAllowed } from '../auth/magic-link.service';
 import type { RequestMeta } from './request-meta';
+import { dropPushDevicesOfUser } from '../devices/push-device-cleanup';
 
 /** Consecutive failures (wrong 2FA code or re-auth password) before a lock. */
 export const MAX_AUTH_FAILURES = 5;
@@ -230,6 +231,8 @@ export class TwoFactorService {
       },
     });
     if (locked.count !== 1) return;
+    // M191: a session lock revokes every token, so the phones are forgotten.
+    if (kind === 'session') await dropPushDevicesOfUser(this.prisma, user.id);
     await this.audit.record({
       actor: { id: user.id, email: user.email, role: user.role },
       action: 'two_factor.locked',
@@ -581,6 +584,9 @@ export class TwoFactorService {
         tokens_valid_after: now,
       },
     });
+    // M191: the signed-out phones stop receiving order pushes (the app
+    // registers again after its next sign-in).
+    await dropPushDevicesOfUser(this.prisma, user.id);
     await this.audit.record({
       actor: { id: user.id, email: user.email, role: user.role },
       action: 'two_factor.enabled',
