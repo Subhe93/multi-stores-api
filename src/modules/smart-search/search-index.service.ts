@@ -27,7 +27,14 @@ const LAST_ERROR_MAX = 500;
 export type SearchIndexStatus = 'EMPTY' | 'BUILDING' | 'READY';
 
 export type RebuildOutcome =
-  | { outcome: 'built'; docs: number; terms: number; changed: boolean }
+  | {
+      outcome: 'built';
+      docs: number;
+      terms: number;
+      changed: boolean;
+      /** Wall-clock time of the build, lease to READY. */
+      duration_ms: number;
+    }
   | { outcome: 'busy' }
   | { outcome: 'no-store' }
   | { outcome: 'error'; error: string };
@@ -133,6 +140,7 @@ export class SearchIndexService {
     now: Date = new Date(),
   ): Promise<RebuildOutcome> {
     let leased = false;
+    const startedAt = Date.now();
     try {
       const store = await this.prisma.store.findUnique({
         where: { id: storeId },
@@ -185,7 +193,15 @@ export class SearchIndexService {
           last_error: null,
         },
       });
-      return { outcome: 'built', ...result };
+      // StoreSearchState.build_started_at is the lease and is null again
+      // by now (a finished build must not look like a running one), and the
+      // table has no duration column: the duration is kept in the log and
+      // in the outcome.
+      const duration_ms = Math.max(0, Date.now() - startedAt);
+      this.logger.log(
+        `Search index of store ${storeId} built in ${duration_ms} ms (${result.docs} docs, ${result.terms} terms, ${result.changed ? 'changed' : 'unchanged'})`,
+      );
+      return { outcome: 'built', ...result, duration_ms };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       this.logger.warn(

@@ -206,6 +206,65 @@ function wordSource(seed: number) {
   };
 }
 
+describe('expandToken (a one-edit correction against the parts of the word)', () => {
+  // Production, locale sv: "namnskyllt" answered the products of "namn" in
+  // mode exact, because the head of the typed word counted as a match.
+  const v = vocab('namn', 'namnskylt', 'skylt', 'personlig', 'tra');
+
+  it('namnskyllt is read as the typo of namnskylt, not as "namn" + rest', () => {
+    const out = expandToken('namnskyllt', v);
+    expect(out).toEqual([
+      { term: 'namnskylt', kind: 'fuzzy', weight: 0.5, edits: 1 },
+    ]);
+    expect(hasStrictExpansion(out)).toBe(false);
+    expect(bestCorrection(out)).toBe('namnskylt');
+  });
+
+  it('the tail part is dropped as well (kafemugg -> kaffemugg, not mugg)', () => {
+    expect(kinds('kafemugg', vocab('kaffemugg', 'mugg', 'kaffe'))).toEqual({
+      kaffemugg: 'fuzzy',
+    });
+  });
+
+  it('without a correction the parts stay (kaffemugg -> mugg, kaffe)', () => {
+    expect(kinds('kaffemugg', vocab('mugg', 'kaffe', 'namnskylt'))).toEqual({
+      mugg: 'compound',
+      kaffe: 'compound',
+    });
+  });
+
+  it('a correction of two edits does not drop the parts', () => {
+    expect(kinds('namnskyyllt', v)).toEqual({
+      namnskylt: 'fuzzy',
+      namn: 'compound',
+    });
+  });
+
+  it('store words that contain the typed word are kept beside the correction', () => {
+    // "skyltt": one edit from "skylt", and typed in full inside "skylttavla".
+    expect(kinds('skyltt', vocab('skylt', 'skylttavla', 'namn'))).toEqual({
+      skylttavla: 'prefix',
+      skylt: 'fuzzy',
+    });
+  });
+
+  it('a word of the store keeps its parts (no typo pass runs)', () => {
+    expect(kinds('namnskylt', v)).toEqual({
+      namnskylt: 'exact',
+      namn: 'compound',
+      skylt: 'compound',
+    });
+  });
+
+  it('the parts stay when the budget has no room for the typo pass', () => {
+    const out = expandQuery(['namnskyllt'], v, {
+      left: v.terms.length * SCAN_COST,
+    });
+    expect(out.truncated).toBe(true);
+    expect(out.expansions[0].map((e) => e.term)).toEqual(['namn']);
+  });
+});
+
 describe('editDistance (banded, shared row buffers)', () => {
   it('equals the full-matrix distance cut off at max, call after call', () => {
     // A 3-letter alphabet makes near words and swaps common.

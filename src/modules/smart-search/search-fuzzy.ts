@@ -18,6 +18,12 @@
  * Fuzzy runs only for a word that is NOT in the vocabulary: a typo that
  * equals another real word of the store is not corrected. Words of 3 letters
  * or fewer and words with a digit are never corrected.
+ *
+ * A one-edit correction wins over the parts of the typed word: for
+ * "namnskyllt" the store word "namnskylt" is one edit away, so its head
+ * "namn" is not kept as a match (it would be a match as typed and hide the
+ * correction). Without such a correction the parts stay ("kaffemugg" finds
+ * "mugg").
  */
 
 export type ExpansionKind = 'exact' | 'prefix' | 'compound' | 'fuzzy';
@@ -288,6 +294,30 @@ function fuzzyInto(
   }
 }
 
+/**
+ * A word with a one-edit correction is read as that typo, not as a compound
+ * of shorter store words: its head / tail parts are dropped. Otherwise the
+ * part is a match "as typed" (search-rank.ts), the answer is the products
+ * of the part in mode `exact`, and the correction is at best appended
+ * behind them. Vocabulary words that CONTAIN the typed word (prefix,
+ * compound) are kept: there the word was typed in full.
+ */
+function dropPartsBehindCorrection(token: string, found: Found): void {
+  let corrected = false;
+  for (const e of found.values()) {
+    if (e.kind === 'fuzzy' && e.edits === 1) {
+      corrected = true;
+      break;
+    }
+  }
+  if (!corrected) return;
+  for (const [term, e] of found) {
+    if (e.kind === 'compound' && term.length < token.length) {
+      found.delete(term);
+    }
+  }
+}
+
 /** Strongest first (ties: title words, then the more common word), capped. */
 function strongest(found: Found, vocab: Vocabulary): Expansion[] {
   const rank = (e: Expansion) => vocab.byTerm.get(e.term);
@@ -320,7 +350,8 @@ export interface QueryExpansion {
  * the answer does not depend on the order of the vocabulary. The exact
  * lookup is always done. The prefix / compound pass of every word comes
  * before any typo correction: under a short budget the query loses the
- * weaker matches first.
+ * weaker matches first. A word whose typo pass found a one-edit correction
+ * loses its head / tail parts (dropPartsBehindCorrection).
  */
 export function expandQuery(
   tokens: readonly string[],
@@ -360,7 +391,10 @@ export function expandQuery(
     const maxEdits = vocab.byTerm.has(token) ? 0 : maxEditsFor(token);
     if (maxEdits === 0) return;
     const cost = fuzzyPopulation(token.length, maxEdits, vocab) * FUZZY_COST;
-    if (afford(cost)) fuzzyInto(token, maxEdits, vocab, found[i]);
+    if (afford(cost)) {
+      fuzzyInto(token, maxEdits, vocab, found[i]);
+      dropPartsBehindCorrection(token, found[i]);
+    }
   });
 
   return {

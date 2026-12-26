@@ -374,6 +374,50 @@ describe('SearchIndexService.rebuildStore', () => {
     ).toBe(false);
   });
 
+  it('a finished build reports its duration and frees the lease at once', async () => {
+    const db = seed();
+    const service = new SearchIndexService(fakePrisma(db));
+    const log = jest
+      .spyOn(
+        (service as unknown as { logger: { log: (m: string) => void } }).logger,
+        'log',
+      )
+      .mockImplementation(() => undefined);
+    const clock = jest.spyOn(Date, 'now');
+    clock.mockReturnValueOnce(1_000_000).mockReturnValue(1_004_250);
+    let result: Awaited<ReturnType<SearchIndexService['rebuildStore']>>;
+    try {
+      result = await service.rebuildStore('store-a');
+    } finally {
+      clock.mockRestore();
+    }
+    expect(result).toMatchObject({ outcome: 'built', duration_ms: 4250 });
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toContain(
+      'Search index of store store-a built in 4250 ms (2 docs',
+    );
+    // build_started_at is the lease, not a record of the last build: it is
+    // written while the build runs and null again once it is over, so the
+    // owner card does not say "building" and the next build is not "busy".
+    const lease = db.writes.find(
+      (w) =>
+        w.op === 'storeSearchState.updateMany' &&
+        w.args.data.build_started_at instanceof Date,
+    );
+    expect(lease).toBeDefined();
+    expect(db.states[0].build_started_at).toBeNull();
+    expect((await service.stateOf('store-a')).building).toBe(false);
+    expect((await service.rebuildStore('store-a')).outcome).toBe('built');
+  });
+
+  it('a failed build reports no duration', async () => {
+    const db = seed();
+    const service = new SearchIndexService(fakePrisma(db));
+    db.failProductRead = new Error('read failed');
+    const result = await service.rebuildStore('store-a');
+    expect(result).toEqual({ outcome: 'error', error: 'read failed' });
+  });
+
   it('a failure is reported, kept in last_error, and releases the lease', async () => {
     const db = seed();
     const service = new SearchIndexService(fakePrisma(db));

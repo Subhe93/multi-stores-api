@@ -279,6 +279,82 @@ describe('SearchMatchService: plan examples', () => {
   });
 });
 
+describe('SearchMatchService: a typo of a compound the store sells', () => {
+  // Production, locale sv: "namnskylt" answered 6 products, "namnskyllt"
+  // answered 5 in mode exact (the products that say "namn").
+  function seedSigns(db: MemorySearchStore) {
+    db.index(A, [
+      product('s-tra', 'Namnskylt i trä'),
+      product('s-personlig', 'Personlig namnskylt'),
+      product('s-massing', 'Namnskylt mässing', {
+        variantOptions: [{ Namn: 'Eget' }],
+      }),
+      product('s-tagg', 'Dörrdekoration', { tags: ['Namnskylt'] }),
+      product('s-dorr', 'Dörrskylt', {
+        description: '<p>En namnskylt till ytterdörren.</p>',
+      }),
+      product('x-halsband', 'Halsband med namn'),
+      product('x-mugg', 'Mugg', { variantOptions: [{ Namn: 'Anna' }] }),
+      product('x-skylt', 'Skylt till stallet'),
+      product('x-termos', 'Termosflaska'),
+    ]);
+  }
+  const SIGNS = ['s-dorr', 's-massing', 's-personlig', 's-tagg', 's-tra'];
+
+  it('namnskylt: the products that say it, mode exact', async () => {
+    const { db, search } = build();
+    seedSigns(db);
+    const answer = await search(A, 'namnskylt');
+    expect(answer?.meta).toEqual({ mode: 'exact' });
+    expect(answer?.ids).toEqual(expect.arrayContaining(SIGNS));
+    // A real word of the store keeps its parts: "skylt" and "namn" follow.
+    expect(answer?.ids).toEqual(
+      expect.arrayContaining(['x-skylt', 'x-halsband', 'x-mugg']),
+    );
+  });
+
+  it('namnskyllt: the same products, corrected to namnskylt', async () => {
+    const { db, search } = build();
+    seedSigns(db);
+    const answer = await search(A, 'namnskyllt');
+    expect(answer?.meta).toEqual({
+      mode: 'corrected',
+      corrected: 'namnskylt',
+    });
+    expect([...(answer?.ids ?? [])].sort()).toEqual(SIGNS);
+    // Title matches first, the description match last.
+    expect(answer?.ids[answer.ids.length - 1]).toBe('s-dorr');
+    // The same order as the typed-right query gives these products.
+    const exact = await search(A, 'namnskylt');
+    expect(answer?.ids).toEqual(exact?.ids.filter((id) => SIGNS.includes(id)));
+  });
+
+  it('with another word: every word still has to match', async () => {
+    const { db, search } = build();
+    seedSigns(db);
+    const answer = await search(A, 'personlig namnskyllt');
+    expect(answer?.ids).toEqual(['s-personlig']);
+    expect(answer?.meta).toEqual({
+      mode: 'corrected',
+      corrected: 'personlig namnskylt',
+    });
+  });
+
+  it('termosflska is still corrected, and a compound the store does not sell still finds its parts', async () => {
+    const { db, search } = build();
+    seedSigns(db);
+    const typo = await search(A, 'termosflska');
+    expect(typo?.ids).toEqual(['x-termos']);
+    expect(typo?.meta).toEqual({
+      mode: 'corrected',
+      corrected: 'termosflaska',
+    });
+    const parts = await search(A, 'stallskylt');
+    expect(parts?.meta).toEqual({ mode: 'exact' });
+    expect(parts?.ids).toEqual(['x-skylt']);
+  });
+});
+
 describe('SearchMatchService: relaxation tiers', () => {
   it('all words -> all words with a correction -> any word', async () => {
     const { db, search } = build();

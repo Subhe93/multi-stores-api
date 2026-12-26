@@ -145,6 +145,41 @@ describe('rankCandidates: near matches behind the strict ones', () => {
   });
 });
 
+describe('rankCandidates: a typo of a store word that starts with another store word', () => {
+  const vocabulary = [term('namnskylt'), term('namn'), term('halsband')];
+  const rows = [
+    row('skylt-title', 'namnskylt i tra', { title: ['namnskylt'] }),
+    row('skylt-key', 'dorrskylt', { key: ['namnskylt'] }),
+    row('skylt-body', 'skylt', { body: ['namnskylt'] }),
+    row('namn-title', 'halsband med namn', { title: ['namn'] }),
+    row('namn-key', 'mugg', { key: ['namn'] }),
+  ];
+
+  it('namnskyllt: the products of namnskylt, mode corrected', () => {
+    const result = rank('namnskyllt', vocabulary, rows)!;
+    expect(result.mode).toBe('corrected');
+    expect(result.corrections).toEqual(['namnskylt']);
+    expect(result.products.map((p) => p.id)).toEqual([
+      'skylt-title',
+      'skylt-key',
+      'skylt-body',
+    ]);
+    expect(result.products.some((p) => p.near)).toBe(false);
+  });
+
+  it('namnskylt (a store word) keeps its part "namn", mode exact', () => {
+    const result = rank('namnskylt', vocabulary, rows)!;
+    expect(result.mode).toBe('exact');
+    expect(result.products.map((p) => p.id)).toEqual([
+      'skylt-title',
+      'skylt-key',
+      'namn-title',
+      'namn-key',
+      'skylt-body',
+    ]);
+  });
+});
+
 describe('rankCandidates: compound matches', () => {
   // "ring" is inside half the words of a Swedish description.
   const vocabulary = [
