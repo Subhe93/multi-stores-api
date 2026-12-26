@@ -633,6 +633,27 @@ describe('expandQuery (one primary correction per mistyped word)', () => {
     );
   });
 
+  it('rule 4: a doubled letter before any other added letter, whatever the counts', () => {
+    // Production after the first tuning: "pena" was read as "penta" (a title
+    // word of one product) instead of "penna".
+    expect(primary('pena', vocab(t('penna', 1, false), t('penta', 300)))).toBe(
+      'penna',
+    );
+    expect(primary('penna', vocab(t('pena', 300), t('pennan', 1)))).toBe(
+      'pena',
+    );
+  });
+
+  it('rule 6: among equal one-edit corrections the word that reaches more of the store', () => {
+    // "jacka" alone is rare, its compounds are not.
+    expect(
+      primary(
+        'jcka',
+        vocab(t('jacka', 1), t('jocka', 30), t('vinterjacka', 80)),
+      ),
+    ).toBe('jacka');
+  });
+
   it('rule 3: a dropped, extra or swapped letter before a replaced one, whatever the counts', () => {
     // Dropped letter against replaced letters.
     expect(primary('pena', vocab(t('penna', 1, false), t('pens', 300)))).toBe(
@@ -648,7 +669,7 @@ describe('expandQuery (one primary correction per mistyped word)', () => {
     );
   });
 
-  it('rules 4-7: title word, document count, nearer length, alphabet', () => {
+  it('rules 5-9: title word, document count, nearer length, alphabet', () => {
     // Both replace a letter and keep the first one.
     expect(
       primary('tralla', vocab(t('tralle', 1), t('trolla', 9, false))),

@@ -397,6 +397,39 @@ function replacesLetter(token: string, term: string): boolean {
 }
 
 /**
+ * True when the two words differ by one letter of a pair only: one has a
+ * doubled letter where the other has it once ("pena" / "penna").
+ */
+function doublesLetter(token: string, term: string): boolean {
+  if (Math.abs(token.length - term.length) !== 1) return false;
+  const long = token.length > term.length ? token : term;
+  const short = token.length > term.length ? term : token;
+  let i = 0;
+  while (i < short.length && short.charCodeAt(i) === long.charCodeAt(i)) i++;
+  if (long.slice(0, i) + long.slice(i + 1) !== short) return false;
+  return i > 0 && long.charCodeAt(i) === long.charCodeAt(i - 1);
+}
+
+/** Shortest word that is looked for inside other words of the store. */
+const MIN_REACH_PART = 4;
+
+/**
+ * Documents a correction reaches: its own and those of the store words that
+ * contain it (shorter words: that start with it). A document with two such
+ * words counts twice; the number only orders corrections.
+ */
+function correctionReach(term: string, vocab: Vocabulary): number {
+  const inside = term.length >= MIN_REACH_PART;
+  let total = 0;
+  for (const t of vocab.terms) {
+    if (inside ? t.term.includes(term) : t.term.startsWith(term)) {
+      total += t.docCount;
+    }
+  }
+  return total;
+}
+
+/**
  * Order of the corrections of one mistyped word, the most likely meant word
  * first. The first of them is the primary correction. Each rule decides
  * only between words the rules above it leave equal:
@@ -410,19 +443,37 @@ function replacesLetter(token: string, term: string): boolean {
  *      while two real words of the same length that differ in one letter
  *      ("pena" / "pana" / "pens") are the common coincidence. Not applied
  *      to two-edit corrections: all of them count as replacing;
- *   4. a word of a title before a word that only descriptions hold;
- *   5. the word of more documents;
- *   6. the length nearer to the typed one;
- *   7. alphabetical, so the order never depends on the vocabulary order.
+ *   4. one edit that doubles a letter or drops one of a pair ("pena" is
+ *      "penna" before it is "penta"): the most common slip of all;
+ *   5. a word of a title before a word that only descriptions hold;
+ *   6. one edit only: the word that reaches more of the store, counted with
+ *      the words that contain it (correctionReach). The document count of a
+ *      term alone does not see its compounds: "jacka" itself may be in
+ *      fewer documents than a rare look-alike although "vinterjacka" is in
+ *      a hundred;
+ *   7. the word of more documents;
+ *   8. the length nearer to the typed one;
+ *   9. alphabetical, so the order never depends on the vocabulary order.
  *
- * Rule 3 comes before the frequency rules on purpose: the document count of
- * a term does not see its compounds ("penna" alone may be in fewer
- * documents than "pens" although "kulspetspenna" is in a hundred).
+ * Rule 3 comes before the frequency rules on purpose, for the same reason
+ * as rule 6 ("penna" alone may be in fewer documents than "pens").
  */
 function correctionOrder(token: string, vocab: Vocabulary) {
   const first = token.charCodeAt(0);
   const replaces = (e: Expansion) =>
     e.edits === 1 ? Number(replacesLetter(token, e.term)) : 1;
+  const doubles = (e: Expansion) =>
+    e.edits === 1 && doublesLetter(token, e.term) ? 0 : 1;
+  const reached = new Map<string, number>();
+  const reach = (e: Expansion): number => {
+    if (e.edits !== 1) return 0;
+    let n = reached.get(e.term);
+    if (n === undefined) {
+      n = correctionReach(e.term, vocab);
+      reached.set(e.term, n);
+    }
+    return n;
+  };
   return (a: Expansion, b: Expansion): number => {
     const edits = (a.edits ?? 0) - (b.edits ?? 0);
     if (edits !== 0) return edits;
@@ -432,10 +483,17 @@ function correctionOrder(token: string, vocab: Vocabulary) {
     if (start !== 0) return start;
     const kind = replaces(a) - replaces(b);
     if (kind !== 0) return kind;
+    const pair = doubles(a) - doubles(b);
+    if (pair !== 0) return pair;
     const ta = vocab.byTerm.get(a.term);
     const tb = vocab.byTerm.get(b.term);
     const title = Number(tb?.inTitle ?? false) - Number(ta?.inTitle ?? false);
     if (title !== 0) return title;
+    // A word inside the other one reaches everything the longer one does:
+    // the comparison would always favour the shorter word.
+    const nested = a.term.includes(b.term) || b.term.includes(a.term);
+    const wide = nested ? 0 : reach(b) - reach(a);
+    if (wide !== 0) return wide;
     const count = (tb?.docCount ?? 0) - (ta?.docCount ?? 0);
     if (count !== 0) return count;
     const length =
