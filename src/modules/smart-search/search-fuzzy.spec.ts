@@ -213,17 +213,39 @@ describe('expandToken (a one-edit correction against the parts of the word)', ()
 
   it('namnskyllt is read as the typo of namnskylt, not as "namn" + rest', () => {
     const out = expandToken('namnskyllt', v);
+    // "namn" and "skylt" are no longer matches as typed; they come back as
+    // the parts of the correction, marked as reached through it.
     expect(out).toEqual([
       { term: 'namnskylt', kind: 'fuzzy', weight: 0.5, edits: 1 },
+      {
+        term: 'skylt',
+        kind: 'fuzzy',
+        weight: 0.3,
+        via: 'namnskylt',
+        viaKind: 'compound',
+      },
+      {
+        term: 'namn',
+        kind: 'fuzzy',
+        weight: 0.15,
+        via: 'namnskylt',
+        viaKind: 'compound',
+      },
     ]);
     expect(hasStrictExpansion(out)).toBe(false);
     expect(bestCorrection(out)).toBe('namnskylt');
   });
 
   it('the tail part is dropped as well (kafemugg -> kaffemugg, not mugg)', () => {
-    expect(kinds('kafemugg', vocab('kaffemugg', 'mugg', 'kaffe'))).toEqual({
-      kaffemugg: 'fuzzy',
-    });
+    const out = expandToken('kafemugg', vocab('kaffemugg', 'mugg', 'kaffe'));
+    // No part is a match as typed; "mugg" and "kaffe" are the parts of the
+    // correction.
+    expect(hasStrictExpansion(out)).toBe(false);
+    expect(out.map((e) => [e.term, e.via])).toEqual([
+      ['kaffemugg', undefined],
+      ['mugg', 'kaffemugg'],
+      ['kaffe', 'kaffemugg'],
+    ]);
   });
 
   it('without a correction the parts stay (kaffemugg -> mugg, kaffe)', () => {
@@ -236,7 +258,10 @@ describe('expandToken (a one-edit correction against the parts of the word)', ()
   it('a correction of two edits does not drop the parts', () => {
     expect(kinds('namnskyyllt', v)).toEqual({
       namnskylt: 'fuzzy',
+      // The head of the typed word, as typed.
       namn: 'compound',
+      // The tail of the correction.
+      skylt: 'fuzzy',
     });
   });
 
@@ -262,6 +287,154 @@ describe('expandToken (a one-edit correction against the parts of the word)', ()
     });
     expect(out.truncated).toBe(true);
     expect(out.expansions[0].map((e) => e.term)).toEqual(['namn']);
+  });
+});
+
+describe('expandQuery (the expansion of a correction)', () => {
+  // Production, locale sv: "namnskylt" answered 6 products, "namnskyllt"
+  // only the 2 that hold the very term "namnskylt": the correction was not
+  // expanded to "namnskyltar", "namnskylten", "dorrnamnskylt" ...
+  const v = vocab(
+    'personlig',
+    'namnskylt',
+    'namnskyltar',
+    'namnskylten',
+    'namnskyltshallare',
+    'dorrnamnskylt',
+    'namnskyltsdorr',
+    'namn',
+    'skylt',
+    'tra',
+    'dorren',
+  );
+  const scan = v.terms.length * SCAN_COST;
+
+  it('namnskyllt stands for every word namnskylt stands for, at half the weight', () => {
+    const typo = expandToken('namnskyllt', v);
+    const right = expandToken('namnskylt', v);
+    expect(typo.map((e) => e.term)).toEqual(right.map((e) => e.term));
+    expect(typo.map((e) => e.term)).toEqual([
+      'namnskylt',
+      'namnskyltar',
+      'namnskylten',
+      'namnskyltsdorr',
+      'namnskyltshallare',
+      'dorrnamnskylt',
+      'skylt',
+      'namn',
+    ]);
+    typo.forEach((e, i) => {
+      expect(e.kind).toBe('fuzzy');
+      expect(e.weight).toBeCloseTo(right[i].weight * 0.5, 10);
+    });
+    expect(hasStrictExpansion(typo)).toBe(false);
+    expect(bestCorrection(typo)).toBe('namnskylt');
+  });
+
+  it('marks what was reached through the correction, and how', () => {
+    const [base, ...rest] = expandToken('namnskyllt', v);
+    expect(base).toEqual({
+      term: 'namnskylt',
+      kind: 'fuzzy',
+      weight: 0.5,
+      edits: 1,
+    });
+    expect(rest.every((e) => e.via === 'namnskylt')).toBe(true);
+    // Only the correction itself carries an edit distance.
+    expect(rest.every((e) => e.edits === undefined)).toBe(true);
+    expect(Object.fromEntries(rest.map((e) => [e.term, e.viaKind]))).toEqual({
+      namnskyltar: 'prefix',
+      namnskylten: 'prefix',
+      namnskyltsdorr: 'prefix',
+      namnskyltshallare: 'prefix',
+      dorrnamnskylt: 'compound',
+      skylt: 'compound',
+      namn: 'compound',
+    });
+  });
+
+  it('costs one more pass over the vocabulary; without room the correction stays alone', () => {
+    // Typo pass of a 10-letter word: the terms of 8 to 12 letters.
+    const typoPass =
+      v.terms.filter((t) => t.term.length >= 8 && t.term.length <= 12).length *
+      FUZZY_COST;
+    const whole = expandQuery(['namnskyllt'], v);
+    expect(whole.spent).toBe(scan + typoPass + scan);
+    expect(whole.truncated).toBe(false);
+
+    const short = expandQuery(['namnskyllt'], v, {
+      left: scan + typoPass + scan - 1,
+    });
+    expect(short.truncated).toBe(true);
+    expect(short.spent).toBe(scan + typoPass);
+    expect(short.expansions[0]).toEqual([
+      { term: 'namnskylt', kind: 'fuzzy', weight: 0.5, edits: 1 },
+    ]);
+
+    const enough = expandQuery(['namnskyllt'], v, {
+      left: scan + typoPass + scan,
+    });
+    expect(enough.truncated).toBe(false);
+    expect(enough.expansions).toEqual(whole.expansions);
+  });
+
+  it('a store word costs nothing more (no correction, no second pass)', () => {
+    expect(expandQuery(['namnskylt'], v).spent).toBe(scan);
+  });
+
+  it('the typo pass of every word comes before the expansion of any correction', () => {
+    const small = vocab('mugg', 'muggar', 'tallrik', 'tallrikar');
+    const pass = small.terms.length * SCAN_COST;
+    // "mgug": 1 term of 3-5 letters; "talrik": 2 terms of 5-7 letters.
+    const typoPasses = (1 + 2) * FUZZY_COST;
+    const out = expandQuery(['mgug', 'talrik'], small, {
+      left: 2 * pass + typoPasses + pass,
+    });
+    expect(out.truncated).toBe(true);
+    // Both words are corrected; only the first correction is expanded.
+    expect(out.expansions[0].map((e) => e.term)).toEqual(['mugg', 'muggar']);
+    expect(out.expansions[1].map((e) => e.term)).toEqual(['tallrik']);
+  });
+
+  it('only the best correction is expanded', () => {
+    const two = vocab(
+      { term: 'mugg', docCount: 5, inTitle: true },
+      'hugg',
+      'muggar',
+      'huggare',
+    );
+    expect(
+      expandToken('nugg', two).map((e) => [e.term, e.via ?? null]),
+    ).toEqual([
+      ['mugg', null],
+      ['hugg', null],
+      ['muggar', 'mugg'],
+    ]);
+  });
+
+  it('a word matched as typed keeps that match', () => {
+    // "skylttavla" starts with the typed "skyltt" and with the correction.
+    const out = expandToken('skyltt', vocab('skylt', 'skylttavla', 'skyltar'));
+    expect(out.map((e) => [e.term, e.kind, e.via ?? null])).toEqual([
+      ['skylttavla', 'prefix', null],
+      ['skylt', 'fuzzy', null],
+      ['skyltar', 'fuzzy', 'skylt'],
+    ]);
+  });
+
+  it('stays within the cap per word, the correction first', () => {
+    const many = vocab(
+      'namnskylt',
+      ...Array.from(
+        { length: 60 },
+        (_, i) =>
+          `namnskylt${'abcdefghij'[i % 10]}${'klmnop'[Math.floor(i / 10)]}`,
+      ),
+    );
+    const out = expandToken('namnskyllt', many);
+    expect(out).toHaveLength(MAX_EXPANSIONS_PER_TOKEN);
+    expect(out[0].term).toBe('namnskylt');
+    expect(out.slice(1).every((e) => e.via === 'namnskylt')).toBe(true);
   });
 });
 

@@ -26,6 +26,10 @@ import type { QueryPlan } from './search-text';
  * Compound matches (a query word inside a longer word, or a shorter word
  * inside the query word) count in titles and key words only, never in the
  * description: there they are noise ("ring" in "leverering").
+ *
+ * A corrected word also stands for the prefix / compound expansions of its
+ * correction (Expansion.via): they follow the same field rules, are matches
+ * through the correction, and are reported as that correction.
  */
 
 /** Most ids one query returns (products and custom products together). */
@@ -97,6 +101,11 @@ interface TermUse {
   near: boolean;
   /** A compound match: not counted in the description. */
   compound: boolean;
+  /**
+   * The correction named for a fuzzy use: the term itself, or the corrected
+   * word it was reached through (Expansion.via).
+   */
+  shown: string;
 }
 
 /**
@@ -134,8 +143,10 @@ function termIndex(expansions: readonly Expansion[][]): Map<string, TermUse[]> {
         token,
         weight: e.weight,
         fuzzy,
-        near: fuzzy && e.edits === 1,
-        compound: e.kind === 'compound',
+        // A term reached through a correction never joins the near tail.
+        near: fuzzy && e.edits === 1 && e.via === undefined,
+        compound: e.kind === 'compound' || e.viaKind === 'compound',
+        shown: e.via ?? e.term,
       };
       const uses = index.get(e.term);
       if (uses) uses.push(use);
@@ -199,7 +210,7 @@ export function rankCandidates(
             (score === best[t] && !use.fuzzy && bestTerm[t] != null)
           ) {
             best[t] = score;
-            bestTerm[t] = use.fuzzy ? term : null;
+            bestTerm[t] = use.fuzzy ? use.shown : null;
           }
           if (!use.fuzzy) {
             if (score > strictBest[t]) strictBest[t] = score;

@@ -24,6 +24,13 @@
  * "namn" is not kept as a match (it would be a match as typed and hide the
  * correction). Without such a correction the parts stay ("kaffemugg" finds
  * "mugg").
+ *
+ * The best correction of a word is then expanded like a typed store word
+ * (expandCorrection): "namnskyllt" stands for "namnskylt" and so also for
+ * "namnskyltar", "dorrnamnskylt" and the parts "namn" / "skylt", exactly the
+ * words the correctly typed "namnskylt" stands for. Those stay matches
+ * through a correction (kind `fuzzy`, `via` the corrected word), so the
+ * mode is `corrected` and the word shown is "namnskylt".
  */
 
 export type ExpansionKind = 'exact' | 'prefix' | 'compound' | 'fuzzy';
@@ -54,8 +61,19 @@ export interface Expansion {
   kind: ExpansionKind;
   /** 0..1, how much a hit through this expansion counts. */
   weight: number;
-  /** Kind `fuzzy` only: the edit distance to the query word (1 or 2). */
+  /**
+   * Kind `fuzzy` only: the edit distance to the query word (1 or 2). Absent
+   * on a term reached through a correction (`via`).
+   */
   edits?: number;
+  /**
+   * Kind `fuzzy` only: the term is not a correction itself but a prefix /
+   * compound expansion of this correction ("namnskyltar" via "namnskylt").
+   * `via` is the word shown to the shopper as the correction.
+   */
+  via?: string;
+  /** With `via`: how the term relates to the correction. */
+  viaKind?: 'prefix' | 'compound';
 }
 
 export const FUZZY_MIN_LENGTH = 4;
@@ -81,8 +99,9 @@ export const MAX_EXPANSIONS_PER_TOKEN = 30;
  * Measured on a developer machine: a query that uses the whole budget takes
  * 10-13 ms. An 8-word query of unknown long words fits in a store of about
  * 20,000 terms, a 3-word one in a store of 50,000. Past the budget the
- * remaining words lose their typo correction first, then their prefix /
- * compound matches, and keep the exact match.
+ * remaining words lose the expansion of their correction first, then the
+ * typo correction, then their prefix / compound matches, and keep the exact
+ * match.
  */
 export const SCAN_COST = 1;
 export const FUZZY_COST = 4;
@@ -318,21 +337,65 @@ function dropPartsBehindCorrection(token: string, found: Found): void {
   }
 }
 
-/** Strongest first (ties: title words, then the more common word), capped. */
-function strongest(found: Found, vocab: Vocabulary): Expansion[] {
+/** Strongest first (ties: title words, then the more common word). */
+function byStrength(vocab: Vocabulary) {
   const rank = (e: Expansion) => vocab.byTerm.get(e.term);
+  return (a: Expansion, b: Expansion): number => {
+    if (b.weight !== a.weight) return b.weight - a.weight;
+    const ta = rank(a);
+    const tb = rank(b);
+    const title = Number(tb?.inTitle ?? false) - Number(ta?.inTitle ?? false);
+    if (title !== 0) return title;
+    const count = (tb?.docCount ?? 0) - (ta?.docCount ?? 0);
+    if (count !== 0) return count;
+    return a.term < b.term ? -1 : a.term > b.term ? 1 : 0;
+  };
+}
+
+/** Strongest first, capped. */
+function strongest(found: Found, vocab: Vocabulary): Expansion[] {
   return [...found.values()]
-    .sort((a, b) => {
-      if (b.weight !== a.weight) return b.weight - a.weight;
-      const ta = rank(a);
-      const tb = rank(b);
-      const title = Number(tb?.inTitle ?? false) - Number(ta?.inTitle ?? false);
-      if (title !== 0) return title;
-      const count = (tb?.docCount ?? 0) - (ta?.docCount ?? 0);
-      if (count !== 0) return count;
-      return a.term < b.term ? -1 : a.term > b.term ? 1 : 0;
-    })
+    .sort(byStrength(vocab))
     .slice(0, MAX_EXPANSIONS_PER_TOKEN);
+}
+
+/** The correction of a word its expansion is built on, if it has one. */
+function correctionOf(found: Found, vocab: Vocabulary): Expansion | undefined {
+  const order = byStrength(vocab);
+  let best: Expansion | undefined;
+  for (const e of found.values()) {
+    if (e.kind !== 'fuzzy' || e.via !== undefined) continue;
+    if (!best || order(e, best) < 0) best = e;
+  }
+  return best;
+}
+
+/**
+ * Expands the correction of a word like a typed store word: the vocabulary
+ * words that start with it, contain it or are its head / tail. Each counts
+ * as (weight of the correction x weight of that expansion), so the products
+ * come in the order the correctly typed word gives them. They are matches
+ * through the correction: kind `fuzzy` with `via`, never "as typed". A term
+ * the typed word already matched as typed keeps that match.
+ */
+function expandCorrection(
+  base: Expansion,
+  vocab: Vocabulary,
+  found: Found,
+): void {
+  const around: Found = new Map();
+  scanInto(base.term, vocab, around);
+  for (const e of around.values()) {
+    const current = found.get(e.term);
+    if (current && current.kind !== 'fuzzy') continue;
+    put(found, {
+      term: e.term,
+      kind: 'fuzzy',
+      weight: base.weight * e.weight,
+      via: base.term,
+      viaKind: e.kind === 'prefix' ? 'prefix' : 'compound',
+    });
+  }
 }
 
 export interface QueryExpansion {
@@ -351,7 +414,10 @@ export interface QueryExpansion {
  * lookup is always done. The prefix / compound pass of every word comes
  * before any typo correction: under a short budget the query loses the
  * weaker matches first. A word whose typo pass found a one-edit correction
- * loses its head / tail parts (dropPartsBehindCorrection).
+ * loses its head / tail parts (dropPartsBehindCorrection). Last, and only
+ * while the budget lasts, the best correction of every corrected word is
+ * expanded in turn (expandCorrection): one more pass over the vocabulary
+ * per corrected word. Without it the word keeps its corrections alone.
  */
 export function expandQuery(
   tokens: readonly string[],
@@ -396,6 +462,12 @@ export function expandQuery(
       dropPartsBehindCorrection(token, found[i]);
     }
   });
+  found.forEach((map) => {
+    const base = correctionOf(map, vocab);
+    if (base && scans(base.term) && afford(vocab.terms.length * SCAN_COST)) {
+      expandCorrection(base, vocab, map);
+    }
+  });
 
   return {
     expansions: found.map((map) => strongest(map, vocab)),
@@ -418,7 +490,8 @@ export function expandToken(token: string, vocab: Vocabulary): Expansion[] {
 export function bestCorrection(
   expansions: readonly Expansion[],
 ): string | null {
-  return expansions.find((e) => e.kind === 'fuzzy')?.term ?? null;
+  const first = expansions.find((e) => e.kind === 'fuzzy');
+  return first ? (first.via ?? first.term) : null;
 }
 
 /** True when the word matched without a correction. */

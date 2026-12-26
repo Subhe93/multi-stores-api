@@ -155,15 +155,15 @@ describe('rankCandidates: a typo of a store word that starts with another store 
     row('namn-key', 'mugg', { key: ['namn'] }),
   ];
 
-  it('namnskyllt: the products of namnskylt, mode corrected', () => {
+  it('namnskyllt: the products of namnskylt in the same order, mode corrected', () => {
     const result = rank('namnskyllt', vocabulary, rows)!;
     expect(result.mode).toBe('corrected');
     expect(result.corrections).toEqual(['namnskylt']);
-    expect(result.products.map((p) => p.id)).toEqual([
-      'skylt-title',
-      'skylt-key',
-      'skylt-body',
-    ]);
+    // "namn" is not a match as typed any more: it is the head of the
+    // correction, as for the correctly typed word below.
+    expect(result.products.map((p) => p.id)).toEqual(
+      rank('namnskylt', vocabulary, rows)!.products.map((p) => p.id),
+    );
     expect(result.products.some((p) => p.near)).toBe(false);
   });
 
@@ -177,6 +177,97 @@ describe('rankCandidates: a typo of a store word that starts with another store 
       'namn-key',
       'skylt-body',
     ]);
+  });
+});
+
+describe('rankCandidates: the expansions of a correction', () => {
+  const vocabulary = [
+    term('namnskylt'),
+    term('namnskyltar'),
+    term('namnskylten'),
+    term('dorrnamnskylt', false),
+    term('personlig'),
+  ];
+  const rows = [
+    row('exact-title', 'personlig namnskylt', {
+      title: ['personlig', 'namnskylt'],
+    }),
+    row('plural-title', 'namnskyltar i tra', { title: ['namnskyltar'] }),
+    row('definite-title', 'namnskylten for dorren', {
+      title: ['namnskylten'],
+    }),
+    row('compound-key', 'dorrdekoration', { key: ['dorrnamnskylt'] }),
+    row('exact-body', 'brevlada', { body: ['namnskylt'] }),
+    row('plural-body', 'ram', { body: ['namnskyltar'] }),
+    row('compound-body', 'kruka', { body: ['dorrnamnskylt'] }),
+  ];
+  const ids = (query: string) =>
+    rank(query, vocabulary, rows)!.products.map((p) => p.id);
+
+  it('namnskyllt returns the products of namnskylt, in the same order', () => {
+    const right = rank('namnskylt', vocabulary, rows)!;
+    const typo = rank('namnskyllt', vocabulary, rows)!;
+    expect(right.mode).toBe('exact');
+    expect(ids('namnskylt')).toEqual([
+      'exact-title',
+      'definite-title',
+      'plural-title',
+      'compound-key',
+      'exact-body',
+      'plural-body',
+    ]);
+    expect(ids('namnskyllt')).toEqual(ids('namnskylt'));
+    expect(typo.mode).toBe('corrected');
+    expect(typo.products.some((p) => p.near)).toBe(false);
+    // Half the score of the correctly typed word, product by product.
+    typo.products.forEach((p, i) =>
+      expect(p.score).toBeCloseTo(right.products[i].score / 2, 10),
+    );
+  });
+
+  it('the correction that is reported is the corrected word, not its expansions', () => {
+    // Most returned products matched through "namnskyltar" / "namnskylten".
+    expect(rank('namnskyllt', vocabulary, rows)!.corrections).toEqual([
+      'namnskylt',
+    ]);
+    const plural = rows.filter((r) => r.ref_id.startsWith('plural'));
+    expect(rank('namnskyllt', vocabulary, plural)!.corrections).toEqual([
+      'namnskylt',
+    ]);
+  });
+
+  it('a compound of the correction counts in titles and key words only', () => {
+    expect(ids('namnskyllt')).not.toContain('compound-body');
+    expect(
+      rank(
+        'namnskyllt',
+        vocabulary,
+        rows.filter((r) => r.ref_id === 'compound-body'),
+      ),
+    ).toBeNull();
+  });
+
+  it('with another word every word has to match', () => {
+    const result = rank('personlig namnskyllt', vocabulary, rows)!;
+    expect(result.mode).toBe('corrected');
+    expect(result.products.map((p) => p.id)).toEqual(['exact-title']);
+    expect(result.corrections).toEqual([null, 'namnskylt']);
+  });
+
+  it('does not join the near tail behind strict matches', () => {
+    // "mugg": strict through "kaffemugg"; "mug" is one edit away and joins
+    // the tail; "mugholder" is only an expansion of that correction.
+    const result = rank(
+      'mugg',
+      [term('mug'), term('mugholder'), term('kaffemugg')],
+      [
+        row('strict', 'kaffemugg', { title: ['kaffemugg'] }),
+        row('near', 'mug', { title: ['mug'] }),
+        row('expanded', 'mugholder', { title: ['mugholder'] }),
+      ],
+    )!;
+    expect(result.mode).toBe('exact');
+    expect(result.products.map((p) => p.id)).toEqual(['strict', 'near']);
   });
 });
 

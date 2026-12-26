@@ -321,12 +321,16 @@ describe('SearchMatchService: a typo of a compound the store sells', () => {
       mode: 'corrected',
       corrected: 'namnskylt',
     });
-    expect([...(answer?.ids ?? [])].sort()).toEqual(SIGNS);
-    // Title matches first, the description match last.
-    expect(answer?.ids[answer.ids.length - 1]).toBe('s-dorr');
-    // The same order as the typed-right query gives these products.
+    // Exactly the products of the typed-right query, in its order: the
+    // signs, then the products of the parts "skylt" and "namn", then the
+    // description match.
     const exact = await search(A, 'namnskylt');
-    expect(answer?.ids).toEqual(exact?.ids.filter((id) => SIGNS.includes(id)));
+    expect(exact?.meta).toEqual({ mode: 'exact' });
+    expect(answer?.ids).toEqual(exact?.ids);
+    expect([...(answer?.ids ?? [])].sort()).toEqual(
+      [...SIGNS, 'x-halsband', 'x-mugg', 'x-skylt'].sort(),
+    );
+    expect(answer?.ids[answer.ids.length - 1]).toBe('s-dorr');
   });
 
   it('with another word: every word still has to match', async () => {
@@ -352,6 +356,111 @@ describe('SearchMatchService: a typo of a compound the store sells', () => {
     const parts = await search(A, 'stallskylt');
     expect(parts?.meta).toEqual({ mode: 'exact' });
     expect(parts?.ids).toEqual(['x-skylt']);
+  });
+});
+
+describe('SearchMatchService: a typo of a word the store mostly writes in other forms', () => {
+  // Production, locale sv (13 docs, 701 terms): "namnskylt" answered 6
+  // products in mode exact, "namnskyllt" only 2 (corrected to "namnskylt"):
+  // the term itself is in few documents, the other products say
+  // "namnskyltar", "namnskylten" or a compound, and the correction was not
+  // expanded to those.
+  function seedForms(db: MemorySearchStore) {
+    db.index(A, [
+      product('f-personlig', 'Personlig namnskylt', {
+        translations: [
+          { locale: 'sv', title: 'Personlig namnskylt', description: '' },
+          { locale: 'en', title: 'Personal namnskylt', description: '' },
+        ],
+      }),
+      product('f-tra', 'Namnskyltar i trä'),
+      product('f-dorren', 'Namnskylten för dörren'),
+      product('f-dekoration', 'Dörrdekoration', { tags: ['Dörrnamnskylt'] }),
+      product('f-brevlada', 'Brevlåda', {
+        description: '<p>Passar ihop med en namnskylt.</p>',
+      }),
+      product('f-ram', 'Ram', {
+        description: '<p>Samma stil som våra namnskyltar.</p>',
+      }),
+      // A compound in a description is not a match, for either spelling.
+      product('x-kruka', 'Kruka', {
+        description: '<p>Matchar en dörrnamnskylt.</p>',
+      }),
+      product('x-mugg', 'Mugg'),
+      product('x-termos', 'Termosflaska'),
+    ]);
+  }
+  const FORMS = [
+    'f-brevlada',
+    'f-dekoration',
+    'f-dorren',
+    'f-personlig',
+    'f-ram',
+    'f-tra',
+  ];
+
+  it('namnskylt: 6 products, mode exact', async () => {
+    const { db, search } = build();
+    seedForms(db);
+    const answer = await search(A, 'namnskylt');
+    expect(answer?.meta).toEqual({ mode: 'exact' });
+    expect([...(answer?.ids ?? [])].sort()).toEqual(FORMS);
+  });
+
+  it('namnskyllt: exactly the same products, corrected to namnskylt', async () => {
+    const { db, search } = build();
+    seedForms(db);
+    const exact = await search(A, 'namnskylt');
+    const answer = await search(A, 'namnskyllt');
+    expect(answer?.meta).toEqual({
+      mode: 'corrected',
+      corrected: 'namnskylt',
+    });
+    expect([...(answer?.ids ?? [])].sort()).toEqual(FORMS);
+    // The same order as well.
+    expect(answer?.ids).toEqual(exact?.ids);
+    // The candidate read asks for the forms of the correction.
+    const asked = db.calls.candidates[db.calls.candidates.length - 1].terms;
+    expect([...asked].sort()).toEqual([
+      'dorrnamnskylt',
+      'namnskylt',
+      'namnskyltar',
+      'namnskylten',
+    ]);
+  });
+
+  it('two edits (namnskyyllt) and a swap (namnksylt) find them too', async () => {
+    const { db, search } = build();
+    seedForms(db);
+    for (const typo of ['namnskyyllt', 'namnksylt']) {
+      const answer = await search(A, typo);
+      expect(answer?.meta).toEqual({
+        mode: 'corrected',
+        corrected: 'namnskylt',
+      });
+      expect([...(answer?.ids ?? [])].sort()).toEqual(FORMS);
+    }
+  });
+
+  it('with another word: every word still has to match', async () => {
+    const { db, search } = build();
+    seedForms(db);
+    const answer = await search(A, 'namnskyllt trä');
+    expect(answer?.ids).toEqual(['f-tra']);
+    expect(answer?.meta).toEqual({
+      mode: 'corrected',
+      corrected: 'namnskylt trä',
+    });
+  });
+
+  it('spends one more pass over the vocabulary than before, handed back like the rest', async () => {
+    const { db, search, service } = build();
+    seedForms(db);
+    const work = service as unknown as { workInWindow: number };
+    await search(A, 'namnskyllt');
+    const terms = (await db.terms(A)).map((t) => t.term);
+    const typoPass = terms.filter((t) => t.length >= 8 && t.length <= 12);
+    expect(work.workInWindow).toBe(2 * terms.length + 4 * typoPass.length);
   });
 });
 
