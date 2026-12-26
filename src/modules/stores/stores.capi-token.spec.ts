@@ -329,6 +329,74 @@ describe('store payloads never carry the token', () => {
       expect(json).not.toContain('TEST12345');
     }
   });
+
+  it('external_revalidate_url (owner-only key of checkout_settings) leaves no non-owner payload', async () => {
+    const hook = 'https://mollstrands.se/api/revalidate';
+    const settings = {
+      external_site_url: 'https://mollstrands.se/',
+      external_revalidate_url: hook,
+    };
+    const row = storedRow({ checkout_settings: settings });
+
+    // The helper: the key goes, the rest of the raw column stays, and the
+    // stored object is not mutated.
+    const helper = publicStoreRow(row) as Record<string, unknown>;
+    expect(helper.checkout_settings).toEqual({
+      external_site_url: 'https://mollstrands.se/',
+    });
+    expect(settings.external_revalidate_url).toBe(hook);
+    // A row without the column, or with a null one, is left as it is.
+    expect(publicStoreRow({ id: 's1' })).toEqual({ id: 's1' });
+    expect(publicStoreRow({ id: 's1', checkout_settings: null })).toMatchObject(
+      { checkout_settings: null },
+    );
+
+    // GET /stores/:slug (public).
+    const { service } = build(row);
+    const bySlug = await service.findBySlug('namez');
+    expect(JSON.stringify(bySlug)).not.toContain('external_revalidate_url');
+    expect(JSON.stringify(bySlug)).not.toContain(hook);
+    expect(JSON.stringify(bySlug)).toContain('external_site_url');
+
+    // Provider store list and detail.
+    const prisma = {
+      provider: { findUnique: jest.fn(() => Promise.resolve({ id: 'pr1' })) },
+      store: {
+        findMany: jest.fn(() => Promise.resolve([{ ...row }])),
+        count: jest.fn(() => Promise.resolve(1)),
+        findUnique: jest.fn(() => Promise.resolve({ ...row })),
+      },
+      customProduct: {
+        count: jest.fn(() => Promise.resolve(2)),
+        findFirst: jest.fn(() => Promise.resolve({ id: 'cp1' })),
+        findMany: jest.fn(() => Promise.resolve([])),
+      },
+      storeDomain: { findMany: jest.fn(() => Promise.resolve([])) },
+      market: { findFirst: jest.fn(() => Promise.resolve(null)) },
+    };
+    const providers = new (ProvidersService as unknown as new (
+      ...args: unknown[]
+    ) => ProvidersService)(
+      prisma,
+      { isEnabled: jest.fn(() => Promise.resolve(false)) },
+      {},
+      {},
+      {},
+    );
+    for (const res of [
+      await providers.findStoresUsingProvider('u1', 1, 20),
+      await providers.findStoreForProvider('u1', 's1'),
+    ]) {
+      const json = JSON.stringify(res);
+      expect(json).not.toContain('external_revalidate_url');
+      expect(json).not.toContain(hook);
+    }
+
+    // The owner still reads it.
+    expect(JSON.stringify(ownerStorePayload(row))).toContain(
+      'external_revalidate_url',
+    );
+  });
 });
 
 describe('UpdateStoreDto: Conversions API fields', () => {

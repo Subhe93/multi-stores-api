@@ -950,6 +950,16 @@ describe('public contract: checkout block additive keys', () => {
       expect(await checkoutOf(off)).not.toHaveProperty('checkout');
   });
 
+  it('external_revalidate_url (owner-only cache endpoint) never travels', async () => {
+    const payload = await checkoutOf({
+      external_site_url: 'https://example.se/',
+      external_revalidate_url: 'https://example.se/api/revalidate',
+    });
+    expect(payload.checkout).toStrictEqual(site);
+    expect(JSON.stringify(payload)).not.toContain('external_revalidate_url');
+    expect(JSON.stringify(payload)).not.toContain('api/revalidate');
+  });
+
   it('a store with a site but without the new keys keeps its exact block', async () => {
     for (const settings of [
       { external_site_url: 'https://example.se/' },

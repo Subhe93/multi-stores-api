@@ -60,9 +60,30 @@ export const PRIVATE_STORE_KEYS = [
 type PrivateStoreKey = (typeof PRIVATE_STORE_KEYS)[number];
 
 /**
+ * Keys INSIDE the `checkout_settings` JSON column that are private to the
+ * owner. publicStoreRow returns the raw column (older public route, provider
+ * views), so these are removed from a copy of it there; the storefront
+ * projection (publicCheckoutSettings) drops them on its own.
+ * `external_revalidate_url`: the cache endpoint of the store's own website,
+ * a URL the platform POSTs to and nobody else has a use for.
+ */
+export const PRIVATE_CHECKOUT_SETTINGS_KEYS = [
+  'external_revalidate_url',
+] as const;
+
+/** A copy of a raw `checkout_settings` value without the owner-only keys. */
+function withoutPrivateCheckoutKeys(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const copy = { ...(value as Record<string, unknown>) };
+  for (const key of PRIVATE_CHECKOUT_SETTINGS_KEYS) delete copy[key];
+  return copy;
+}
+
+/**
  * Store row for anyone who is not the owner or an admin (public storefront,
  * providers): neither the token, nor whether one is set, nor the test code,
- * nor any PRIVATE_STORE_KEYS column.
+ * nor any PRIVATE_STORE_KEYS column, nor an owner-only key of the raw
+ * `checkout_settings` column (PRIVATE_CHECKOUT_SETTINGS_KEYS).
  */
 export function publicStoreRow<T extends object>(
   store: T,
@@ -71,6 +92,8 @@ export function publicStoreRow<T extends object>(
   delete rest.meta_capi_token;
   delete rest.meta_test_event_code;
   for (const key of PRIVATE_STORE_KEYS) delete rest[key];
+  if ('checkout_settings' in rest)
+    rest.checkout_settings = withoutPrivateCheckoutKeys(rest.checkout_settings);
   return rest as Omit<
     T,
     'meta_capi_token' | 'meta_test_event_code' | PrivateStoreKey

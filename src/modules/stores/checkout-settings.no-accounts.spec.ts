@@ -393,6 +393,7 @@ function build(stored: unknown = null) {
     prisma as unknown as PrismaService,
     {
       revalidateStoreBySlug: jest.fn(() => Promise.resolve()),
+      forgetExternalRevalidateTargets: jest.fn(),
     } as unknown as RevalidationService,
     {} as OrdersService,
     {

@@ -83,7 +83,7 @@ Other keys may appear (for example `trader_details`, `went_live_at`, `created_at
 
 **Never in this payload** (removed 2026-11, task D3; the contract spec fails if they come back): `notification_email`, `status_reason`, `golive_requested_at`, `stripe_key_lock_until`, `cache_enabled`, `oss_registered`, `shipping_tax_class_id`, `merchant_policies`, `checkout_settings` (raw), `meta_capi_token`, `meta_test_event_code`. `merchant_policies` (M170) was never public: its raw value stays with the owner, and only its projection travels in the shipping-rates read (3.5). Only the raw column is private: since M178 its handling days alone are also published here as `handling_days`. The store owner reads them through the owner endpoints (`/stores/my/store`, `/taxes/my/settings`, `/mail/store/notifications`), and the web reads the cache switch through `/storefront/:slug/cache-config`.
 
-The older public route `GET /stores/:slug` (not used by the web or the dashboard) drops the same columns plus the Meta token and test code (`publicStoreRow`, list `PRIVATE_STORE_KEYS` in `src/modules/stores/store-secrets.ts`; spec `stores.capi-token.spec.ts`). External sites should read `GET /storefront/:slug`.
+The older public route `GET /stores/:slug` (not used by the web or the dashboard) drops the same columns plus the Meta token and test code (`publicStoreRow`, list `PRIVATE_STORE_KEYS` in `src/modules/stores/store-secrets.ts`; spec `stores.capi-token.spec.ts`). Its raw `checkout_settings` object is returned without the owner-only key `external_revalidate_url` (list `PRIVATE_CHECKOUT_SETTINGS_KEYS` in the same file). External sites should read `GET /storefront/:slug`.
 
 Trimmed example (shape from the code; values illustrative):
 

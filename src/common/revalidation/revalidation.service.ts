@@ -10,6 +10,14 @@ import {
   SEARCH_DIRTY_PORT,
   type SearchDirtyPort,
 } from '../ports/product-search.port';
+import {
+  EXTERNAL_REVALIDATE_DEPS,
+  EXTERNAL_REVALIDATE_KEY,
+  ExternalRevalidateError,
+  parseExternalRevalidateTarget,
+  postExternalRevalidate,
+  type ExternalRevalidateDeps,
+} from './external-revalidate';
 
 /** Trailing debounce of calls for one slug / tag (a bulk action = one POST). */
 const DEBOUNCE_MS = 300;
@@ -29,6 +37,36 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_CONCURRENT = 10;
 /** Longest a flush (shutdown, script exit) waits for deliveries in flight. */
 const FLUSH_WAIT_MS = 5000;
+
+// ── External site (a store's own website, `external_revalidate_url`) ────────
+/** Wait before each attempt of the POST to a store's own website. */
+const EXTERNAL_ATTEMPT_DELAYS_MS = [0, 1000, 5000];
+/** One attempt (DNS, connect, answer headers) may not take longer. */
+const EXTERNAL_REQUEST_TIMEOUT_MS = 8000;
+/**
+ * How long the list of stores that name an endpoint is kept. One read of the
+ * whole (short) list per window, however many writes happen: a store without
+ * the setting never costs a query of its own. The process that saves the
+ * setting forgets its copy at once; another process (a second API instance,
+ * the supplier runner) follows within this window. That gap is accepted: a
+ * write of such a process right after the endpoint was first saved is not
+ * announced to the site, and the next write is.
+ */
+const EXTERNAL_TARGETS_TTL_MS = 15_000;
+/**
+ * A failed read of that list is tried again this soon (not once per write:
+ * no retry storm). Until then the last good list keeps being used.
+ */
+const EXTERNAL_TARGETS_RETRY_MS = 3000;
+/**
+ * Shortest pause between two POSTs to one store's website, whichever path
+ * asked for them (debounced write, manual flush, queue). Everything asked
+ * for meanwhile becomes one POST. The host is owner-supplied, so this is
+ * also the cap of what one store can make the platform send to it.
+ */
+const EXTERNAL_MIN_INTERVAL_MS = 1000;
+/** Longest failure text kept in a log line. */
+const EXTERNAL_LOG_REASON_MAX = 200;
 
 interface PendingSend {
   key: string;
@@ -83,6 +121,22 @@ export class RevalidationService implements OnModuleDestroy {
   private active = 0;
   /** Set at shutdown: nothing is debounced any more. */
   private closing = false;
+  /** slug -> endpoint of the stores that notify their own website. */
+  private externalTargets?: {
+    at: number;
+    /** How long this entry is used (shorter after a failed read). */
+    ttl: number;
+    load: Promise<Map<string, string>>;
+    /** Set once `load` settled: lets the common case answer synchronously. */
+    map?: Map<string, string>;
+  };
+  /**
+   * Stores with a POST to their own website in flight. The value turns true
+   * when another send was asked for meanwhile: it is sent once, afterwards.
+   */
+  private readonly externalBusy = new Map<string, boolean>();
+  /** slug -> when the last POST to the store's own website ended. */
+  private readonly externalLastSent = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -93,6 +147,12 @@ export class RevalidationService implements OnModuleDestroy {
     @Optional()
     @Inject(SEARCH_DIRTY_PORT)
     private readonly searchDirty?: SearchDirtyPort,
+    // Test seam of the POST to a store's own website (DNS lookup and
+    // transport). Never provided in production: the real resolver and a
+    // connection pinned to the vetted address are used.
+    @Optional()
+    @Inject(EXTERNAL_REVALIDATE_DEPS)
+    private readonly externalDeps?: ExternalRevalidateDeps,
   ) {}
 
   /** Resolve a store id to its slug, then revalidate. No-op if not found. */
@@ -369,12 +429,18 @@ export class RevalidationService implements OnModuleDestroy {
     }
   }
 
-  /** Start one delivery and track it until it settles. Never rejects. */
+  /**
+   * Start one delivery and track it until it settles. Never rejects. The
+   * one send point of every store invalidation, so the store's own website
+   * (when it names an endpoint) is told here too, on its own track: the
+   * returned promise does not wait for it.
+   */
   private start(
     body: Record<string, string>,
     label: string,
     maxAttempts?: number,
   ): Promise<void> {
+    if (body.slug) this.notifyExternalSite(body.slug, maxAttempts);
     const run = this.deliver(body, label, maxAttempts)
       .catch((err) => {
         this.logger.warn(`Revalidation for ${label} not sent: ${reason(err)}`);
@@ -435,6 +501,189 @@ export class RevalidationService implements OnModuleDestroy {
       `Revalidation for ${label} failed after ${attempts} attempt(s): ${failure}`,
     );
   }
+
+  // ── External site (a store's own website) ─────────────────────────────────
+
+  /**
+   * Forget the cached list of external endpoints. Called by the store
+   * settings after a save, so the new (or cleared) endpoint is used by the
+   * very next send of this process.
+   */
+  forgetExternalRevalidateTargets(): void {
+    this.externalTargets = undefined;
+    // Housekeeping: a pause that is over is of no use (a renamed slug would
+    // otherwise stay here for the life of the process).
+    const now = Date.now();
+    for (const [slug, at] of this.externalLastSent)
+      if (now - at >= EXTERNAL_MIN_INTERVAL_MS)
+        this.externalLastSent.delete(slug);
+  }
+
+  /**
+   * Tell the store's own website to drop its cache, if the store names an
+   * endpoint. Fire-and-forget and tracked like the storefront deliveries (a
+   * flush gives it the same bounded wait). Never throws.
+   */
+  private notifyExternalSite(slug: string, maxAttempts?: number): void {
+    try {
+      // The common case: the list is fresh and the store is not on it.
+      const cached = this.externalTargets;
+      if (
+        cached?.map &&
+        Date.now() - cached.at < cached.ttl &&
+        !cached.map.has(slug)
+      )
+        return;
+      const run = this.runExternal(slug, maxAttempts)
+        .catch((err) => {
+          this.logger.warn(
+            `External site revalidation for store "${slug}" not sent: ${bounded(reason(err))}`,
+          );
+        })
+        .finally(() => {
+          this.inFlight.delete(run);
+        });
+      this.inFlight.add(run);
+    } catch (err) {
+      this.logger.warn(
+        `External site revalidation for store "${slug}" not sent: ${bounded(reason(err))}`,
+      );
+    }
+  }
+
+  /**
+   * One store's sends, one at a time and at least EXTERNAL_MIN_INTERVAL_MS
+   * apart: sends asked for during a send or during the pause become one.
+   */
+  private async runExternal(slug: string, maxAttempts?: number): Promise<void> {
+    if (!(await this.loadExternalTargets()).has(slug)) return;
+    if (this.externalBusy.has(slug)) {
+      this.externalBusy.set(slug, true);
+      return;
+    }
+    this.externalBusy.set(slug, false);
+    try {
+      for (;;) {
+        // Not at shutdown: the process is about to exit and this is its
+        // last word to the site.
+        const last = this.externalLastSent.get(slug);
+        if (last !== undefined && !this.closing) {
+          const wait = last + EXTERNAL_MIN_INTERVAL_MS - Date.now();
+          if (wait > 0) await sleep(wait);
+        }
+        this.externalBusy.set(slug, false);
+        // Read again: the endpoint may have been changed or cleared.
+        const target = (await this.loadExternalTargets()).get(slug);
+        if (!target) return;
+        await this.deliverExternal(
+          slug,
+          target,
+          this.closing ? 1 : maxAttempts,
+        );
+        this.externalLastSent.set(slug, Date.now());
+        if (!this.externalBusy.get(slug)) return;
+      }
+    } finally {
+      this.externalBusy.delete(slug);
+    }
+  }
+
+  /**
+   * slug -> endpoint of every store that names one. A failed read is logged
+   * and not kept as "no store": the last good list (when there is one) is
+   * used meanwhile and the read is tried again after a short pause.
+   */
+  private loadExternalTargets(): Promise<Map<string, string>> {
+    const cached = this.externalTargets;
+    if (cached && Date.now() - cached.at < cached.ttl) return cached.load;
+    const entry: NonNullable<RevalidationService['externalTargets']> = {
+      at: Date.now(),
+      ttl: EXTERNAL_TARGETS_TTL_MS,
+      load: this.readExternalTargets().then((read) => {
+        if (!read) entry.ttl = EXTERNAL_TARGETS_RETRY_MS;
+        const map = read ?? cached?.map ?? new Map<string, string>();
+        entry.map = map;
+        return map;
+      }),
+    };
+    this.externalTargets = entry;
+    return entry.load;
+  }
+
+  /** The list from the database; null when the read failed (logged). */
+  private async readExternalTargets(): Promise<Map<string, string> | null> {
+    const map = new Map<string, string>();
+    try {
+      const rows = await this.prisma.store.findMany({
+        where: {
+          checkout_settings: {
+            path: [EXTERNAL_REVALIDATE_KEY],
+            string_starts_with: 'https://',
+          },
+        },
+        select: { slug: true, checkout_settings: true },
+      });
+      for (const row of rows) {
+        const settings: unknown = row.checkout_settings;
+        if (!row.slug || !settings || typeof settings !== 'object') continue;
+        const raw = (settings as Record<string, unknown>)[
+          EXTERNAL_REVALIDATE_KEY
+        ];
+        if (typeof raw === 'string' && parseExternalRevalidateTarget(raw))
+          map.set(row.slug, raw);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `External site revalidation: reading the endpoints failed: ${bounded(reason(err))}`,
+      );
+      return null;
+    }
+    return map;
+  }
+
+  /**
+   * POST to the store's own website with a small bounded retry (network
+   * errors, timeouts, 408 / 429 / 5xx). A refused address, a redirect or
+   * another 4xx is final at once. One warning per final failure, with the
+   * host only (never the path, the query or an answer body); never rejects.
+   */
+  private async deliverExternal(
+    slug: string,
+    target: string,
+    maxAttempts = EXTERNAL_ATTEMPT_DELAYS_MS.length,
+  ): Promise<void> {
+    const limit = Math.min(maxAttempts, EXTERNAL_ATTEMPT_DELAYS_MS.length);
+    let failure = '';
+    let attempts = 0;
+    for (; attempts < limit; ) {
+      const delay = EXTERNAL_ATTEMPT_DELAYS_MS[attempts];
+      if (delay > 0) await sleep(delay);
+      attempts++;
+      try {
+        await postExternalRevalidate(
+          target,
+          slug,
+          EXTERNAL_REQUEST_TIMEOUT_MS,
+          this.externalDeps,
+        );
+        return;
+      } catch (err) {
+        failure = reason(err);
+        if (err instanceof ExternalRevalidateError && !err.retryable) break;
+      }
+    }
+    const host = parseExternalRevalidateTarget(target)?.hostname ?? 'unknown';
+    this.logger.warn(
+      `External site revalidation for store "${slug}" (${host}) failed after ${attempts} attempt(s): ${bounded(failure)}`,
+    );
+  }
+}
+
+/** A failure text short enough for one log line. */
+function bounded(text: string): string {
+  return text.length > EXTERNAL_LOG_REASON_MAX
+    ? `${text.slice(0, EXTERNAL_LOG_REASON_MAX)}...`
+    : text;
 }
 
 /**

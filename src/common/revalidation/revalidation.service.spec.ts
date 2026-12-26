@@ -78,8 +78,16 @@ describe('RevalidationService delivery', () => {
   const posted = () =>
     fetchMock.mock.calls.map((c) => JSON.parse(c[1].body) as { slug?: string });
 
-  function make(prisma: unknown = {}) {
-    const svc = new RevalidationService(prisma as PrismaService);
+  function make(prisma: { store?: object; [key: string]: unknown } = {}) {
+    // No store names an external site endpoint here (its own spec:
+    // external-revalidate.spec.ts): the list read answers no rows.
+    const withTargets = {
+      ...prisma,
+      store: { findMany: () => Promise.resolve([]), ...prisma.store },
+    };
+    const svc = new RevalidationService(
+      withTargets as unknown as PrismaService,
+    );
     warn = jest
       .spyOn((svc as unknown as { logger: { warn(): void } }).logger, 'warn')
       .mockImplementation(() => undefined);
@@ -361,6 +369,8 @@ describe('RevalidationService: search index dirty mark', () => {
     const prisma = {
       store: {
         findUnique: jest.fn(() => Promise.resolve({ slug: 'namez' })),
+        // No store names an external site endpoint.
+        findMany: jest.fn(() => Promise.resolve([])),
       },
     };
     const svc = new RevalidationService(

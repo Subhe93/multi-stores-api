@@ -56,11 +56,19 @@ function build(stored: unknown = null) {
     alert: jest.fn(),
     localeFor: jest.fn(() => Promise.resolve('sv')),
   };
+  const order: string[] = [];
+  const revalidation = {
+    revalidateStoreBySlug: jest.fn((slug: string) => {
+      order.push(`revalidate:${slug}`);
+      return Promise.resolve();
+    }),
+    forgetExternalRevalidateTargets: jest.fn(() => {
+      order.push('forget');
+    }),
+  };
   const service = new StoresService(
     prisma as unknown as PrismaService,
-    {
-      revalidateStoreBySlug: jest.fn(() => Promise.resolve()),
-    } as unknown as RevalidationService,
+    revalidation as unknown as RevalidationService,
     {} as OrdersService,
     {
       isEnabled: jest.fn(() => Promise.resolve(false)),
@@ -76,7 +84,7 @@ function build(stored: unknown = null) {
     reauth as unknown as ReauthService,
     audit as unknown as SecurityAuditService,
   );
-  return { service, prisma, reauth, audit };
+  return { service, prisma, reauth, audit, revalidation, order };
 }
 
 function writtenSettings(prisma: ReturnType<typeof build>['prisma']): unknown {
@@ -283,6 +291,7 @@ describe('StoresService.update external return (P3)', () => {
       prisma as unknown as PrismaService,
       {
         revalidateStoreBySlug: jest.fn(() => Promise.resolve()),
+        forgetExternalRevalidateTargets: jest.fn(),
       } as unknown as RevalidationService,
       {} as OrdersService,
       {
@@ -495,6 +504,118 @@ describe('StoresService.update focused storefront (external_focus)', () => {
     await expect(
       service.adminUpdateByCreatorId('c1', {
         checkout_settings: { external_focus: true },
+      }),
+    ).rejects.toMatchObject({
+      response: { code: 'CHECKOUT_EXTERNAL_URL_OWNER_ONLY' },
+    });
+    expect(prisma.store.update).not.toHaveBeenCalled();
+  });
+});
+
+// The cache endpoint of the external site (`external_revalidate_url`): saved
+// by the owner next to the site, audited, and picked up by the very next send.
+describe('StoresService.update external_revalidate_url', () => {
+  const HOOK = 'https://example.se/api/revalidate';
+
+  it('setting it on a stored site: saved, audited, no password prompt, list dropped before the send', async () => {
+    const { service, prisma, reauth, audit, order } = build({
+      external_site_url: SITE,
+    });
+    await service.update('u1', {
+      checkout_settings: {
+        external_site_url: SITE,
+        external_revalidate_url: HOOK,
+      },
+    });
+    expect(reauth.verify).not.toHaveBeenCalled();
+    expect(writtenSettings(prisma)).toMatchObject({
+      external_site_url: SITE,
+      external_revalidate_url: HOOK,
+    });
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({ fields: ['external_revalidate_url'] }),
+    );
+    expect(order).toEqual(['forget', 'revalidate:prima']);
+  });
+
+  it('clearing it with an empty string: key dropped, audited, list dropped', async () => {
+    const { service, prisma, audit, revalidation } = build({
+      external_site_url: SITE,
+      external_revalidate_url: HOOK,
+    });
+    await service.update('u1', {
+      checkout_settings: {
+        external_site_url: SITE,
+        external_revalidate_url: '',
+      },
+    });
+    expect(writtenSettings(prisma)).not.toHaveProperty(
+      'external_revalidate_url',
+    );
+    expect(audit.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fields: ['external_revalidate_url (cleared)'],
+      }),
+    );
+    expect(revalidation.forgetExternalRevalidateTargets).toHaveBeenCalledTimes(
+      1,
+    );
+  });
+
+  it('http:// and a foreign host are refused before any write', async () => {
+    for (const [value, reason] of [
+      ['http://example.se/api/revalidate', 'https_required'],
+      ['https://evil.com/api/revalidate', 'host_not_allowed'],
+      ['https://169.254.169.254/latest', 'host_not_allowed'],
+    ]) {
+      const { service, prisma, revalidation } = build({
+        external_site_url: SITE,
+      });
+      await expect(
+        service.update('u1', {
+          checkout_settings: {
+            external_site_url: SITE,
+            external_revalidate_url: value,
+          },
+        }),
+      ).rejects.toMatchObject({
+        response: {
+          code: 'CHECKOUT_EXTERNAL_URL_NOT_ALLOWED',
+          field: 'external_revalidate_url',
+          reason,
+        },
+      });
+      expect(prisma.store.update).not.toHaveBeenCalled();
+      expect(
+        revalidation.forgetExternalRevalidateTargets,
+      ).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a save of another key keeps it and does not touch the list', async () => {
+    const { service, prisma, audit, revalidation } = build({
+      external_site_url: SITE,
+      external_revalidate_url: HOOK,
+    });
+    await service.update('u1', {
+      checkout_settings: { phone_required: true },
+    });
+    expect(writtenSettings(prisma)).toMatchObject({
+      phone_required: true,
+      external_revalidate_url: HOOK,
+    });
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(revalidation.forgetExternalRevalidateTargets).not.toHaveBeenCalled();
+  });
+
+  it('the admin path may not change it', async () => {
+    const { service, prisma } = build({ external_site_url: SITE });
+    await expect(
+      service.adminUpdateByCreatorId('c1', {
+        checkout_settings: {
+          external_site_url: SITE,
+          external_revalidate_url: HOOK,
+        },
       }),
     ).rejects.toMatchObject({
       response: { code: 'CHECKOUT_EXTERNAL_URL_OWNER_ONLY' },

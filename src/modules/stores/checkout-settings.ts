@@ -52,6 +52,7 @@ export const EXTERNAL_RETURN_KEYS = [
   'external_focus',
   'return_label',
   'focus_product_layout',
+  'external_revalidate_url',
 ] as const;
 
 export interface CheckoutSettings {
@@ -88,6 +89,12 @@ export interface CheckoutSettings {
   /** Look of the focused product page: present only as `goods`, next to an
    *  external site; absent = the booking look. */
   focus_product_layout?: Exclude<FocusProductLayout, 'booking'>;
+  /** Cache endpoint of the external site (https, the site's host or its
+   *  `www.` twin): the platform POSTs `{"store":"<slug>"}` to it whenever
+   *  the store's data changes (RevalidationService). Owner-only: never part
+   *  of the public storefront payload. Present only when set, next to an
+   *  external site; absent = the site is not notified. */
+  external_revalidate_url?: string;
   /** "Store without customer accounts": the automatic account email is not
    *  sent and the customer-facing "view your order" links are hidden. The
    *  customer record itself is still created. Independent of the external
@@ -168,6 +175,7 @@ export function compactCheckoutSettings(
   for (const k of TERMS_CHECKBOX_KEYS) if (!s[k]) delete out[k];
   if (!s.return_label) delete out.return_label;
   if (!s.focus_product_layout) delete out.focus_product_layout;
+  if (!s.external_revalidate_url) delete out.external_revalidate_url;
   if (s.external_site_url) return out;
   for (const k of EXTERNAL_RETURN_KEYS) delete out[k];
   return out;
@@ -386,6 +394,13 @@ export function normalizeCheckoutSettingsInput(
         if (value === undefined || value === null || value === '') break;
         out.return_url = parseExternalReturnUrl(value, 'return_url');
         break;
+      case 'external_revalidate_url':
+        if (value === undefined || value === null || value === '') break;
+        out.external_revalidate_url = parseExternalReturnUrl(
+          value,
+          'external_revalidate_url',
+        );
+        break;
       case 'return_mode':
         if (value === undefined || value === null) break;
         if (!RETURN_MODES.includes(value as ReturnMode))
@@ -437,6 +452,14 @@ export function normalizeCheckoutSettingsInput(
     // it when the site or the focused storefront actually changes.
     if (out.return_url)
       assertExternalHostAllowed(out.return_url, out.external_site_url);
+    // The cache endpoint is an endpoint of that same site: the platform
+    // only ever POSTs to the host the owner confirmed with the password.
+    if (out.external_revalidate_url)
+      assertExternalHostAllowed(
+        out.external_revalidate_url,
+        out.external_site_url,
+        'external_revalidate_url',
+      );
   } else {
     // A return target or the focused storefront without a site is refused;
     // the cosmetic keys have no meaning without a site and fall back to
@@ -446,6 +469,11 @@ export function normalizeCheckoutSettingsInput(
     if (out.external_focus)
       throw new ExternalUrlRejected(
         'external_focus',
+        'external_site_url_required',
+      );
+    if (out.external_revalidate_url)
+      throw new ExternalUrlRejected(
+        'external_revalidate_url',
         'external_site_url_required',
       );
     out.return_mode = DEFAULT_CHECKOUT_SETTINGS.return_mode;
@@ -522,6 +550,20 @@ export function withStoredExternalReturn(
       )
         continue;
     }
+    // Same rule for the cache endpoint: it follows a new site only while
+    // it stays on that site's host.
+    if (k === 'external_revalidate_url' && 'external_site_url' in raw) {
+      const site = tryParseExternalReturnUrl(
+        raw.external_site_url,
+        'external_site_url',
+      );
+      if (
+        !site ||
+        !current.external_revalidate_url ||
+        !isExternalHostAllowed(current.external_revalidate_url, site)
+      )
+        continue;
+    }
     // A key the store never had is not carried as `undefined`, so the body
     // of a store without it is exactly what it was.
     if (current[k] === undefined) continue;
@@ -583,6 +625,15 @@ export function changedExternalFields(
     );
   if (!sameLabels(before.return_label, after.return_label))
     fields.push(after.return_label ? 'return_label' : 'return_label (cleared)');
+  if (
+    (before.external_revalidate_url ?? null) !==
+    (after.external_revalidate_url ?? null)
+  )
+    fields.push(
+      after.external_revalidate_url
+        ? 'external_revalidate_url'
+        : 'external_revalidate_url (cleared)',
+    );
   return fields;
 }
 
@@ -630,6 +681,7 @@ export function isDefaultCheckoutSettings(s: CheckoutSettings): boolean {
     !s.checkout_legal_links &&
     TERMS_CHECKBOX_KEYS.every((k) => !s[k]) &&
     !s.focus_product_layout &&
+    !s.external_revalidate_url &&
     s.coupon_param.length === d.coupon_param.length &&
     s.coupon_param.every((k, i) => k === d.coupon_param[i])
   );
@@ -668,6 +720,12 @@ export function readStoredCheckoutSettings(raw: unknown): CheckoutSettings {
     if (returnLabel) out.return_label = returnLabel;
     if (raw.focus_product_layout === 'goods')
       out.focus_product_layout = 'goods';
+    const revalidate = tryParseExternalReturnUrl(
+      raw.external_revalidate_url,
+      'external_revalidate_url',
+    );
+    if (revalidate && isExternalHostAllowed(revalidate, site))
+      out.external_revalidate_url = revalidate;
   }
   if (raw.no_customer_accounts === true) out.no_customer_accounts = true;
   if (raw.show_shipping_early === true) out.show_shipping_early = true;
@@ -723,6 +781,9 @@ export function publicCheckoutSettings(
   if (!settings.terms_checkbox) {
     for (const k of TERMS_CHECKBOX_KEYS) delete settings[k];
   }
+  // The cache endpoint of the external site is owner-only: the storefront
+  // has no use for it and it never travels in a public payload.
+  delete settings.external_revalidate_url;
   return isDefaultCheckoutSettings(settings)
     ? undefined
     : compactCheckoutSettings(settings);

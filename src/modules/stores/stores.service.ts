@@ -680,6 +680,12 @@ export class StoresService {
       );
     }
 
+    // The external site's cache endpoint is looked up by slug from a short
+    // cache: a change of the external keys or of the slug drops that cache,
+    // so the send below already uses the saved endpoint.
+    if (externalChange || (own?.slug && own.slug !== store.slug))
+      this.revalidation.forgetExternalRevalidateTargets();
+
     // A slug rename: the entries cached under the old slug must go too.
     if (own?.slug && own.slug !== store.slug)
       await this.revalidation.revalidateStoreBySlug(own.slug);
@@ -1178,9 +1184,12 @@ export class StoresService {
       }
     }
 
-    // A slug rename: the entries cached under the old slug must go too.
-    if (store.slug && store.slug !== updated.slug)
+    // A slug rename: the entries cached under the old slug must go too
+    // (and the by-slug cache of external site endpoints).
+    if (store.slug && store.slug !== updated.slug) {
+      this.revalidation.forgetExternalRevalidateTargets();
       await this.revalidation.revalidateStoreBySlug(store.slug);
+    }
     await this.revalidation.revalidateStoreBySlug(updated.slug);
 
     return this.withEffectiveCurrency(ownerStorePayload(updated));

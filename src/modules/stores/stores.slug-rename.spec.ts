@@ -34,6 +34,7 @@ function build() {
     revalidateStoreBySlug: jest.fn<Promise<void>, [string]>(() =>
       Promise.resolve(),
     ),
+    forgetExternalRevalidateTargets: jest.fn(),
   };
   const service = new StoresService(
     prisma as unknown as PrismaService,

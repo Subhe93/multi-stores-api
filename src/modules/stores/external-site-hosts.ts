@@ -20,8 +20,15 @@ export const ORDER_NUMBER_PLACEHOLDER = '{order_number}';
 /** The locale of the page the buyer returns from (`ar`, `pt-BR`). */
 export const LOCALE_PLACEHOLDER = '{locale}';
 
-/** The two URL keys the parser validates. */
-export type ExternalUrlKey = 'external_site_url' | 'return_url';
+/**
+ * The URL keys the parser validates. `external_revalidate_url` is the cache
+ * endpoint of the external site the platform POSTs to (never a redirect
+ * target, never public); it follows the same URL rules and host binding.
+ */
+export type ExternalUrlKey =
+  | 'external_site_url'
+  | 'return_url'
+  | 'external_revalidate_url';
 
 export type ExternalUrlField =
   | ExternalUrlKey
