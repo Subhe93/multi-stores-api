@@ -32,5 +32,8 @@ import { ShippingModule } from '../shipping/shipping.module';
   ],
   controllers: [StorefrontController, StorefrontEditHintController],
   providers: [StorefrontService, StorefrontEditTargetService],
+  // The suggest route of the smart_search app (SmartSearchSuggestModule)
+  // lists its products through getProducts.
+  exports: [StorefrontService],
 })
 export class StorefrontModule {}

@@ -25,12 +25,20 @@
  * correction). Without such a correction the parts stay ("kaffemugg" finds
  * "mugg").
  *
- * The best correction of a word is then expanded like a typed store word
- * (expandCorrection): "namnskyllt" stands for "namnskylt" and so also for
- * "namnskyltar", "dorrnamnskylt" and the parts "namn" / "skylt", exactly the
- * words the correctly typed "namnskylt" stands for. Those stay matches
- * through a correction (kind `fuzzy`, `via` the corrected word), so the
- * mode is `corrected` and the word shown is "namnskylt".
+ * A mistyped word gets ONE primary correction (correctionOrder): a short
+ * word has several store words one edit away ("pena": penna, pana, pens),
+ * and only one of them is what the shopper meant. The primary correction is
+ * then expanded like a typed store word (correctionFamily): "namnskyllt"
+ * stands for "namnskylt" and so also for "namnskyltar", "dorrnamnskylt" and
+ * the parts "namn" / "skylt", exactly the list the correctly typed
+ * "namnskylt" gets, cap included. Those stay matches through a correction
+ * (kind `fuzzy`, `via` the corrected word), so the mode is `corrected` and
+ * the word shown is "namnskylt".
+ *
+ * The other words within reach are kept as alternatives (`alt`), at most
+ * MAX_ALTERNATIVE_CORRECTIONS, and are not expanded: search-rank.ts lists
+ * their products only behind the products of the primary correction, or
+ * when the primary correction has no product to show.
  */
 
 export type ExpansionKind = 'exact' | 'prefix' | 'compound' | 'fuzzy';
@@ -74,6 +82,11 @@ export interface Expansion {
   via?: string;
   /** With `via`: how the term relates to the correction. */
   viaKind?: 'prefix' | 'compound';
+  /**
+   * Kind `fuzzy` only: a word within reach that is NOT the primary
+   * correction of the query word ("pana" for "pena", read as "penna").
+   */
+  alt?: true;
 }
 
 export const FUZZY_MIN_LENGTH = 4;
@@ -85,8 +98,14 @@ export const COMPOUND_MIN_LENGTH = 4;
  * compound, "k" + "läder" (kläder) is not.
  */
 export const COMPOUND_MIN_REST = 3;
-/** Most expansions kept per query word (bounds the SQL parameter arrays). */
+/**
+ * Most expansions kept per list (bounds the SQL parameter arrays). A query
+ * word has one list as typed and, when it is corrected, the list of its
+ * primary correction, which is the list typing that word gives.
+ */
 export const MAX_EXPANSIONS_PER_TOKEN = 30;
+/** Most corrections kept beside the primary one of a query word. */
+export const MAX_ALTERNATIVE_CORRECTIONS = 8;
 
 /**
  * Work one query may spend on its words, in units: SCAN_COST per vocabulary
@@ -288,22 +307,26 @@ function fuzzyPopulation(
   return n;
 }
 
-/** Typo corrections of a word that is not in the vocabulary. */
-function fuzzyInto(
+/**
+ * Store words within reach of a word that is not in the vocabulary, any
+ * order. A term the word already matched as typed is left out.
+ */
+function typosOf(
   token: string,
   maxEdits: number,
   vocab: Vocabulary,
   found: Found,
-): void {
+): Expansion[] {
   const W = EXPANSION_WEIGHTS;
   const len = token.length;
+  const out: Expansion[] = [];
   for (let l = fuzzyFrom(len, maxEdits); l <= len + maxEdits; l++) {
     for (const { term } of vocab.byLength.get(l) ?? []) {
       if (found.has(term) || /\d/.test(term)) continue;
       // editDistance answers maxEdits + 1 for "further away".
       const d = editDistance(token, term, maxEdits);
       if (d > maxEdits) continue;
-      put(found, {
+      out.push({
         term,
         kind: 'fuzzy',
         weight: d === 1 ? W.fuzzyOne : W.fuzzyTwo,
@@ -311,6 +334,7 @@ function fuzzyInto(
       });
     }
   }
+  return out;
 }
 
 /**
@@ -321,15 +345,12 @@ function fuzzyInto(
  * behind them. Vocabulary words that CONTAIN the typed word (prefix,
  * compound) are kept: there the word was typed in full.
  */
-function dropPartsBehindCorrection(token: string, found: Found): void {
-  let corrected = false;
-  for (const e of found.values()) {
-    if (e.kind === 'fuzzy' && e.edits === 1) {
-      corrected = true;
-      break;
-    }
-  }
-  if (!corrected) return;
+function dropPartsBehindCorrection(
+  token: string,
+  found: Found,
+  typos: readonly Expansion[],
+): void {
+  if (!typos.some((e) => e.edits === 1)) return;
   for (const [term, e] of found) {
     if (e.kind === 'compound' && term.length < token.length) {
       found.delete(term);
@@ -359,43 +380,109 @@ function strongest(found: Found, vocab: Vocabulary): Expansion[] {
     .slice(0, MAX_EXPANSIONS_PER_TOKEN);
 }
 
-/** The correction of a word its expansion is built on, if it has one. */
-function correctionOf(found: Found, vocab: Vocabulary): Expansion | undefined {
-  const order = byStrength(vocab);
-  let best: Expansion | undefined;
-  for (const e of found.values()) {
-    if (e.kind !== 'fuzzy' || e.via !== undefined) continue;
-    if (!best || order(e, best) < 0) best = e;
+/**
+ * True when a one-edit correction replaces a letter of the typed word by
+ * another one ("pena" -> "pana"), false when it only adds, drops or swaps
+ * letters ("pena" -> "penna", "mgug" -> "mugg").
+ */
+function replacesLetter(token: string, term: string): boolean {
+  if (token.length !== term.length) return false;
+  let differing = 0;
+  for (let i = 0; i < token.length; i++) {
+    if (token.charCodeAt(i) !== term.charCodeAt(i)) differing++;
   }
-  return best;
+  // One edit at the same length: one differing place is a replaced letter,
+  // two are a swap of neighbours.
+  return differing === 1;
 }
 
 /**
- * Expands the correction of a word like a typed store word: the vocabulary
- * words that start with it, contain it or are its head / tail. Each counts
- * as (weight of the correction x weight of that expansion), so the products
- * come in the order the correctly typed word gives them. They are matches
- * through the correction: kind `fuzzy` with `via`, never "as typed". A term
- * the typed word already matched as typed keeps that match.
+ * Order of the corrections of one mistyped word, the most likely meant word
+ * first. The first of them is the primary correction. Each rule decides
+ * only between words the rules above it leave equal:
+ *
+ *   1. fewer edits;
+ *   2. the first letter is the typed one: the start of a word is rarely
+ *      mistyped ("jaka" is "jacka", not "maka");
+ *   3. one edit that adds, drops or swaps letters before one that replaces
+ *      a letter. A dropped letter (above all one of a double consonant:
+ *      "pena" for "penna") and swapped neighbours are the common slips,
+ *      while two real words of the same length that differ in one letter
+ *      ("pena" / "pana" / "pens") are the common coincidence. Not applied
+ *      to two-edit corrections: all of them count as replacing;
+ *   4. a word of a title before a word that only descriptions hold;
+ *   5. the word of more documents;
+ *   6. the length nearer to the typed one;
+ *   7. alphabetical, so the order never depends on the vocabulary order.
+ *
+ * Rule 3 comes before the frequency rules on purpose: the document count of
+ * a term does not see its compounds ("penna" alone may be in fewer
+ * documents than "pens" although "kulspetspenna" is in a hundred).
  */
-function expandCorrection(
+function correctionOrder(token: string, vocab: Vocabulary) {
+  const first = token.charCodeAt(0);
+  const replaces = (e: Expansion) =>
+    e.edits === 1 ? Number(replacesLetter(token, e.term)) : 1;
+  return (a: Expansion, b: Expansion): number => {
+    const edits = (a.edits ?? 0) - (b.edits ?? 0);
+    if (edits !== 0) return edits;
+    const start =
+      Number(b.term.charCodeAt(0) === first) -
+      Number(a.term.charCodeAt(0) === first);
+    if (start !== 0) return start;
+    const kind = replaces(a) - replaces(b);
+    if (kind !== 0) return kind;
+    const ta = vocab.byTerm.get(a.term);
+    const tb = vocab.byTerm.get(b.term);
+    const title = Number(tb?.inTitle ?? false) - Number(ta?.inTitle ?? false);
+    if (title !== 0) return title;
+    const count = (tb?.docCount ?? 0) - (ta?.docCount ?? 0);
+    if (count !== 0) return count;
+    const length =
+      Math.abs(a.term.length - token.length) -
+      Math.abs(b.term.length - token.length);
+    if (length !== 0) return length;
+    return a.term < b.term ? -1 : a.term > b.term ? 1 : 0;
+  };
+}
+
+/**
+ * The primary correction with everything it stands for: the very list a
+ * shopper gets who types the corrected word (the word, then the vocabulary
+ * words that start with it, contain it or are its head / tail, strongest
+ * first, capped alike). Each counts as (weight of the correction x weight
+ * in that list), so the products come in the order the correctly typed
+ * word gives them. They are matches through the correction: kind `fuzzy`
+ * with `via`, never "as typed". A term the typed word already matched as
+ * typed keeps that match.
+ */
+function correctionFamily(
   base: Expansion,
   vocab: Vocabulary,
   found: Found,
-): void {
-  const around: Found = new Map();
-  scanInto(base.term, vocab, around);
-  for (const e of around.values()) {
-    const current = found.get(e.term);
-    if (current && current.kind !== 'fuzzy') continue;
-    put(found, {
-      term: e.term,
-      kind: 'fuzzy',
-      weight: base.weight * e.weight,
-      via: base.term,
-      viaKind: e.kind === 'prefix' ? 'prefix' : 'compound',
-    });
+): Expansion[] {
+  const typed: Found = new Map();
+  typed.set(base.term, {
+    term: base.term,
+    kind: 'exact',
+    weight: EXPANSION_WEIGHTS.exact,
+  });
+  scanInto(base.term, vocab, typed);
+  const family: Expansion[] = [];
+  for (const e of strongest(typed, vocab)) {
+    if (e.term === base.term) {
+      family.push(base);
+    } else if (!found.has(e.term)) {
+      family.push({
+        term: e.term,
+        kind: 'fuzzy',
+        weight: base.weight * e.weight,
+        via: base.term,
+        viaKind: e.kind === 'prefix' ? 'prefix' : 'compound',
+      });
+    }
   }
+  return family;
 }
 
 export interface QueryExpansion {
@@ -415,9 +502,15 @@ export interface QueryExpansion {
  * before any typo correction: under a short budget the query loses the
  * weaker matches first. A word whose typo pass found a one-edit correction
  * loses its head / tail parts (dropPartsBehindCorrection). Last, and only
- * while the budget lasts, the best correction of every corrected word is
- * expanded in turn (expandCorrection): one more pass over the vocabulary
+ * while the budget lasts, the primary correction of every corrected word is
+ * expanded in turn (correctionFamily): one more pass over the vocabulary
  * per corrected word. Without it the word keeps its corrections alone.
+ *
+ * The list of a word: its matches as typed (at most
+ * MAX_EXPANSIONS_PER_TOKEN) and the primary correction with its family (at
+ * most MAX_EXPANSIONS_PER_TOKEN, the list of the corrected word), strongest
+ * first, then the alternative corrections (at most
+ * MAX_ALTERNATIVE_CORRECTIONS), most likely first.
  */
 export function expandQuery(
   tokens: readonly string[],
@@ -452,45 +545,53 @@ export function expandQuery(
       scanInto(token, vocab, found[i]);
     }
   });
+  const typos: Expansion[][] = tokens.map(() => []);
   tokens.forEach((token, i) => {
     // A typo that equals another real word of the store is not corrected.
     const maxEdits = vocab.byTerm.has(token) ? 0 : maxEditsFor(token);
     if (maxEdits === 0) return;
     const cost = fuzzyPopulation(token.length, maxEdits, vocab) * FUZZY_COST;
     if (afford(cost)) {
-      fuzzyInto(token, maxEdits, vocab, found[i]);
-      dropPartsBehindCorrection(token, found[i]);
+      typos[i] = typosOf(token, maxEdits, vocab, found[i]).sort(
+        correctionOrder(token, vocab),
+      );
+      dropPartsBehindCorrection(token, found[i], typos[i]);
     }
   });
-  found.forEach((map) => {
-    const base = correctionOf(map, vocab);
-    if (base && scans(base.term) && afford(vocab.terms.length * SCAN_COST)) {
-      expandCorrection(base, vocab, map);
-    }
+  const order = byStrength(vocab);
+  const expansions = found.map((map, i) => {
+    const asTyped = strongest(map, vocab);
+    const [base, ...others] = typos[i];
+    if (!base) return asTyped;
+    const family =
+      scans(base.term) && afford(vocab.terms.length * SCAN_COST)
+        ? correctionFamily(base, vocab, map)
+        : [base];
+    const inFamily = new Set(family.map((e) => e.term));
+    const alternatives = others
+      .filter((e) => !inFamily.has(e.term))
+      .slice(0, MAX_ALTERNATIVE_CORRECTIONS)
+      .map((e): Expansion => ({ ...e, alt: true }));
+    return [...[...asTyped, ...family].sort(order), ...alternatives];
   });
 
-  return {
-    expansions: found.map((map) => strongest(map, vocab)),
-    spent,
-    truncated,
-  };
+  return { expansions, spent, truncated };
 }
 
 /**
- * Vocabulary words a query word stands for, strongest first, at most
- * MAX_EXPANSIONS_PER_TOKEN (ties: title words, then the more common word).
- * Empty when the store has nothing like it. No work budget: the request
+ * Vocabulary words a query word stands for (see expandQuery for the order
+ * and the caps). Empty when the store has nothing like it. No work budget: the request
  * path uses expandQuery.
  */
 export function expandToken(token: string, vocab: Vocabulary): Expansion[] {
   return expandQuery([token], vocab).expansions[0];
 }
 
-/** The best correction of a word that is not in the vocabulary, or null. */
+/** The primary correction of a word that is not in the vocabulary, or null. */
 export function bestCorrection(
   expansions: readonly Expansion[],
 ): string | null {
-  const first = expansions.find((e) => e.kind === 'fuzzy');
+  const first = expansions.find((e) => e.kind === 'fuzzy' && !e.alt);
   return first ? (first.via ?? first.term) : null;
 }
 

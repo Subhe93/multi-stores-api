@@ -345,15 +345,23 @@ describe('rankCandidates: the correction that is reported', () => {
     expect(result.corrections).toEqual(['trolla']);
   });
 
-  it('among several, the term of the most returned products', () => {
+  it('the primary correction is reported, however many products the other words have', () => {
+    // "tralle" is the primary correction (alphabet, all else equal).
     const vocabulary = [term('tralle'), term('trolla')];
     const result = rank('tralla', vocabulary, [
       row('a', 'tralle', { title: ['tralle'] }),
       row('b', 'x', { body: ['trolla'] }),
       row('c', 'y', { body: ['trolla'] }),
+      row('d', 'trolla', { title: ['trolla'] }),
+      row('e', 'trolla 2', { title: ['trolla'] }),
     ])!;
-    expect(result.products[0].id).toBe('a');
-    expect(result.corrections).toEqual(['trolla']);
+    // The description matches of the other word are not listed at all.
+    expect(result.products.map((p) => [p.id, p.near ?? false])).toEqual([
+      ['a', false],
+      ['d', true],
+      ['e', true],
+    ]);
+    expect(result.corrections).toEqual(['tralle']);
   });
 
   it('a tie goes to the better ranked product', () => {
@@ -387,5 +395,168 @@ describe('rankCandidates: the correction that is reported', () => {
     expect(result.mode).toBe('relaxed');
     expect(result.tokenMatched).toEqual([true, false]);
     expect(result.corrections).toEqual([null, null]);
+  });
+});
+
+describe('rankCandidates: one primary correction per mistyped word', () => {
+  // Shaped like the production store: "penna" alone is rarer than "pens".
+  const vocabulary = [
+    term('penna', true, 19),
+    term('pennan', false, 4),
+    term('kulspetspenna', true, 97),
+    term('pana', true, 1),
+    term('pens', true, 24),
+    term('svart', true, 50),
+    term('mugg', true, 30),
+  ];
+  const rows = [
+    row('title-is', 'penna', { title: ['penna'] }),
+    row('a-title', 'penna bla', { title: ['penna'] }),
+    row('compound-title', 'kulspetspenna karter', {
+      title: ['kulspetspenna'],
+    }),
+    row('ending-body', 'etui', { body: ['pennan'] }),
+    row('exact-body', 'block', { body: ['penna'] }),
+    row('compound-body', 'skrivbord', { body: ['kulspetspenna'] }),
+    row('a-pana', 'pana mugg', { title: ['pana', 'mugg'] }),
+    row('a-pens', 'karter ball pens', { title: ['pens'] }),
+    row('b-pens', 'prescot ball pens', { key: ['pens'] }),
+    row('body-pens', 'box', { body: ['pens'] }),
+  ];
+
+  it('pena: the products of penna in their order, then a tail of the other words', () => {
+    const right = rank('penna', vocabulary, rows)!;
+    const typo = rank('pena', vocabulary, rows)!;
+    expect(right.mode).toBe('exact');
+    const rightIds = right.products.map((p) => p.id);
+    expect(rightIds).toEqual([
+      'title-is',
+      'a-title',
+      'compound-title',
+      'exact-body',
+      'ending-body',
+    ]);
+    expect(typo.mode).toBe('corrected');
+    expect(typo.corrections).toEqual(['penna']);
+    const main = typo.products.filter((p) => !p.near);
+    expect(main.map((p) => p.id)).toEqual(rightIds);
+    // Behind them, title and key hits of "pana" / "pens" only.
+    expect(typo.products.slice(main.length).map((p) => p.id)).toEqual([
+      'a-pana',
+      'a-pens',
+      'b-pens',
+    ]);
+    expect(typo.products.slice(main.length).every((p) => p.near)).toBe(true);
+  });
+
+  it('the tail never outvotes the primary correction and is bounded', () => {
+    const crowd = [
+      row('only', 'penna', { title: ['penna'] }),
+      ...Array.from({ length: NEAR_TAIL_MAX + 6 }, (_, i) =>
+        row(`pens-${String(i).padStart(2, '0')}`, 'ball pens', {
+          title: ['pens'],
+        }),
+      ),
+    ];
+    const result = rank('pena', vocabulary, crowd)!;
+    expect(result.products[0].id).toBe('only');
+    expect(result.products).toHaveLength(1 + NEAR_TAIL_MAX);
+    expect(result.corrections).toEqual(['penna']);
+    expect(result.capped).toBe(false);
+    // The cap on ids holds with the tail.
+    expect(rank('pena', vocabulary, crowd, 5)!.products).toHaveLength(5);
+  });
+
+  it('a product that says both words is a product of the primary correction', () => {
+    const result = rank('pena', vocabulary, [
+      row('both', 'pens', { title: ['pens'], body: ['penna'] }),
+      row('other', 'pens', { title: ['pens'] }),
+    ])!;
+    expect(result.products.map((p) => [p.id, p.near ?? false])).toEqual([
+      ['both', false],
+      ['other', true],
+    ]);
+    // Scored as typing "penna" scores it: the description hit only.
+    expect(result.products[0].score).toBeCloseTo(
+      rank('penna', vocabulary, [row('both', 'pens', { body: ['penna'] })])!
+        .products[0].score / 2,
+      10,
+    );
+  });
+
+  it('two words: the other reading only behind', () => {
+    const result = rank('svart pena', vocabulary, [
+      row('pana', 'svart pana', { title: ['svart', 'pana'] }),
+      row('penna', 'penna', { title: ['penna'], key: ['svart'] }),
+      row('phrase', 'svart penna', { title: ['svart', 'penna'] }),
+      row('no-colour', 'penna', { title: ['penna'] }),
+    ])!;
+    expect(result.mode).toBe('corrected');
+    expect(result.products.map((p) => [p.id, p.near ?? false])).toEqual([
+      // The title says the corrected phrase.
+      ['phrase', false],
+      ['penna', false],
+      ['pana', true],
+    ]);
+    expect(result.corrections).toEqual([null, 'penna']);
+  });
+
+  it('only the other words have products: they answer, and are the correction shown', () => {
+    const result = rank('pena', vocabulary, [
+      row('a-pens', 'karter ball pens', { title: ['pens'] }),
+      row('body-pens', 'box', { body: ['pens'] }),
+      row('a-pana', 'pana mugg', { title: ['pana'] }),
+    ])!;
+    expect(result.mode).toBe('corrected');
+    expect(result.products.map((p) => p.id)).toEqual([
+      'a-pana',
+      'a-pens',
+      'body-pens',
+    ]);
+    expect(result.products.some((p) => p.near)).toBe(false);
+    expect(result.corrections).toEqual(['pens']);
+    // With another word too.
+    const two = rank('svart pena', vocabulary, [
+      row('pana', 'svart pana', { title: ['svart', 'pana'] }),
+      row('no-colour', 'penna', { title: ['penna'] }),
+    ])!;
+    expect(two.mode).toBe('corrected');
+    expect(two.products.map((p) => p.id)).toEqual(['pana']);
+    expect(two.corrections).toEqual([null, 'pana']);
+  });
+
+  it('relaxed: the products of the primary correction, not of the other words', () => {
+    const result = rank('pena helikopter', vocabulary, [
+      row('a-pana', 'pana mugg', { title: ['pana'] }),
+      row('a-title', 'penna bla', { title: ['penna'] }),
+    ])!;
+    expect(result.mode).toBe('relaxed');
+    expect(result.products.map((p) => p.id)).toEqual(['a-title']);
+    expect(result.tokenMatched).toEqual([true, false]);
+    expect(result.corrections).toEqual(['penna', null]);
+    // Nothing but the other word: it answers.
+    const other = rank('pena helikopter', vocabulary, [
+      row('a-pana', 'pana mugg', { title: ['pana'] }),
+    ])!;
+    expect(other.mode).toBe('relaxed');
+    expect(other.products.map((p) => p.id)).toEqual(['a-pana']);
+    expect(other.tokenMatched).toEqual([true, false]);
+    expect(other.corrections).toEqual(['pana', null]);
+  });
+
+  it('in the exact tier the near tail is as before', () => {
+    // "mugg" matches strictly through "kaffemugg"; "mug" and "mygg" are
+    // one edit away and both join the tail.
+    const result = rank(
+      'mugg',
+      [term('kaffemugg'), term('mug'), term('mygg')],
+      [
+        row('strict', 'kaffemugg', { title: ['kaffemugg'] }),
+        row('mug', 'mug', { title: ['mug'] }),
+        row('mygg', 'mygg', { title: ['mygg'] }),
+      ],
+    )!;
+    expect(result.mode).toBe('exact');
+    expect(result.products.map((p) => p.id)).toEqual(['strict', 'mug', 'mygg']);
   });
 });

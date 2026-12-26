@@ -223,6 +223,37 @@ The store's active PUBLIC collections as a tree: `[{ id, slug, parent_id, thumbn
 
 Everything else under `/storefront/:slug/...` (menus, v2 page snapshots, templates) is internal to the ShopsDoor storefront; do not depend on it. This includes the two routes of the A/B experiments app (M181): `GET /storefront/:slug/products/:productSlug/experiment` (the experiment of a product page, `null` when none runs) and `POST /storefront/:slug/ab/events` (anonymous visit counter, 204, 60 requests per minute per IP). A custom site never calls them, and the checkout bodies (`POST /orders`, `POST /orders/guest`, `POST /payments/kustom/checkout/session`) accept an optional object field `ab` that only the ShopsDoor storefront sends: leave it out. It never changes an order, a total, tax or a payment amount.
 
+### 3.5.1 `GET /storefront/:slug/search/suggest`: instant search suggestions (smart_search app)
+
+Suggestions while a shopper types, for a store that has the `smart_search` app in effect (and its `suggest` setting on; `apps.smart_search` of the store payload). Read-only. Unlike the routes above it is meant to be called **from the shopper's browser** on the store's own host and is **throttled per IP: 120 requests per minute** (429 above it), so debounce the calls and cancel the request of the previous keystroke. The answer is never cached (`Cache-Control: private, no-store`).
+
+| Param | Notes |
+|---|---|
+| `q` | The typed text. Trimmed and cut at 100 characters. Shorter than 2 characters (or absent): 200 with empty lists, nothing is read |
+| `locale` | Request locale, as on the product list (names of the collections, stop words, preference among translations) |
+| `market`, `preview` | As on the product list (3.2): the products are priced and filtered for that market |
+| `card` | `1` or `2`, as on the product list: the same opt-in card data on each product |
+
+Answer (200, `data` of the success envelope):
+
+```json
+{
+  "query": "pena",
+  "total": 116,
+  "products": [ { "id": "...", "slug": "...", "translations": [ ... ], "base_price": 12.5 } ],
+  "collections": [ { "title": "Pennor", "path": "/collections/skrivdon/pennor", "count": 97 } ],
+  "completions": [ "penna", "pennor" ],
+  "search_meta": { "mode": "corrected", "corrected": "penna" }
+}
+```
+
+- `products`: at most 6, best match first. Each item is **exactly** an item of the paged product list (3.2) for `search=<q>&page=1&limit=6` with the same `locale`, `market`, `preview` and `card`: the route asks the listing itself, so a product the list hides (not published, switched off in the market, closed store) is never suggested. `total` is the `total` of that list: the number of products the full search page shows.
+- `collections`: at most 5 store collections whose name in the request locale matches every word of the query (accents and case aside, word starts and short endings included; the corrected words are tried after the typed ones). Only collections that are served as pages: active, PUBLIC and reachable. INTERNAL labels (tags) are never here. `path` is the storefront path of the collection page without the locale prefix; `count` (published products) is present only when the store's collection tree carries it (`published_product_count`, 3.4). Platform categories are not suggested.
+- `completions`: at most 6 texts, lower case, in the store's own spelling, that complete or correct the typed text and are never the typed text itself: the correction of the match first (`search_meta.corrected`), then the query reduced to its matching words (relaxed match), then the typed head followed by a store word that starts with the last typed word. A completion is a search text to run, not a promise of a result.
+- `search_meta`: the object of the product list (3.2), absent when the listing answered by the title search (index not ready, nothing matched).
+
+Errors (error envelope of section 1): `404 { "success": false, "statusCode": 404, "code": "NOT_AVAILABLE", "message": "Not available.", "timestamp": "..." }` for an unknown store, a store without the app and a store that switched suggestions off (one neutral answer, like the other app-gated public reads); `429` when throttled. The route never answers 400 for a parameter. A closed store (section 2) answers 200 with empty lists.
+
 ### 3.6 Products that need no shipping (services, digital products)
 
 **LIVE.** A product with `requires_shipping: false` is sold without shipping, the way Shopify treats a product whose "Physical product" setting is off. The owner sets it per product; every product has `true` until the owner switches it off, so nothing changes for a store that does not use it.

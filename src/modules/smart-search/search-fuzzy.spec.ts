@@ -8,6 +8,7 @@ import {
   hasStrictExpansion,
   QUERY_WORK_BUDGET,
   SCAN_COST,
+  MAX_ALTERNATIVE_CORRECTIONS,
   MAX_EXPANSIONS_PER_TOKEN,
   maxEditsFor,
   type VocabTerm,
@@ -407,8 +408,9 @@ describe('expandQuery (the expansion of a correction)', () => {
       expandToken('nugg', two).map((e) => [e.term, e.via ?? null]),
     ).toEqual([
       ['mugg', null],
-      ['hugg', null],
       ['muggar', 'mugg'],
+      // The other word within reach: kept behind, not expanded.
+      ['hugg', null],
     ]);
   });
 
@@ -553,5 +555,195 @@ describe('expandQuery (work budget)', () => {
       left: QUERY_WORK_BUDGET,
     });
     expect(out.truncated).toBe(false);
+  });
+});
+
+describe('expandQuery (one primary correction per mistyped word)', () => {
+  // Production, locale sv, 6495 terms: "penna" answered 116 products and
+  // "pena" 57, shown as corrected to "penna" but led by "Pana Mugg" and
+  // "... Ball Pens"; "jaka" answered the jackets mixed with "Maka Ljus".
+  const t = (term: string, docCount: number, inTitle = true): VocabTerm => ({
+    term,
+    docCount,
+    inTitle,
+  });
+  const v = vocab(
+    // "penna" alone is in fewer documents than "pens".
+    t('penna', 19),
+    t('pennan', 4, false),
+    t('pennor', 6, false),
+    t('kulspetspenna', 97),
+    t('pana', 1),
+    t('pens', 24),
+    t('jacka', 27),
+    t('maka', 1),
+    t('polyester', 429),
+    t('skrivdon', 281),
+    t('vaska', 163),
+    t('ryggsack', 113),
+    t('shirt', 92),
+  );
+  const primary = (token: string, vocabulary = v) =>
+    bestCorrection(expandToken(token, vocabulary));
+
+  it('pena is read as penna: the list of penna, then pens and pana as alternatives', () => {
+    const typo = expandToken('pena', v);
+    const right = expandToken('penna', v);
+    expect(right.map((e) => e.term)).toEqual([
+      'penna',
+      'pennan',
+      'kulspetspenna',
+    ]);
+    expect(typo.map((e) => [e.term, e.via ?? null, e.alt ?? false])).toEqual([
+      ['penna', null, false],
+      ['pennan', 'penna', false],
+      ['kulspetspenna', 'penna', false],
+      ['pens', null, true],
+      ['pana', null, true],
+    ]);
+    typo.slice(0, right.length).forEach((e, i) => {
+      expect(e.weight).toBeCloseTo(right[i].weight * 0.5, 10);
+    });
+    expect(bestCorrection(typo)).toBe('penna');
+    expect(hasStrictExpansion(typo)).toBe(false);
+  });
+
+  it('jaka is read as jacka, not as maka', () => {
+    expect(expandToken('jaka', v).map((e) => [e.term, e.alt ?? false])).toEqual(
+      [
+        ['jacka', false],
+        ['maka', true],
+      ],
+    );
+  });
+
+  it('rule 1: one edit before two', () => {
+    // "kafemugg": one letter from "kaffemugg", two from "kaffemugga".
+    const two = vocab(t('kaffemugg', 1, false), t('kaffemugga', 500));
+    expect(primary('kafemugg', two)).toBe('kaffemugg');
+    expect(primary('kafemugg', vocab(t('kaffemugga', 500)))).toBe('kaffemugga');
+  });
+
+  it('rule 2: the typed first letter before a frequent word that changes it', () => {
+    expect(primary('jaka', vocab(t('jacka', 1, false), t('maka', 300)))).toBe(
+      'jacka',
+    );
+    expect(primary('nugg', vocab(t('nagg', 1, false), t('mugg', 300)))).toBe(
+      'nagg',
+    );
+  });
+
+  it('rule 3: a dropped, extra or swapped letter before a replaced one, whatever the counts', () => {
+    // Dropped letter against replaced letters.
+    expect(primary('pena', vocab(t('penna', 1, false), t('pens', 300)))).toBe(
+      'penna',
+    );
+    // Extra letter.
+    expect(primary('muggg', vocab(t('mugg', 1, false), t('mugga', 300)))).toBe(
+      'mugg',
+    );
+    // Swapped neighbours.
+    expect(primary('mgug', vocab(t('mugg', 1, false), t('mgum', 300)))).toBe(
+      'mugg',
+    );
+  });
+
+  it('rules 4-7: title word, document count, nearer length, alphabet', () => {
+    // Both replace a letter and keep the first one.
+    expect(
+      primary('tralla', vocab(t('tralle', 1), t('trolla', 9, false))),
+    ).toBe('tralle');
+    expect(primary('tralla', vocab(t('tralle', 2), t('trolla', 9)))).toBe(
+      'trolla',
+    );
+    // Swap (same length) against an extra letter, equal otherwise.
+    expect(primary('mgug', vocab(t('mugg', 3), t('mug', 3)))).toBe('mugg');
+    expect(primary('tralla', vocab(t('trolla', 2), t('tralle', 2)))).toBe(
+      'tralle',
+    );
+  });
+
+  it('does not depend on the order of the vocabulary', () => {
+    const reversed = buildVocabulary([...v.terms].reverse());
+    for (const token of ['pena', 'jaka', 'pnna', 'jcka']) {
+      expect(expandToken(token, reversed)).toEqual(expandToken(token, v));
+    }
+  });
+
+  it('typed right and corrected share one list, cap included', () => {
+    const many = vocab(
+      t('penna', 19),
+      t('kulspetspenna', 97),
+      // More endings than the cap leaves room for.
+      ...Array.from({ length: 40 }, (_, i) =>
+        t(`penna${'abcdefghij'[i % 10]}${'klmn'[Math.floor(i / 10)]}`, i),
+      ),
+      // And a crowd of other words one letter from "pena".
+      ...['pana', 'pens', 'peva', 'pema', 'pina', 'puna'].map((w) => t(w, 50)),
+    );
+    const right = expandToken('penna', many);
+    const typo = expandToken('pena', many);
+    expect(right).toHaveLength(MAX_EXPANSIONS_PER_TOKEN);
+    const family = typo.filter((e) => !e.alt);
+    expect(family.map((e) => e.term)).toEqual(right.map((e) => e.term));
+    // The neighbours take no place of the family.
+    expect(typo.filter((e) => e.alt).map((e) => e.term)).toEqual([
+      'pana',
+      'pema',
+      'pens',
+      'peva',
+      'pina',
+      'puna',
+    ]);
+  });
+
+  it('keeps at most MAX_ALTERNATIVE_CORRECTIONS other corrections', () => {
+    const crowd = vocab(
+      t('penna', 19),
+      ...'abcdefghijklmop'.split('').map((c, i) => t(`pe${c}a`, i + 1)),
+    );
+    const out = expandToken('pena', crowd);
+    expect(out[0]).toEqual({
+      term: 'penna',
+      kind: 'fuzzy',
+      weight: 0.5,
+      edits: 1,
+    });
+    const alternatives = out.filter((e) => e.alt);
+    expect(alternatives).toHaveLength(MAX_ALTERNATIVE_CORRECTIONS);
+    // The most common ones.
+    expect(alternatives[0].term).toBe('pepa');
+    expect(out).toHaveLength(1 + MAX_ALTERNATIVE_CORRECTIONS);
+  });
+
+  it('a word that is both in the family and within reach belongs to the family', () => {
+    // "termosflaskan": two edits from the typed word, and an ending of the
+    // primary correction.
+    const out = expandToken(
+      'termosflska',
+      vocab('termosflaska', 'termosflaskan'),
+    );
+    expect(out.map((e) => [e.term, e.via ?? null, e.alt ?? false])).toEqual([
+      ['termosflaska', null, false],
+      ['termosflaskan', 'termosflaska', false],
+    ]);
+  });
+
+  it('costs what it cost before: one typo pass and one pass for the primary correction', () => {
+    const scan = v.terms.length * SCAN_COST;
+    // Typo pass of a 4-letter word: the terms of 3 to 5 letters.
+    const typoPass =
+      v.terms.filter((x) => x.term.length >= 3 && x.term.length <= 5).length *
+      FUZZY_COST;
+    const whole = expandQuery(['pena'], v);
+    expect(whole.spent).toBe(scan + typoPass + scan);
+    // Without room for the last pass: the corrections alone, primary first.
+    const short = expandQuery(['pena'], v, { left: scan + typoPass });
+    expect(short.truncated).toBe(true);
+    expect(short.expansions[0].map((e) => [e.term, e.alt ?? false])).toEqual([
+      ['penna', false],
+      ['pens', true],
+      ['pana', true],
+    ]);
   });
 });

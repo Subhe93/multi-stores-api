@@ -67,6 +67,7 @@ import { SupplierListingModule } from './modules/supplier-sync/listing-index/sup
 import { SupplierSyncModule } from './modules/supplier-sync/supplier-sync.module';
 import { CatalogQuoteModule } from './modules/catalog-quote/catalog-quote.module';
 import { SmartSearchModule } from './modules/smart-search/smart-search.module';
+import { SmartSearchSuggestModule } from './modules/smart-search/smart-search-suggest.module';
 import { ZohoMailModule } from './modules/zoho-mail/zoho-mail.module';
 import { OverviewModule } from './modules/overview/overview.module';
 import { StoreCustomersModule } from './modules/store-customers/store-customers.module';
@@ -181,6 +182,9 @@ import { ConsentLogModule } from './modules/consent-log/consent-log.module';
     // it binds PRODUCT_SEARCH_PORT and SEARCH_DIRTY_PORT, injected optionally.
     // Its index worker arms one timer unless SEARCH_INDEX_WORKER=off.
     SmartSearchModule,
+    // Suggest route of the same app (GET /storefront/:slug/search/suggest).
+    // Imports the storefront module for the listing; nothing imports it.
+    SmartSearchSuggestModule,
   ],
   providers: [
     // ThrottlerModule alone throttles nothing — only routes that explicitly

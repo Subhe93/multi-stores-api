@@ -31,6 +31,13 @@ import { SmartSearchOwnerController } from './smart-search.owner.controller';
     { provide: PRODUCT_SEARCH_PORT, useExisting: SearchMatchService },
     { provide: SEARCH_DIRTY_PORT, useExisting: SearchDirtyService },
   ],
-  exports: [PRODUCT_SEARCH_PORT, SEARCH_DIRTY_PORT, SearchIndexService],
+  // SearchMatchService: the suggest route (SmartSearchSuggestModule) reads
+  // the store vocabulary it holds.
+  exports: [
+    PRODUCT_SEARCH_PORT,
+    SEARCH_DIRTY_PORT,
+    SearchIndexService,
+    SearchMatchService,
+  ],
 })
 export class SmartSearchModule {}

@@ -332,6 +332,31 @@ export class SearchMatchService implements ProductSearchPort {
     }
   }
 
+  /**
+   * The vocabulary of a store whose index answers (the one held in memory
+   * for the matches), for the word completions of the suggest route. Null
+   * when the app is not in effect, the index is not READY or the read
+   * failed. Never throws.
+   */
+  async vocabulary(storeId: string): Promise<Vocabulary | null> {
+    try {
+      if (!storeId) return null;
+      if (!(await this.storeApps.isEnabled(storeId, SMART_SEARCH_APP_KEY))) {
+        return null;
+      }
+      const state = await this.stateOf(storeId);
+      if (!state.ready) return null;
+      return await this.vocabularyOf(storeId, state.version);
+    } catch (err) {
+      this.logger.warn(
+        `Vocabulary of store ${storeId} not read: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return null;
+    }
+  }
+
   private async compute(
     storeId: string,
     version: number,

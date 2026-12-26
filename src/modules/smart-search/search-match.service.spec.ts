@@ -464,6 +464,123 @@ describe('SearchMatchService: a typo of a word the store mostly writes in other 
   });
 });
 
+describe('SearchMatchService: a short typo with several store words one letter away', () => {
+  // Production, locale sv (1863 docs, 6495 terms): "penna" answered 116
+  // products, "pena" 57 in mode corrected, shown as "penna" but led by
+  // "Pana Mugg" and "... Ball Pens"; "jaka" answered the 43 products of
+  // "jacka" mixed with "Maka Ljus".
+  function seedPens(db: MemorySearchStore) {
+    db.index(A, [
+      product('p-penna', 'Penna'),
+      product('p-penna-bla', 'Penna blå'),
+      product('p-karter', 'Karter kulspetspenna'),
+      product('p-stylus', 'Stylus kulspetspenna', {
+        variantOptions: [{ Färg: 'Svart' }],
+      }),
+      product('p-block', 'Block', {
+        description: '<p>Levereras med en penna.</p>',
+      }),
+      // "penna" as the tail of a compound in a description: not a match,
+      // for either spelling.
+      product('x-bord', 'Skrivbord', {
+        description: '<p>Med hållare för kulspetspenna.</p>',
+      }),
+      // The other words one letter from "pena".
+      product('o-pana', 'Pana Mugg'),
+      product('o-pens-karter', 'Karter Ball Pens'),
+      product('o-pens-prescot', 'Prescot Ball Pens'),
+      product('o-pens-third', 'Third Ball Pens'),
+      product('o-pens-box', 'Box', { description: 'For your pens.' }),
+      // And around "jaka".
+      product('j-veleta', 'Veleta Jacka'),
+      product('j-artic', 'New Artic Jacka', {
+        variantOptions: [{ Färg: 'Svart' }],
+      }),
+      product('j-vinter', 'Vinterjacka'),
+      product('o-maka', 'Maka Ljus'),
+      product('x-vaska', 'Väska'),
+    ]);
+  }
+
+  it('pena: the products of penna in the same order, then the other words, shown as penna', async () => {
+    const { db, search } = build();
+    seedPens(db);
+    const right = await search(A, 'penna');
+    expect(right?.meta).toEqual({ mode: 'exact' });
+    expect(right?.ids).toEqual([
+      'p-penna',
+      'p-penna-bla',
+      'p-karter',
+      'p-stylus',
+      'p-block',
+    ]);
+    const typo = await search(A, 'pena');
+    expect(typo?.meta).toEqual({ mode: 'corrected', corrected: 'penna' });
+    const main = typo?.ids.slice(0, right?.ids.length);
+    expect(main).toEqual(right?.ids);
+    // Behind them and never among them; the description match of "pens"
+    // is not listed.
+    expect(typo?.ids.slice(right?.ids.length)).toEqual([
+      'o-pana',
+      'o-pens-karter',
+      'o-pens-prescot',
+      'o-pens-third',
+    ]);
+    // The candidate read asks for the list of "penna" and the two others.
+    const asked = db.calls.candidates[db.calls.candidates.length - 1].terms;
+    expect([...asked].sort()).toEqual([
+      'kulspetspenna',
+      'pana',
+      'penna',
+      'pens',
+    ]);
+  });
+
+  it('jaka: the products of jacka, then "Maka Ljus", shown as jacka', async () => {
+    const { db, search } = build();
+    seedPens(db);
+    const right = await search(A, 'jacka');
+    expect(right?.meta).toEqual({ mode: 'exact' });
+    expect(right?.ids).toEqual(['j-artic', 'j-veleta', 'j-vinter']);
+    const typo = await search(A, 'jaka');
+    expect(typo?.meta).toEqual({ mode: 'corrected', corrected: 'jacka' });
+    expect(typo?.ids).toEqual([...(right?.ids ?? []), 'o-maka']);
+  });
+
+  it('with another word: every word has to match the primary correction first', async () => {
+    const { db, search } = build();
+    seedPens(db);
+    const typo = await search(A, 'svart pena');
+    expect(typo?.meta).toEqual({
+      mode: 'corrected',
+      corrected: 'svart penna',
+    });
+    expect(typo?.ids).toEqual((await search(A, 'svart penna'))?.ids);
+    expect(typo?.ids).toEqual(['p-stylus']);
+    expect((await search(A, 'svart jaka'))?.ids).toEqual(['j-artic']);
+  });
+
+  it('a typo with one word within reach, and accent-free typing, are as before', async () => {
+    const { db, search } = build();
+    seedPens(db);
+    expect((await search(A, 'vaska'))?.meta).toEqual({ mode: 'exact' });
+    expect((await search(A, 'vaska'))?.ids).toEqual(['x-vaska']);
+    const swap = await search(A, 'pnena');
+    expect(swap?.meta).toEqual({ mode: 'corrected', corrected: 'penna' });
+    expect(swap?.ids).toEqual((await search(A, 'penna'))?.ids);
+  });
+
+  it('spends what it spent before: one typo pass and one pass for the primary correction', async () => {
+    const { db, search, service } = build();
+    seedPens(db);
+    const work = service as unknown as { workInWindow: number };
+    await search(A, 'pena');
+    const terms = (await db.terms(A)).map((t) => t.term);
+    const typoPass = terms.filter((t) => t.length >= 3 && t.length <= 5);
+    expect(work.workInWindow).toBe(2 * terms.length + 4 * typoPass.length);
+  });
+});
+
 describe('SearchMatchService: relaxation tiers', () => {
   it('all words -> all words with a correction -> any word', async () => {
     const { db, search } = build();
