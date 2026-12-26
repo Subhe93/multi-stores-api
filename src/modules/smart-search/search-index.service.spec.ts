@@ -440,10 +440,17 @@ describe('SearchIndexService.rebuildStore', () => {
     const service = new SearchIndexService(fakePrisma(db));
     await service.rebuildStore('store-a');
     await service.rebuildStore('store-b');
+    // Stage 2 rows of both stores.
+    for (const store_id of ['store-a', 'store-b']) {
+      db.vectors.push({ store_id, kind: 'p', ref_id: 'p-1' });
+      db.vectorStates.push({ store_id, status: 'READY' });
+    }
     db.stores.splice(0, 1);
     expect(await service.rebuildStore('store-a')).toEqual({
       outcome: 'no-store',
     });
+    expect(db.vectors.map((v) => v.store_id)).toEqual(['store-b']);
+    expect(db.vectorStates.map((s) => s.store_id)).toEqual(['store-b']);
     expect(db.docs.every((d) => d.store_id === 'store-b')).toBe(true);
     expect(db.terms.every((t) => t.store_id === 'store-b')).toBe(true);
     expect(db.states.map((s) => s.store_id)).toEqual(['store-b']);

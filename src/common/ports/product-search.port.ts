@@ -11,7 +11,8 @@
  * Call site: `StorefrontService.getProducts`, and only for a store that has
  * the app in effect (`storeApps.peekEnabled(store.id, SMART_SEARCH_APP_KEY)`)
  * and a non-empty `search`. The storefront module imports nothing of the
- * app: `SmartSearchModule` (global) binds `SearchMatchService` to
+ * app: `SmartSearchModule` (global) binds `HybridSearchService` (the
+ * lexical `SearchMatchService`, plus the optional near results of stage 2) to
  * `PRODUCT_SEARCH_PORT` and `SearchDirtyService` to `SEARCH_DIRTY_PORT`;
  * callers inject them `@Optional()`, so a build or a spec without the module
  * runs exactly as before.
@@ -42,6 +43,20 @@ export interface ProductSearchRequest {
    * an INDEPENDENT store, which never lists them.
    */
   includeCustom?: boolean;
+  /**
+   * Stage 2: the caller can show "near / related" products after the ones
+   * that matched the words. Absent = false = the answer of stage 1. Only
+   * honoured for a store with the `semantic` setting on, and only when the
+   * words found nothing or too little.
+   */
+  near?: boolean;
+  /**
+   * With `near`: the request is a later page. Near results are only the
+   * ones already worked out for this search (its first page), never a new
+   * computation, so a later page cannot gain a tail its first page did not
+   * have. Absent = false.
+   */
+  nearKnown?: boolean;
 }
 
 /**
@@ -72,6 +87,13 @@ export interface ProductSearchMeta {
    * At most 3 entries.
    */
   suggestions?: string[];
+  /** Stage 2: near / related products were added after the lexical ones. */
+  semantic?: true;
+  /**
+   * Only with `semantic`: no product matched the words at all, every id of
+   * the answer is a near result (mode is `relaxed`, no suggestions).
+   */
+  near_only?: true;
 }
 
 export interface ProductSearchAnswer {
@@ -87,6 +109,12 @@ export interface ProductSearchAnswer {
   meta: ProductSearchMeta;
   /** More than PRODUCT_SEARCH_MAX_IDS products matched; the tail was cut. */
   capped: boolean;
+  /**
+   * Stage 2: the ids of this answer that are near results (they did not
+   * match the words). They are the tail of `ids` / `customIds` and hold the
+   * last positions of `rank`. Absent when the answer has none.
+   */
+  nearIds?: ReadonlySet<string>;
 }
 
 export interface ProductSearchPort {

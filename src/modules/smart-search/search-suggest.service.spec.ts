@@ -318,3 +318,73 @@ describe('SearchSuggestService', () => {
     );
   });
 });
+
+// Stage 2: near results flow through the suggest answer like any product
+// of the list; only the word completions ignore them.
+describe('SearchSuggestService: near results', () => {
+  const nearPort = (
+    ranked: string[],
+    near: string[],
+    meta: ProductSearchMeta,
+  ) => searchPort({ ...answerOf(ranked, meta), nearIds: new Set(near) });
+
+  it('passes search_meta with near_ids through, and counts near products in total', async () => {
+    const b = build({
+      port: nearPort(['p-b', 'p-c'], ['p-c'], {
+        mode: 'exact',
+        semantic: true,
+      }),
+    });
+    const answer = await b.suggest('mugg');
+    expect(ids(answer.products)).toEqual(['p-b', 'p-c']);
+    expect(answer.total).toBe(2);
+    expect(answer.search_meta).toEqual({
+      mode: 'exact',
+      semantic: true,
+      near_ids: ['p-c'],
+    });
+  });
+
+  it('completions come from the titles of lexical products only', async () => {
+    // Without a vocabulary the completions are built from the titles.
+    const withNear = build({
+      port: nearPort(['p-b', 'p-c'], ['p-c'], {
+        mode: 'exact',
+        semantic: true,
+      }),
+    });
+    withNear.matcher.vocabulary.mockResolvedValue(null as never);
+    const lexicalOnly = build({ port: searchPort(answerOf(['p-b'])) });
+    lexicalOnly.matcher.vocabulary.mockResolvedValue(null as never);
+    const a = await withNear.suggest('mugg');
+    const b = await lexicalOnly.suggest('mugg');
+    // "Kopp C" (the near product) completes nothing.
+    expect(a.completions).toEqual(b.completions);
+    expect(a.completions.join(' ').toLowerCase()).not.toContain('kopp');
+  });
+
+  it('a search answered by near results only', async () => {
+    const b = build({
+      port: nearPort(['p-c'], ['p-c'], {
+        mode: 'relaxed',
+        semantic: true,
+        near_only: true,
+      }),
+    });
+    const answer = await b.suggest('coffee cup');
+    expect(ids(answer.products)).toEqual(['p-c']);
+    expect(answer.search_meta).toEqual({
+      mode: 'relaxed',
+      semantic: true,
+      near_only: true,
+      near_ids: ['p-c'],
+    });
+  });
+
+  it('asks the port for near results (page 1 of the list, no sort)', async () => {
+    const port = searchPort(answerOf(['p-b']));
+    const b = build({ port });
+    await b.suggest('mugg');
+    expect(port.match.mock.calls[0][0].near).toBe(true);
+  });
+});

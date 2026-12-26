@@ -73,6 +73,23 @@ Resolution order: designer → `DESIGNER_*`, then `INVOICE_PDF_*`, then `CHROMIU
 | `STORE_APPS_LISTEN` | on | Dedicated `LISTEN store_apps` connection per instance. |
 | `OPS_INSTANCE_ID` | `<host>:pm<pm_id>` / `<host>:<pid>` | Name of this process in the job tick table. |
 
+### Smart search (index worker and near results)
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `SEARCH_INDEX_WORKER` | on | Lexical index worker (60 s tick); also in `WORKERS` as `search`. `off` stops the vector worker of the instance too. |
+| `SEARCH_SEMANTIC` | on | `off` = kill switch of near results on this instance: no embedder is ever started, no vector is built, every search answers as stage 1. The feature still needs the model files, the optional packages and the per-store `semantic` setting; without them it is off by itself. |
+| `SEARCH_EMBED_MODEL_DIR` | `<cwd>/storage/models` | Base directory; the model is in `<dir>/me5s-q8-v1` (`npm run search:model`). A file `<dir>/.pause` stops the embedder within seconds and refuses new starts: `npm run search:pause` before a build or any heavy job on the machine, `npm run search:resume` after it (near results are simply absent meanwhile). |
+| `SEARCH_EMBED_SOCKET` | `<tmp>/ms-embedder-<uid>.sock` | Local socket of the shared embedder process (one per machine, all API instances connect to it). |
+| `SEARCH_EMBED_IDLE_MS` | `120000` | The embedder exits after this long without a request (its memory is returned). |
+| `SEARCH_EMBED_MAX_RSS_MB` | `650` | The embedder exits when its RSS passes this (checked every second, also in the middle of a job). A watchdog, not a kernel limit; on Linux the process also sets its `oom_score_adj` to 1000, so it is the first victim if the machine runs out of memory. After such an exit it is not started again for 60 s, and three within 10 minutes switch near results off for 30 minutes on the instance. |
+| `SEARCH_EMBED_MIN_FREE_MB` | `600` | The embedder is not started while the machine has less free memory. |
+| `SEARCH_EMBED_THREADS`, `SEARCH_EMBED_ARENA`, `SEARCH_EMBED_NICE` | `1`, on, `10` | ONNX threads; memory arena (`off` trades speed for a lower peak); niceness of the process (`0` = normal priority). |
+| `SEARCH_EMBED_LOG` | unset | File the embedder appends its start / load / exit lines to (it has no stdout). |
+| `SEARCH_VECTOR_WINDOW_UTC` | `1-5` | Hours (UTC, `start-end`) in which a bulk vector build (more than 50 products) may run; `always` (or `off`) = any time. Small changes are embedded at any hour. |
+
+Deploy steps and limits: `plans/smart-search/STAGE2-DEPLOY.md`.
+
 ### Quotas
 
 | Variable | Default | Notes |
@@ -109,6 +126,7 @@ The byte counters fall back to a per-process in-memory window for 30 s after a f
 | Backup (`BACKUP_SCHEDULER`) | 60 s | yes (M5) | The due slot is claimed under `pg_try_advisory_xact_lock(hashtext('backups'))` in a short transaction that re-reads `backup_last_run_at`; one dump per slot. A concurrent manual backup is still refused (409). |
 | Importer (`IMPORTER_WORKER`) | 5 s | yes | Atomic status claim (`updateMany … count = 1`), heartbeats, stale requeue after 120 s. One instance is still the simplest. |
 | Designer print queue (`DESIGNER_RENDER_QUEUE`) | 15 s | yes, RAM permitting | `FOR UPDATE SKIP LOCKED` claim; a paused instance (browser unavailable) stops claiming for 60 s and hands rows back. |
+| Smart search vectors (`SEARCH_INDEX_WORKER`, `SEARCH_SEMANTIC`) | 60 s | yes | Store picked under `pg_try_advisory_xact_lock(hashtext('smart_search_vectors'))`; the pass runs under a 10 min lease with heartbeat on `StoreSearchVectorState`. One store per tick, 4 min time box, resumable. Job tick name `search-vectors`. Each change of a store's lexical index is followed by one walk over its published products (texts are compared by hash; only changed ones are embedded). Vectors of a store that switched the setting or the app off are deleted about 3 days later; a store with more than 20,000 published products is not embedded (`last_error = TOO_MANY_PRODUCTS`). |
 | StoreApp cache | – | yes | `pg_notify('store_apps', storeId)` on every enable/disable/settings change; each instance's `LISTEN` drops its entry at once, else the 60 s TTL. |
 
 Recommended layout for two instances: `WORKERS=retention,backup,importer,designer` on instance 1 and `WORKERS=retention,backup` on instance 2 until RAM for a second browser is measured. The reverse proxy may route to any instance; `GET /admin/ops/status` tells which one answered.

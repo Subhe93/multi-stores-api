@@ -299,6 +299,8 @@ describe('product list: smart_search gate', () => {
             search: 'Mügg ',
             locale: 'sv',
             includeCustom: true,
+            // Stage 2: a paged list without a sort may show near results.
+            near: true,
           },
         ],
       ]);
@@ -620,5 +622,291 @@ describe('product list: smart_search gate', () => {
       expect(ids(page.items)).toEqual(ranked);
       expect(page.total).toBe(3);
     });
+  });
+});
+
+// Stage 2 (local embeddings): the storefront asks the port for near results
+// only where they can be labelled (a paged list in relevance order), says
+// per page which items are near ones, and is exactly what it was for an
+// answer without `nearIds`.
+describe('product list: near results (smart_search stage 2)', () => {
+  const on = (port: unknown, over: Partial<ListFixture> = {}): ListFixture => ({
+    ...BASE,
+    smartSearch: true,
+    searchPort: port,
+    ...over,
+  });
+  type NearPage = Omit<Page, 'search_meta'> & {
+    search_meta?: ProductSearchMeta & { near_ids?: string[] };
+  };
+  /** A port answer whose last `near` ids are near results. */
+  const nearAnswer = (
+    ranked: string[],
+    near: string[],
+    meta: ProductSearchMeta = { mode: 'exact', semantic: true },
+  ): ProductSearchAnswer => ({
+    ...answerOf(ranked, meta),
+    nearIds: new Set(near),
+  });
+  const page = (built: Built, filters: Record<string, unknown>) =>
+    built.service.getProducts('shop', filters) as Promise<NearPage>;
+
+  it('asks for near results only for a paged list without a sort', async () => {
+    const asked = async (filters: Record<string, unknown>) => {
+      const port = searchPort(null);
+      await buildList(on(port)).service.getProducts('shop', filters);
+      return port.match.mock.calls[0][0];
+    };
+    expect((await asked({ search: 'mugg', page: '1' })).near).toBe(true);
+    expect((await asked({ search: 'mugg', page: '3', limit: '2' })).near).toBe(
+      true,
+    );
+    expect((await asked({ search: 'mugg', page: '1', facets: '1' })).near).toBe(
+      true,
+    );
+    // Only a first page may work out a near list; a later page repeats
+    // the one its first page was given.
+    expect(
+      'nearKnown' in (await asked({ search: 'mugg', page: '1', limit: '2' })),
+    ).toBe(false);
+    expect(
+      (await asked({ search: 'mugg', page: '3', limit: '2' })).nearKnown,
+    ).toBe(true);
+    // Unpaged lists and sorted lists get the answer of stage 1.
+    for (const filters of [
+      { search: 'mugg' },
+      { search: 'mugg', limit: '3' },
+      { search: 'mugg', page: '1', sort: 'price_asc' },
+      { search: 'mugg', page: '1', sort: 'name' },
+      { search: 'mugg', page: '1', sort: 'newest' },
+    ]) {
+      expect('near' in (await asked(filters))).toBe(false);
+    }
+  });
+
+  it.each(SEARCH_REQUESTS)(
+    'an answer without near ids gives the payload of stage 1, byte for byte: %j',
+    async (filters) => {
+      const ranked = ['p-c', 'c-b', 'p-a', 'c-a', 'p-e'];
+      const answer = answerOf(ranked);
+      const built = buildList(on(searchPort(answer)));
+      const got = await built.service.getProducts('shop', filters);
+      const text = JSON.stringify(got);
+      expect(text).not.toContain('near_ids');
+      expect(text).not.toContain('semantic');
+      if (!Array.isArray(got) && 'search_meta' in (got as object)) {
+        // The port's own object, as before: no copy, no added key.
+        expect((got as Page).search_meta).toBe(answer.meta);
+      }
+      // The same request against an answer that only differs by an empty
+      // near set gives the same bytes.
+      const withEmpty = buildList(
+        on(searchPort({ ...answerOf(ranked), nearIds: new Set<string>() })),
+      );
+      expect(
+        JSON.stringify(await withEmpty.service.getProducts('shop', filters)),
+      ).toBe(text);
+    },
+  );
+
+  it('marks the near items of each page; they are one tail across the pages', async () => {
+    const ranked = ['p-b', 'p-a', 'c-a', 'p-d', 'p-e'];
+    const built = buildList(on(searchPort(nearAnswer(ranked, ['p-d', 'p-e']))));
+    const walk: [string[], string[] | undefined][] = [];
+    for (const n of ['1', '2', '3']) {
+      const p = await page(built, { search: 'mugg', page: n, limit: '2' });
+      expect(p.total).toBe(5);
+      expect(p.search_meta).toMatchObject({ mode: 'exact', semantic: true });
+      walk.push([ids(p.items), p.search_meta?.near_ids]);
+    }
+    expect(walk).toEqual([
+      // A page of lexical items only: `semantic` without `near_ids`.
+      [['p-b', 'p-a'], undefined],
+      [['c-a', 'p-d'], ['p-d']],
+      [['p-e'], ['p-e']],
+    ]);
+    // Every lexical item comes before every near item.
+    const all = walk.flatMap(([items]) => items);
+    expect(all).toEqual(ranked);
+  });
+
+  it('near custom products are marked too', async () => {
+    const built = buildList(
+      on(searchPort(nearAnswer(['p-a', 'p-c', 'c-b'], ['p-c', 'c-b']))),
+    );
+    const p = await page(built, { search: 'mugg', page: '1', limit: '10' });
+    expect(ids(p.items)).toEqual(['p-a', 'p-c', 'c-b']);
+    expect(p.search_meta?.near_ids).toEqual(['p-c', 'c-b']);
+  });
+
+  it('a search answered by near results only', async () => {
+    const built = buildList(
+      on(
+        searchPort(
+          nearAnswer(['p-e', 'p-c'], ['p-e', 'p-c'], {
+            mode: 'relaxed',
+            semantic: true,
+            near_only: true,
+          }),
+        ),
+      ),
+    );
+    const p = await page(built, { search: 'coffee cup', page: '1' });
+    expect(ids(p.items)).toEqual(['p-e', 'p-c']);
+    expect(p.total).toBe(2);
+    expect(p.search_meta).toEqual({
+      mode: 'relaxed',
+      semantic: true,
+      near_only: true,
+      near_ids: ['p-e', 'p-c'],
+    });
+    // The title search of stage 1 was asked first and found nothing
+    // (`coffee cup` is in no title); the list itself is read by id.
+    const own = wheres(built, 'product');
+    expect(own[own.length - 1]).toContain('"contains":"coffee cup"');
+    for (const w of own.slice(0, -1)) expect(w).not.toContain('contains');
+  });
+
+  const NEAR_ONLY: ProductSearchMeta = {
+    mode: 'relaxed',
+    semantic: true,
+    near_only: true,
+  };
+
+  it.each([
+    { search: 'ugg', page: '1' },
+    { search: 'ugg', page: '2', limit: '2' },
+    { search: 'UGG c', page: '1', facets: '1' },
+    { search: 'ugg', page: '1', creator_category_id: COLLECTION_ID() },
+  ])(
+    'near results never replace a title match: the answer of stage 1, byte for byte: %j',
+    async (filters) => {
+      // No word matched (the lexical index has no infix), but titles hold
+      // the text: with the embedder warm the port answers near ids only.
+      const warm = buildList(
+        on(searchPort(nearAnswer(['p-c', 'c-b'], ['p-c', 'c-b'], NEAR_ONLY))),
+      );
+      // Cold embedder, or stage 1: the port has no answer.
+      const cold = buildList(on(searchPort(null)));
+      const got = JSON.stringify(
+        await warm.service.getProducts('shop', filters),
+      );
+      expect(got).toBe(
+        JSON.stringify(await cold.service.getProducts('shop', filters)),
+      );
+      expect(got).not.toContain('search_meta');
+      expect(got).not.toContain('p-c');
+    },
+  );
+
+  it('a near-only answer the listing hides entirely is the empty result of stage 1', async () => {
+    const built = buildList(
+      on(searchPort(nearAnswer(['p-hidden'], ['p-hidden'], NEAR_ONLY))),
+    );
+    const p = await page(built, { search: 'coffee cup', page: '1' });
+    expect(p.items).toEqual([]);
+    expect(p.total).toBe(0);
+    expect('search_meta' in p).toBe(false);
+    const cold = buildList(on(searchPort(null)));
+    expect(JSON.stringify(p)).toBe(
+      JSON.stringify(await page(cold, { search: 'coffee cup', page: '1' })),
+    );
+  });
+
+  it('a near id the listing hides is neither listed nor marked nor counted', async () => {
+    const built = buildList(
+      on(
+        searchPort(
+          nearAnswer(['p-a', 'p-hidden', 'c-gone'], ['p-hidden', 'c-gone']),
+        ),
+      ),
+    );
+    const p = await page(built, { search: 'mugg', page: '1' });
+    expect(ids(p.items)).toEqual(['p-a']);
+    expect(p.total).toBe(1);
+    expect(p.search_meta).toEqual({ mode: 'exact', semantic: true });
+    // The page's meta is a copy: the port's object is never changed.
+    const answer = nearAnswer(['p-a', 'p-b'], ['p-b']);
+    const again = await page(buildList(on(searchPort(answer))), {
+      search: 'mugg',
+      page: '1',
+    });
+    expect(again.search_meta).toEqual({
+      mode: 'exact',
+      semantic: true,
+      near_ids: ['p-b'],
+    });
+    expect(answer.meta).toEqual({ mode: 'exact', semantic: true });
+  });
+
+  it('the faceted path marks the near items that pass the filters', async () => {
+    const ranked = ['p-e', 'c-b', 'p-a', 'p-c'];
+    const built = buildList(on(searchPort(nearAnswer(ranked, ['p-a', 'p-c']))));
+    const p = await page(built, {
+      search: 'mugg',
+      page: '1',
+      limit: '10',
+      price_max: '100',
+      facets: '1',
+    });
+    // p-a (300) is filtered out; the order is the rank.
+    expect(ids(p.items)).toEqual(['p-e', 'c-b', 'p-c']);
+    expect(p.total).toBe(3);
+    expect(p.search_meta).toEqual({
+      mode: 'exact',
+      semantic: true,
+      near_ids: ['p-c'],
+    });
+    expect(p.facets).toBeDefined();
+  });
+
+  it('the indexed path sends near ids last and marks what the index returned', async () => {
+    const listing = {
+      list: jest.fn((_req: ListingIndexRequest) =>
+        Promise.resolve({ ids: ['p-d', 'p-e'], total: 2 }),
+      ),
+      cardSummaries: jest.fn(() => Promise.resolve(new Map())),
+      unpagedCap: jest.fn(() => Promise.resolve(2)),
+    };
+    const fixture: ListFixture = {
+      storeType: StoreType.INDEPENDENT,
+      own: OWN,
+      supplierSync: true,
+      listingPort: listing,
+      smartSearch: true,
+      searchPort: searchPort(nearAnswer(['p-d', 'p-b', 'p-e'], ['p-e'])),
+    };
+    const filtered = await page(buildList(fixture), {
+      search: 'mugg',
+      page: '1',
+      limit: '5',
+      in_stock: '1',
+    });
+    const req = listing.list.mock.calls[0][0];
+    // Relevance order of the index is the position in this list.
+    expect(req.searchIds).toEqual(['p-d', 'p-b', 'p-e']);
+    expect(ids(filtered.items)).toEqual(['p-d', 'p-e']);
+    expect(filtered.search_meta).toEqual({
+      mode: 'exact',
+      semantic: true,
+      near_ids: ['p-e'],
+    });
+    // Unfiltered: windowed in rank order.
+    const windowed = await page(buildList(fixture), {
+      search: 'mugg',
+      page: '2',
+      limit: '2',
+    });
+    expect(ids(windowed.items)).toEqual(['p-e']);
+    expect(windowed.search_meta?.near_ids).toEqual(['p-e']);
+  });
+
+  it('the plain arrays never carry near data', async () => {
+    const built = buildList(
+      on(searchPort(nearAnswer(['p-a', 'p-b'], ['p-b']))),
+    );
+    const all = await built.service.getProducts('shop', { search: 'mugg' });
+    expect(Array.isArray(all)).toBe(true);
+    expect(JSON.stringify(all)).not.toContain('near');
   });
 });

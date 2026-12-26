@@ -156,6 +156,23 @@ Values are matched case-insensitively after trimming; commas and runs of spaces 
 
 `collection` lists the store's active public collections that hold at least one product of the base list (labels in `locale`; `parent` = the parent's value), `type` only when the products span two or more categories, `color` with the seller's swatch colour(s) when set (`swatch2` for two-colour values), `size` in size order (XS…5XL, then numbers, then the rest). `price` is the range of the listed prices under the other filters (null when nothing matches). Values with count 0 are kept so a client can show them disabled.
 
+`search_meta` (paged answers with `search`, stores with the `smart_search` app; absent when the plain title search answered): how the search was answered. `mode` is `exact`, `corrected` (with `corrected`: the text that was searched instead) or `relaxed` (not every word matched). A store that also switched on **near results** (owner setting `semantic`, off by default, never in the public store payload) can add three optional keys, on `page` requests **without `sort`** only:
+
+| Key | Meaning |
+|---|---|
+| `semantic: true` | This answer holds near results: products close in meaning to the query that do not contain its words. At most 8, and only when the words found nothing, matched only in part (`relaxed`) or found fewer than 8 products. Never with `corrected`. |
+| `near_only: true` | The words found nothing and no title holds the text either: every product of the answer is a near result. `mode` is then `relaxed`. |
+| `near_ids: string[]` | The ids of the items of **this page** that are near results, in page order. Absent when the page holds none. |
+
+Rules a client can rely on: near results always come **after** every product the words matched (on every page; `total` counts both), the order is stable across pages, and a request with `sort`, `limit` without `page`, or the full list never carries them. All three keys are absent whenever near results are not in the answer (setting off, model not available on the server, vectors not built yet, the step took longer than 150 ms): the answer is then exactly the one of a store without the setting. Present near results as "related" rather than as matches.
+
+Details that follow from that:
+
+- Near results never replace a title match. When no word matched but the title search of a store without the setting would list something, that list is the answer (no `search_meta`), whatever the state of the model.
+- `semantic` says near candidates were added; the listing rules (status, market, collection, filters) may hide all of them, so `semantic` can come without `near_ids` on every page. A `near_only` answer of which nothing is listed is returned as the plain empty result (no `search_meta`).
+- Only a first page (`page=1`) works out near results. A later page repeats the tail of its first page while the server still remembers it (same instance, in memory) and otherwise ends with the matched products: a later page never shows a tail the first page did not have, but a tail the first page announced (`total`) can be missing later; `has_more` then ends the list early.
+- The first search after the model process was idle is answered without near results (the process starts in the background); the same search a moment later carries them. A client must not treat the two answers as a contradiction.
+
 Each own product item:
 
 | Key | Type | Meaning |
@@ -250,7 +267,7 @@ Answer (200, `data` of the success envelope):
 - `products`: at most 6, best match first. Each item is **exactly** an item of the paged product list (3.2) for `search=<q>&page=1&limit=6` with the same `locale`, `market`, `preview` and `card`: the route asks the listing itself, so a product the list hides (not published, switched off in the market, closed store) is never suggested. `total` is the `total` of that list: the number of products the full search page shows.
 - `collections`: at most 5 store collections whose name in the request locale matches every word of the query (accents and case aside, word starts and short endings included; the corrected words are tried after the typed ones). Only collections that are served as pages: active, PUBLIC and reachable. INTERNAL labels (tags) are never here. `path` is the storefront path of the collection page without the locale prefix; `count` (published products) is present only when the store's collection tree carries it (`published_product_count`, 3.4). Platform categories are not suggested.
 - `completions`: at most 6 texts, lower case, in the store's own spelling, that complete or correct the typed text and are never the typed text itself: the correction of the match first (`search_meta.corrected`), then the query reduced to its matching words (relaxed match), then the typed head followed by a store word that starts with the last typed word. A completion is a search text to run, not a promise of a result.
-- `search_meta`: the object of the product list (3.2), absent when the listing answered by the title search (index not ready, nothing matched).
+- `search_meta`: the object of the product list (3.2), absent when the listing answered by the title search (index not ready, nothing matched). With near results (3.2) it carries `semantic`, `near_only` and `near_ids` the same way; near products are part of `products` and `total`, after the matched ones, and never feed `completions`.
 
 Errors (error envelope of section 1): `404 { "success": false, "statusCode": 404, "code": "NOT_AVAILABLE", "message": "Not available.", "timestamp": "..." }` for an unknown store, a store without the app and a store that switched suggestions off (one neutral answer, like the other app-gated public reads); `429` when throttled. The route never answers 400 for a parameter. A closed store (section 2) answers 200 with empty lists.
 

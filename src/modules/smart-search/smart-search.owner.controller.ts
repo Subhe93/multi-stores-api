@@ -21,6 +21,10 @@ import {
   SearchIndexService,
   type SearchIndexStatus,
 } from './search-index.service';
+import {
+  SearchVectorService,
+  type SemanticStatusView,
+} from './semantic/search-vector.service';
 
 /** Answer of both owner routes (the dashboard app card). */
 export interface SmartSearchIndexStatusView {
@@ -38,6 +42,8 @@ export interface SmartSearchIndexStatusView {
   built_at: Date | null;
   /** The last build failed; the worker retries it. */
   has_error: boolean;
+  /** Stage 2: the store's "near / related" layer (always present). */
+  semantic: SemanticStatusView;
 }
 
 /**
@@ -55,6 +61,7 @@ export class SmartSearchOwnerController {
   constructor(
     private readonly index: SearchIndexService,
     private readonly dirty: SearchDirtyService,
+    private readonly vectors: SearchVectorService,
   ) {}
 
   /**
@@ -73,7 +80,7 @@ export class SmartSearchOwnerController {
       await this.dirty.queue(storeId, true);
       queued = true;
     }
-    return { ...state, queued };
+    return { ...state, queued, semantic: await this.vectors.statusOf(storeId) };
   }
 
   /** Queues a full rebuild now (no debounce). Idempotent while queued. */
@@ -85,9 +92,16 @@ export class SmartSearchOwnerController {
   ): Promise<SmartSearchIndexStatusView> {
     const storeId = storeIdOf(req);
     await this.index.clearError(storeId);
+    // Also the back-off of a failed vector pass; it never forces a bulk
+    // build outside the nightly window.
+    await this.vectors.clearError(storeId);
     await this.dirty.queue(storeId, true);
     const state = await this.index.stateOf(storeId);
-    return { ...state, queued: true };
+    return {
+      ...state,
+      queued: true,
+      semantic: await this.vectors.statusOf(storeId),
+    };
   }
 }
 

@@ -96,6 +96,13 @@ interface CachedAnswer {
 
 const BUSY = Symbol('BUSY');
 
+/** Answer of matchDetailed (see there). */
+export interface MatchDetail {
+  answer: ProductSearchAnswer | null;
+  reason: 'ok' | 'no-match' | 'unavailable';
+  version: number;
+}
+
 /** Storage the match needs; a seam so the service is testable without a database. */
 export interface SearchMatchStore {
   /** `{ status, doc_version }` of the store's index, or null without a row. */
@@ -248,16 +255,43 @@ export class SearchMatchService implements ProductSearchPort {
   async match(
     request: ProductSearchRequest,
   ): Promise<ProductSearchAnswer | null> {
+    return (await this.matchDetailed(request)).answer;
+  }
+
+  /**
+   * `match`, with what a null answer means (stage 2 adds near results only
+   * when the index really answered "nothing"):
+   *   ok           an answer;
+   *   no-match     the index answered and no product matched the words;
+   *   unavailable  the index did not answer (app off, not READY, no usable
+   *                word, busy, cooling down, timeout, error).
+   * `version` is the doc_version the answer was computed on (0 when
+   * unavailable). Never throws.
+   */
+  async matchDetailed(request: ProductSearchRequest): Promise<MatchDetail> {
+    const unavailable: MatchDetail = {
+      answer: null,
+      reason: 'unavailable',
+      version: 0,
+    };
     try {
       const { storeId } = request;
-      if (!storeId) return null;
+      if (!storeId) return unavailable;
       const plan = planQuery(request.search, request.locale);
-      if (!plan) return null;
+      if (!plan) return unavailable;
       if (!(await this.storeApps.isEnabled(storeId, SMART_SEARCH_APP_KEY))) {
-        return null;
+        return unavailable;
       }
       const state = await this.stateOf(storeId);
-      if (!state.ready) return null;
+      if (!state.ready) return unavailable;
+      const detail = (result: MatchResult | null): MatchDetail => {
+        const answer = answerOf(result, plan);
+        return {
+          answer,
+          reason: answer ? 'ok' : 'no-match',
+          version: state.version,
+        };
+      };
 
       const locale =
         typeof request.locale === 'string' ? request.locale.trim() : '';
@@ -275,16 +309,16 @@ export class SearchMatchService implements ProductSearchPort {
         // Most recently used last.
         this.answers.delete(key);
         this.answers.set(key, cached);
-        return answerOf(cached.answer, plan);
+        return detail(cached.answer);
       }
 
       // Identical queries in flight wait for one computation.
       let work = this.inflight.get(key);
-      if (!work && this.cooling(key)) return null;
+      if (!work && this.cooling(key)) return unavailable;
       if (!work) {
         if (this.active >= MAX_CONCURRENT_MATCHES) {
           this.busy(storeId, 'too many searches at once');
-          return null;
+          return unavailable;
         }
         this.active++;
         const started = this.compute(
@@ -318,17 +352,17 @@ export class SearchMatchService implements ProductSearchPort {
         this.logger.warn(
           `Smart search of store ${storeId} took more than ${MATCH_TIMEOUT_MS} ms; answered by the title search`,
         );
-        return null;
+        return unavailable;
       }
-      if (result === BUSY) return null;
-      return answerOf(result, plan);
+      if (result === BUSY) return unavailable;
+      return detail(result);
     } catch (err) {
       this.logger.warn(
         `Smart search of store ${request?.storeId} failed; answered by the title search: ${
           err instanceof Error ? err.message : String(err)
         }`,
       );
-      return null;
+      return unavailable;
     }
   }
 

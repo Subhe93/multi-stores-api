@@ -4942,3 +4942,48 @@ model StoreSearchDirty {
 
   @@index([queued_at])
 }
+
+// Smart search stage 2 (plans/smart-search/PLAN.md): one embedding per
+// product of a store with the "semantic" setting on. Plain bytes, no
+// extension and no foreign key (like the StoreSearch* tables of M192); the
+// cosine is computed in the API process, per store.
+model StoreSearchVector {
+  store_id   String
+  // 'p' | 'cp'
+  kind       String   @db.VarChar(2)
+  // Product.id or CustomProduct.id.
+  ref_id     String
+  // Model + quantisation + text recipe; rows of another key count as missing.
+  model_key  String   @db.VarChar(40)
+  // Locale of the text that was embedded.
+  locale     String   @db.VarChar(10)
+  // sha256(model_key + "\n" + text): a pass skips rows that did not change.
+  text_hash  String   @db.VarChar(64)
+  dims       Int      @db.SmallInt
+  // Int8Array(dims): the vector scaled so its largest component is +-127.
+  embedding  Bytes
+  updated_at DateTime @updatedAt
+
+  @@id([store_id, kind, ref_id])
+}
+
+// Build state of the vectors of a store. Near results are served only when
+// READY and model_key is the model of the running code.
+model StoreSearchVectorState {
+  store_id           String    @id
+  // 'EMPTY' | 'BUILDING' | 'READY'
+  status             String    @default("EMPTY") @db.VarChar(16)
+  model_key          String    @default("") @db.VarChar(40)
+  // Raised by every completed pass that changed a row; key of the caches.
+  vec_version        Int       @default(0)
+  vec_count          Int       @default(0)
+  // Products still to embed, as of the last pass.
+  pending_count      Int       @default(0)
+  // StoreSearchState.doc_version the vectors match (-1: never synced).
+  synced_doc_version Int       @default(-1)
+  built_at           DateTime?
+  // Lease and heartbeat of the running pass (null when none).
+  build_started_at   DateTime?
+  last_error         String?
+  updated_at         DateTime  @updatedAt
+}

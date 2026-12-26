@@ -2,8 +2,9 @@
 // kept in StoreApp.settings. Two readers, like the other apps: a lenient
 // parse for the runtime (odd values fall back to defaults, never throws) and
 // a strict validation for the dashboard write (PUT /stores/my/apps/smart_search
-// -> STORE_APP_SETTINGS_INVALID). Both keys reach the storefront payload
-// (public_settings_keys in the registry).
+// -> STORE_APP_SETTINGS_INVALID). `suggest` and `min_chars` reach the
+// storefront payload (public_settings_keys in the registry); `semantic`
+// (stage 2) stays private.
 
 export const SMART_SEARCH_APP_KEY = 'smart_search' as const;
 
@@ -12,6 +13,12 @@ export interface SmartSearchSettings {
   suggest: boolean;
   /** Shortest query (characters) the storefront sends for suggestions. */
   min_chars: number;
+  /**
+   * Stage 2: add "near / related" products from the local embedding layer
+   * when the words find nothing or too little. Private (never in the
+   * storefront payload). Off by default.
+   */
+  semantic: boolean;
 }
 
 export const SMART_SEARCH_LIMITS = {
@@ -23,6 +30,7 @@ export const DEFAULT_SMART_SEARCH_SETTINGS: Readonly<SmartSearchSettings> =
   Object.freeze({
     suggest: true,
     min_chars: 2,
+    semantic: false,
   });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -47,6 +55,7 @@ export function normalizeSmartSearchSettings(
   return {
     suggest: typeof r.suggest === 'boolean' ? r.suggest : d.suggest,
     min_chars: isMinChars(r.min_chars) ? r.min_chars : d.min_chars,
+    semantic: typeof r.semantic === 'boolean' ? r.semantic : d.semantic,
   };
 }
 
@@ -76,6 +85,9 @@ export function validateSmartSearchSettings(raw: unknown): {
     errors.push(
       `min_chars must be a whole number from ${SMART_SEARCH_LIMITS.min_chars_min} to ${SMART_SEARCH_LIMITS.min_chars_max}.`,
     );
+  }
+  if ('semantic' in raw && typeof raw.semantic !== 'boolean') {
+    errors.push('semantic must be true or false.');
   }
   return { ok: errors.length === 0, errors };
 }

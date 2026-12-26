@@ -27,7 +27,10 @@
     "docker:down": "docker compose down",
     "supplier:runner": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js",
     "supplier:sync": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --loop",
-    "supplier:maintain": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --maintain"
+    "supplier:maintain": "node --max-old-space-size=768 dist/src/modules/supplier-sync/runner/supplier-runner.main.js --maintain",
+    "search:model": "node scripts/ops/fetch-search-model.js",
+    "search:pause": "node scripts/ops/fetch-search-model.js --pause",
+    "search:resume": "node scripts/ops/fetch-search-model.js --resume"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
@@ -127,5 +130,9 @@
     ],
     "coverageDirectory": "../coverage",
     "testEnvironment": "node"
+  },
+  "optionalDependencies": {
+    "@huggingface/tokenizers": "0.2.0",
+    "onnxruntime-node": "1.30.0"
   }
 }

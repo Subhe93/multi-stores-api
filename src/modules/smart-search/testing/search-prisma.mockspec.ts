@@ -21,6 +21,11 @@ export interface FakeDb {
   terms: Row[];
   states: Row[];
   dirty: Row[];
+  /** StoreSearchVector / StoreSearchVectorState (stage 2). */
+  vectors: Row[];
+  vectorStates: Row[];
+  /** StoreLanguageConfig rows. */
+  languageConfigs: Row[];
   /** Advisory lock held by "another instance". */
   lockHeld: boolean;
   /** Every write as `<model>.<method>`, with its arguments. */
@@ -43,6 +48,9 @@ export function emptyDb(): FakeDb {
     terms: [],
     states: [],
     dirty: [],
+    vectors: [],
+    vectorStates: [],
+    languageConfigs: [],
     lockHeld: false,
     writes: [],
     productReads: [],
@@ -55,6 +63,8 @@ function matches(row: Row, where: Row | undefined): boolean {
   if (!where) return true;
   return Object.entries(where).every(([key, cond]) => {
     if (key === 'OR') return (cond as Row[]).some((w) => matches(row, w));
+    // Compound primary key of StoreSearchVector.
+    if (key === 'store_id_kind_ref_id') return matches(row, cond as Row);
     const value = row[key];
     if (cond === null) return value === null || value === undefined;
     if (cond instanceof Date) return value?.getTime?.() === cond.getTime();
@@ -204,7 +214,40 @@ export function fakePrisma(db: FakeDb): PrismaService {
     ]),
     storeSearchState: table('storeSearchState', () => db.states, ['store_id']),
     storeSearchDirty: table('storeSearchDirty', () => db.dirty, ['store_id']),
+    storeSearchVector: table('storeSearchVector', () => db.vectors, [
+      'store_id',
+      'kind',
+      'ref_id',
+    ]),
+    storeSearchVectorState: table(
+      'storeSearchVectorState',
+      () => db.vectorStates,
+      ['store_id'],
+    ),
+    storeLanguageConfig: table(
+      'storeLanguageConfig',
+      () => db.languageConfigs,
+      ['store_id'],
+    ),
   };
+  // Vector state rows get their column defaults on create.
+  const vectorStateUpsert = client.storeSearchVectorState.upsert;
+  client.storeSearchVectorState.upsert = (args: Row) =>
+    vectorStateUpsert({
+      ...args,
+      create: {
+        status: 'EMPTY',
+        model_key: '',
+        vec_version: 0,
+        vec_count: 0,
+        pending_count: 0,
+        synced_doc_version: -1,
+        built_at: null,
+        build_started_at: null,
+        last_error: null,
+        ...args.create,
+      },
+    });
   // State rows get their column defaults on create.
   const stateUpsert = client.storeSearchState.upsert;
   client.storeSearchState.upsert = (args: Row) =>

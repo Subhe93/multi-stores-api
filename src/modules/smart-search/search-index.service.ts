@@ -249,6 +249,13 @@ export class SearchIndexService {
     await this.prisma.storeSearchState.deleteMany({
       where: { store_id: storeId },
     });
+    // Stage 2: the store's vectors and their build state.
+    await this.prisma.storeSearchVector.deleteMany({
+      where: { store_id: storeId },
+    });
+    await this.prisma.storeSearchVectorState.deleteMany({
+      where: { store_id: storeId },
+    });
   }
 
   private async build(store: {

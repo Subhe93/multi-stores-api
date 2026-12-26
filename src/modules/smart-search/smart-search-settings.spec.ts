@@ -60,10 +60,61 @@ describe('smart_search settings', () => {
     );
     expect(
       normalizeSmartSearchSettings({ suggest: 'no', min_chars: 9 }),
-    ).toEqual({ suggest: true, min_chars: 2 });
+    ).toEqual({ suggest: true, min_chars: 2, semantic: false });
     expect(
       normalizeSmartSearchSettings({ suggest: false, min_chars: 4 }),
-    ).toEqual({ suggest: false, min_chars: 4 });
+    ).toEqual({ suggest: false, min_chars: 4, semantic: false });
+  });
+
+  it('semantic (stage 2) is off by default and only a boolean turns it on', () => {
+    expect(DEFAULT_SMART_SEARCH_SETTINGS.semantic).toBe(false);
+    expect(normalizeSmartSearchSettings({ semantic: true }).semantic).toBe(
+      true,
+    );
+    for (const odd of ['true', 1, null, {}, 'on']) {
+      expect(normalizeSmartSearchSettings({ semantic: odd }).semantic).toBe(
+        false,
+      );
+    }
+    expect(
+      validateSmartSearchSettings({
+        suggest: true,
+        min_chars: 2,
+        semantic: true,
+      }),
+    ).toEqual({ ok: true, errors: [] });
+    expect(validateSmartSearchSettings({ semantic: 'yes' }).errors).toEqual([
+      'semantic must be true or false.',
+    ]);
+    // An unknown key is still refused.
+    expect(
+      validateSmartSearchSettings({ semantic: true, semantic_k: 12 }).errors,
+    ).toEqual(['Unknown setting "semantic_k".']);
+    expect(validateStoreAppSettings('smart_search', { semantic: 1 })).toEqual([
+      'semantic must be true or false.',
+    ]);
+  });
+
+  it('semantic never reaches the storefront payload', () => {
+    const apps = buildStorefrontApps([
+      {
+        app_key: 'smart_search',
+        available: true,
+        enabled: true,
+        settings: { suggest: true, min_chars: 2, semantic: true },
+      },
+    ]);
+    expect(apps).toEqual({
+      smart_search: {
+        enabled: true,
+        settings: { suggest: true, min_chars: 2 },
+      },
+    });
+    expect(JSON.stringify(apps)).not.toContain('semantic');
+    expect(STORE_APPS.smart_search.public_settings_keys).toEqual([
+      'suggest',
+      'min_chars',
+    ]);
   });
 
   it('validates strictly', () => {

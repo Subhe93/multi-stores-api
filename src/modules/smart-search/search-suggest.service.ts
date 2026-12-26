@@ -25,7 +25,8 @@ export interface SearchSuggestAnswer {
   products: unknown[];
   collections: CollectionHit[];
   completions: string[];
-  search_meta?: ProductSearchMeta;
+  /** Stage 2: `near_ids` marks the products that are near results. */
+  search_meta?: ProductSearchMeta & { near_ids?: string[] };
 }
 
 export interface SearchSuggestRequest {
@@ -137,12 +138,15 @@ export class SearchSuggestService {
     const paged = page as {
       items?: unknown[];
       total?: number;
-      search_meta?: ProductSearchMeta;
+      search_meta?: ProductSearchMeta & { near_ids?: string[] };
     };
     const products = Array.isArray(paged.items)
       ? paged.items.slice(0, SUGGEST_MAX_PRODUCTS)
       : [];
     const meta = paged.search_meta;
+    const nearIds = new Set<string>(
+      Array.isArray(meta?.near_ids) ? meta.near_ids : [],
+    );
 
     const typed = planQuery(query, locale)?.tokens ?? [];
     const corrected =
@@ -163,7 +167,10 @@ export class SearchSuggestService {
         vocab,
         corrected: meta?.mode === 'corrected' ? meta.corrected : undefined,
         suggestions: meta?.suggestions,
-        titles: products.map((p) => titleOf(p, locale)),
+        // Near results did not match the words: their titles complete nothing.
+        titles: products
+          .filter((p) => !nearIds.has(idOf(p)))
+          .map((p) => titleOf(p, locale)),
         max: SUGGEST_MAX_COMPLETIONS,
       });
     } catch (err) {
@@ -260,6 +267,11 @@ export class SearchSuggestService {
     return out;
   }
 }
+
+const idOf = (item: unknown): string => {
+  const id = (item as { id?: unknown } | null)?.id;
+  return typeof id === 'string' ? id : '';
+};
 
 /** Title of a list item in `locale` (first translation otherwise), or ''. */
 function titleOf(item: unknown, locale: string): string {

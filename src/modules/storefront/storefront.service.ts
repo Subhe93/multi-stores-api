@@ -745,12 +745,34 @@ const customLabelRows = (cp: ListedCustomRow): LabelRow[] | undefined =>
 
 /**
  * `search_meta` of a paged answer: present only when the smart_search app
- * answered the request's search (the port's object, as it is).
+ * answered the request's search (the port's object, as it is). Stage 2: an
+ * answer that carries near results (`nearIds`) also says which items of
+ * THIS page are near ones (`near_ids`, in page order; absent when none).
+ * `semantic` only says near candidates were added to the answer: the
+ * listing rules may hide every one of them, so it can come without
+ * `near_ids` on any page. A `near_only` answer of which the listing shows
+ * nothing is the empty result of stage 1 (no `search_meta`): there is
+ * nothing "related" to announce.
  */
-const searchMetaOf = (ctx: {
-  search?: ProductSearchAnswer;
-}): { search_meta?: ProductSearchAnswer['meta'] } =>
-  ctx.search ? { search_meta: ctx.search.meta } : {};
+const searchMetaOf = (
+  ctx: { search?: ProductSearchAnswer },
+  items: readonly { id: string }[],
+  total: number,
+): {
+  search_meta?: ProductSearchAnswer['meta'] & { near_ids?: string[] };
+} => {
+  if (!ctx.search) return {};
+  const nearIds = ctx.search.nearIds;
+  if (!nearIds) return { search_meta: ctx.search.meta };
+  if (ctx.search.meta.near_only && total === 0) return {};
+  const near = items.filter((i) => nearIds.has(i.id)).map((i) => i.id);
+  return {
+    search_meta: {
+      ...ctx.search.meta,
+      ...(near.length ? { near_ids: near } : {}),
+    },
+  };
+};
 
 const listOwnInclude = (card: boolean): typeof LIST_OWN_INCLUDE =>
   card ? LIST_OWN_INCLUDE_CARD : LIST_OWN_INCLUDE;
@@ -1906,7 +1928,7 @@ export class StorefrontService {
     // search below, exactly as before. With an answer the title clause is
     // REPLACED by `id in`: the ids only narrow the list, every other
     // condition (status, market, collection) still decides what is listed.
-    const smart =
+    let smart =
       this.productSearch !== undefined &&
       filters.search &&
       this.storeApps.peekEnabled(store.id, SMART_SEARCH_APP_KEY)
@@ -1915,9 +1937,19 @@ export class StorefrontService {
             search: filters.search,
             locale: filters.locale,
             includeCustom: !isIndependent,
+            // Stage 2: near results only where they can be labelled and
+            // keep their place: a paged list in relevance order. A later
+            // page only repeats the near tail its first page was given.
+            ...(query.mode === 'paged' && !query.sort
+              ? { near: true, ...(query.offset > 0 ? { nearKnown: true } : {}) }
+              : {}),
           })
         : null;
     if (smart?.capped) this.logSearchCapped(store.id, smart);
+    // Stage 2: no word matched and only near results came back. The title
+    // search of stage 1 would have run here; it is kept whenever it finds
+    // something (decided below, once both wheres are complete).
+    const nearOnly = smart?.meta.near_only === true;
 
     // Creator's own products (creator_id set on Product)
     const ownWhere: Prisma.ProductWhereInput = {
@@ -1997,6 +2029,38 @@ export class StorefrontService {
         customWhere.creator_categories = {
           some: { creator_category_id: creatorCategory.id },
         };
+      }
+    }
+
+    if (nearOnly && filters.search) {
+      // The same conditions with the title clause of stage 1 in place of
+      // the near ids. A hit means stage 1 has an answer: it is given, as it
+      // was before stage 2, whatever the embedder's state. Related products
+      // only replace an empty result.
+      const title = { contains: filters.search, mode: 'insensitive' as const };
+      const ownTitle: Prisma.ProductWhereInput = {
+        ...ownWhere,
+        translations: { some: { title } },
+      };
+      delete ownTitle.id;
+      const customTitle: Prisma.CustomProductWhereInput = {
+        ...customWhere,
+        translations: { some: { title } },
+      };
+      delete customTitle.id;
+      const hit =
+        (await this.prisma.product.count({ where: ownTitle, take: 1 })) > 0 ||
+        (!isIndependent &&
+          (await this.prisma.customProduct.count({
+            where: customTitle,
+            take: 1,
+          })) > 0);
+      if (hit) {
+        smart = null;
+        delete ownWhere.id;
+        ownWhere.translations = ownTitle.translations;
+        delete customWhere.id;
+        customWhere.translations = customTitle.translations;
       }
     }
 
@@ -2387,7 +2451,10 @@ export class StorefrontService {
       ? await this.hydrateListWindow(window, ctx)
       : [];
     return paged
-      ? { ...toProductsPage(q, items, total), ...searchMetaOf(ctx) }
+      ? {
+          ...toProductsPage(q, items, total),
+          ...searchMetaOf(ctx, items, total),
+        }
       : items;
   }
 
@@ -2644,7 +2711,7 @@ export class StorefrontService {
     if (q.mode !== 'paged') return items;
     return {
       ...toProductsPage(q, items, keys.length),
-      ...searchMetaOf(ctx),
+      ...searchMetaOf(ctx, items, keys.length),
       ...(facets ? { facets } : {}),
     };
   }
@@ -2770,7 +2837,7 @@ export class StorefrontService {
     if (q.mode !== 'paged') return items;
     return {
       ...toProductsPage(q, items, answer.total),
-      ...searchMetaOf(ctx),
+      ...searchMetaOf(ctx, items, answer.total),
       ...(answer.facets ? { facets: answer.facets } : {}),
     };
   }
